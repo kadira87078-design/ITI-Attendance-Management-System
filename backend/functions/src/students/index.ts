@@ -1,0 +1,5 @@
+export { createStudent } from "./createStudent";
+export { getStudent } from "./getStudent";
+export { listStudents } from "./listStudents";
+export { updateStudent } from "./updateStudent";
+export { softDeleteStudent } from "./softDeleteStudent";

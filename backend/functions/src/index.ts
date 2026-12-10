@@ -101,3 +101,41 @@ export { authenticateDevice };
 export { validateStudentCard };
 export { dailyReport };
 export { monthlyReport };
+
+
+// Phase 2 - Student Management
+export { createStudent } from "./students/createStudent";
+export { getStudent } from "./students/getStudent";
+export { listStudents } from "./students/listStudents";
+export { updateStudent } from "./students/updateStudent";
+export { softDeleteStudent } from "./students/softDeleteStudent";
+
+// Phase 2 - Teacher Management
+export { createTeacher } from "./teachers/createTeacher";
+export { listTeachers } from "./teachers/listTeachers";
+export { updateTeacher } from "./teachers/updateTeacher";
+export { softDeleteTeacher } from "./teachers/softDeleteTeacher";
+
+// Phase 2 - Trade Management
+export { createTrade } from "./trades/createTrade";
+export { listTrades } from "./trades/listTrades";
+export { updateTrade } from "./trades/updateTrade";
+
+// Phase 2 - Subject Management
+export { createSubject } from "./subjects/createSubject";
+export { listSubjects } from "./subjects/listSubjects";
+export { updateSubject } from "./subjects/updateSubject";
+export { deactivateSubject } from "./subjects/deactivateSubject";
+
+// Phase 2 - Batch Management
+export { createBatch } from "./classes/createBatch";
+export { listBatches } from "./classes/listBatches";
+export { updateBatch } from "./classes/updateBatch";
+
+// Phase 2 - Teacher Assignments
+export { assignTeacherToBatch } from "./teacher_assignments/assignTeacherToBatch";
+export { assignTeacherToTrade } from "./teacher_assignments/assignTeacherToTrade";
+export { removeTeacherAssignment } from "./teacher_assignments/removeTeacherAssignment";
+
+// Phase 2 - User Management
+export { enableDisableUser } from "./users/enableDisableUser";

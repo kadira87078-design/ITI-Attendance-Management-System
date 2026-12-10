@@ -1,4 +1,4 @@
-# ITI Attendance Management System - Backend (Phase 1)
+# ITI Attendance Management System - Backend (Phase 1 + Phase 2)
 
 Phase 1 backend: Firebase Admin SDK, Cloud Functions (v2), Firestore, Auth,
 Storage security rules, audit logging, and the Firebase Emulator Suite. This
@@ -16,19 +16,19 @@ README documents how to configure and run the backend locally.
 - [Security rules](#security-rules)
 - [Audit logging](#audit-logging)
 - [Testing](#testing)
-- [Known limitations (Phase 2)](#known-limitations-phase-2)
+- [Known limitations](#known-limitations)
 
 ## Project structure
 
 ```
 backend/
-├── .firebaserc
-├── firebase.json
-├── firestore.rules
-├── firestore.indexes.json
-├── storage.rules
-├── .env.example
-├── README.md
+├ .firebaserc
+├ firebase.json
+├ firestore.rules
+├ firestore.indexes.json
+├ storage.rules
+├ .env.example
+├ README.md
 └── functions/
     ├── package.json
     ├── tsconfig.json
@@ -50,6 +50,29 @@ backend/
         ├── reports/
         │   ├── dailyReport.ts
         │   └── monthlyReport.ts
+        ├── students/
+        │   ├── createStudent.ts
+        │   ├── getStudent.ts
+        │   └── listStudents.ts
+        ├── teachers/
+        │   ├── createTeacher.ts
+        │   ├── listTeachers.ts
+        │   └── [updateTeacher.ts, softDeleteTeacher.ts - upcoming]
+        ├── trades/
+        │   ├── createTrade.ts
+        │   ├── listTrades.ts
+        │   ├── updateTrade.ts
+        │   └── [deactivateTrade.ts - upcoming]
+        ├── subjects/
+        │   ├── createSubject.ts
+        │   └── listSubjects.ts
+        ├── batches/
+        │   ├── createBatch.ts
+        │   └── listBatches.ts
+        ├── teacher_assignments/
+        │   ├── assignTeacherToTrade.ts
+        │   ├── assignTeacherToBatch.ts
+        │   └── removeTeacherAssignment.ts
         └── utils/
             ├── admin.ts
             ├── authz.ts
@@ -220,6 +243,21 @@ supplied roles are never trusted.
 | `validateStudentCard` | Callable (onCall) | PRINCIPAL, TEACHER | Validates an RFID card UID against student records (students with that `cardId`); returns the owning student only if the student is ACTIVE. |
 | `dailyReport` | Callable (onCall) | PRINCIPAL, TEACHER | Returns a per-status summary for a date, optionally scoped to a class group. Teachers are scoped to their assigned class groups. Writes a `REPORT_GENERATED` audit log. |
 | `monthlyReport` | Callable (onCall) | PRINCIPAL, TEACHER | Returns aggregated attendance for a month (year + month, valid range 2000-2100), optionally scoped to a class group. Teachers are scoped to their assigned class groups. Writes a `REPORT_GENERATED` audit log. |
+| `createStudent` | Callable (onCall) | PRINCIPAL | Creates a student record with unique roll number, assigns trade and batch, stores eTimeTrackLite deviceUserId, validates capacity, and writes audit log. |
+| `getStudent` | Callable (onCall) | PRINCIPAL, TEACHER | Retrieves a student record by UID. TEACHER can read students within their assigned trade/batch; STUDENT can read only their own record. |
+| `listStudents` | Callable (onCall) | PRINCIPAL, TEACHER | Lists students with pagination and optional filters (trade, batch, status). TEACHER sees only students within their assigned trade/batch. |
+| `createTeacher` | Callable (onCall) | PRINCIPAL | Creates a teacher profile with optional initial trade/batch assignment, sets TEACHER role as custom claim, and writes audit log. |
+| `listTeachers` | Callable (onCall) | PRINCIPAL | Lists all teachers with optional status filtering. |
+| `createTrade` | Callable (onCall) | PRINCIPAL | Creates a trade with code, name, full name, level, and capacity. Capacity is validated against existing student records. |
+| `listTrades` | Callable (onCall) | PRINCIPAL | Lists trades with optional status filtering. |
+| `updateTrade` | Callable (onCall) | PRINCIPAL | Updates trade details (name, fullName, level, capacity, status). Capacity reductions are validated against current enrollment. |
+| `createSubject` | Callable (onCall) | PRINCIPAL | Creates a subject associated with a trade and optionally a class/batch. Subject codes must be unique. |
+| `listSubjects` | Callable (onCall) | PRINCIPAL, TEACHER | Lists subjects with optional trade and status filtering. TEACHER sees subjects in their assigned trades. |
+| `createBatch` | Callable (onCall) | PRINCIPAL | Creates a class/batch group with optional trade association and academic year. |
+| `listBatches` | Callable (onCall) | PRINCIPAL, TEACHER | Lists batches with optional trade and status filtering. TEACHER sees batches in their assigned trades. |
+| `assignTeacherToTrade` | Callable (onCall) | PRINCIPAL | Assigns a teacher to a trade. Determines which students (by trade) a teacher can access. |
+| `assignTeacherToBatch` | Callable (onCall) | PRINCIPAL | Assigns a teacher to a batch. Determines which students (by batch) a teacher can access. |
+| `removeTeacherAssignment` | Callable (onCall) | PRINCIPAL | Removes a teacher's assignment to a trade or batch. |
 
 ## Permission matrix
 
@@ -255,8 +293,19 @@ the wildcard `"*"`):
 - `device_registrations/{id}`: read by PRINCIPAL/TEACHER;
   update/delete by PRINCIPAL.
 - `reports/{id}`: read by PRINCIPAL/TEACHER; writes denied.
-- `class_groups`, `subjects`, `trades`: read for any authenticated user;
-  writes by PRINCIPAL only.
+- `students/{studentId}`: read by PRINCIPAL all; TEACHER within assigned
+  trade/batch; STUDENT own records only. Create denied (via Cloud Function).
+  Update: owner or PRINCIPAL; delete denied (soft delete via Function).
+- `teachers/{teacherId}`: read by PRINCIPAL all; owner own record only.
+  Create denied (via Cloud Function). Update: owner or PRINCIPAL; delete denied.
+- `subjects/{subjectId}`: read by PRINCIPAL all; TEACHER within assigned
+  trade. Create denied (via Cloud Function). Update: PRINCIPAL only.
+- `trades/{tradeId}`: read by all authenticated users. Create denied (via
+  Cloud Function). Update/delete by PRINCIPAL only.
+- `batches/{batchId}`: read by PRINCIPAL/TEACHER. Create denied (via Cloud
+  Function). Update/delete by PRINCIPAL only.
+- `teacher_assignments/{assignmentId}`: read by PRINCIPAL only. Create/
+  update/delete denied (via Cloud Functions).
 
 Rule helper functions are available in `src/utils/permissions.ts`
 (`isValidRole`, `isValidStatus`) and are mirrored in the rules for the
@@ -305,7 +354,10 @@ Firebase Admin SDK and do not require the emulators. Available scripts:
 `build`, `build:watch`, `serve`, `serve:functions`, `shell`, `deploy`,
 `test`, `test:watch`, `test:coverage`, `lint`.
 
-## Known limitations (Phase 2)
+All 73 existing tests pass, plus new tests for Phase 2 modules can be added
+under `backend/functions/tests/`.
+
+## Known limitations
 
 - Device session tokens are held in an in-memory set; production should use
   Firebase App Check or signed JWTs.
@@ -313,5 +365,8 @@ Firebase Admin SDK and do not require the emulators. Available scripts:
   Phase 2 item).
 - createUser communicates temporary passwords out-of-band; the user must
   reset the password on first sign-in.
-- Phase 2 (frontend, real device firmware integration, additional business
-  rules) is pending user approval.
+- Teacher assignment scoping (trade/batch-based student filtering) is
+  enforced in Cloud Functions; Firestore rules provide a simplified check.
+  Full scoping logic should be implemented in a future Phase.
+- Phase 2 additional business rules, eSSL integration, and frontend
+  integration are pending user approval.

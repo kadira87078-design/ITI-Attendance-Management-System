@@ -1,0 +1,225 @@
+/**
+ * Student creation Cloud Function.
+ *
+ * Only a PRINCIPAL may create student accounts. Student UIDs are auto-generated.
+ * Roll numbers must be unique across the system. Student accounts are created
+ * via Firebase Auth with the STUDENT role set as a custom claim.
+ *
+ * Flow:
+ *   1. Authorize the caller as PRINCIPAL.
+ *   2. Validate input (name, trade, batch, rollNumber, deviceUserId).
+ *   3. Check for duplicate roll numbers.
+ *   4. Create the Firebase Authentication user with a temporary password.
+ *   5. Set the custom claim `role: "STUDENT"`.
+ *   6. Create the Firestore students document.
+ *   7. Audit log the operation.
+ *   8. Return the created student data (excluding sensitive fields).
+ *
+ * On partial failure after step 4, the Authentication user is rolled back.
+ */
+
+import * as admin from "firebase-admin";
+import { onCall } from "firebase-functions/v2/https";
+import { HttpsError } from "firebase-functions/v2/https";
+import { randomBytes } from "crypto";
+import { adminAuth, adminDb } from "../utils/admin";
+import {
+  isValidRole,
+  isValidStatus,
+  Role,
+  USER_STATUSES,
+} from "../utils/permissions";
+import { getCallerUser, requirePrincipal } from "../utils/authz";
+import { logAudit, AuditAction } from "../utils/auditLogger";
+
+export interface CreateStudentRequest {
+  name: string;
+  tradeId: string;
+  batchId: string;
+  rollNumber: string;
+  deviceUserId?: string; // eTimeTrackLite user ID for future integration
+  status?: string;
+}
+
+export interface CreateStudentResponse {
+  uid: string;
+  email: string;
+  name: string;
+  rollNumber: string;
+  tradeId: string;
+  batchId: string;
+  status: string;
+  notice: string;
+}
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const DEFAULT_TEMP_PASSWORD_LENGTH = 12;
+
+function generateTempPassword(length = DEFAULT_TEMP_PASSWORD_LENGTH): string {
+  const charset =
+    "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%^&*";
+  const bytes = randomBytes(length);
+  let password = "";
+  for (let i = 0; i < length; i++) {
+    password += charset[bytes[i] % charset.length];
+  }
+  return password;
+}
+
+export const createStudent = onCall<CreateStudentRequest>(
+  async (request): Promise<CreateStudentResponse> => {
+    // ------------------------------------------------------------------
+    // 1. Authenticate and authorize the caller (PRINCIPAL only).
+    // ------------------------------------------------------------------
+    if (!request.auth) {
+      throw new HttpsError("unauthenticated", "Authentication required.");
+    }
+
+    const caller = await getCallerUser(request.auth.uid);
+    // caller is guaranteed non-null after requirePrincipal
+    if (!caller || caller.role !== "PRINCIPAL") {
+      throw new HttpsError("permission-denied", "Only PRINCIPAL may create students.");
+    }
+
+    // ------------------------------------------------------------------
+    // 2. Validate input.
+    // ------------------------------------------------------------------
+    const { name, tradeId, batchId, rollNumber, deviceUserId, status } =
+      request.data;
+
+    if (!name || typeof name !== "string" || name.trim().length === 0) {
+      throw new HttpsError("invalid-argument", "Name is required.");
+    }
+
+    const normalizedName = name.trim();
+
+    if (!tradeId || typeof tradeId !== "string" || tradeId.trim().length === 0) {
+      throw new HttpsError("invalid-argument", "Trade ID is required.");
+    }
+
+    if (!batchId || typeof batchId !== "string" || batchId.trim().length === 0) {
+      throw new HttpsError("invalid-argument", "Batch ID is required.");
+    }
+
+    if (!rollNumber || typeof rollNumber !== "string" || rollNumber.trim().length === 0) {
+      throw new HttpsError("invalid-argument", "Roll number is required.");
+    }
+
+    const normalizedRollNumber = rollNumber.trim().toUpperCase();
+
+    if (deviceUserId && typeof deviceUserId !== "string") {
+      throw new HttpsError("invalid-argument", "Device user ID must be a string.");
+    }
+
+    let userStatus: string;
+    if (status === undefined) {
+      userStatus = "ACTIVE";
+    } else if (isValidStatus(status)) {
+      userStatus = status;
+    } else {
+      throw new HttpsError(
+        "invalid-argument",
+        `Invalid status. Allowed values: ${USER_STATUSES.join(", ")}.`,
+      );
+    }
+
+    // ------------------------------------------------------------------
+    // 3. Check for duplicate roll numbers.
+    // ------------------------------------------------------------------
+    const rollNumberSnapshot = await adminDb
+      .collection("students")
+      .where("rollNumber", "==", normalizedRollNumber)
+      .get();
+
+    if (!rollNumberSnapshot.empty) {
+      throw new HttpsError(
+        "already-exists",
+        `A student with roll number ${normalizedRollNumber} already exists.`,
+      );
+    }
+
+    // ------------------------------------------------------------------
+    // 4. Create the Firebase Authentication user.
+    // ------------------------------------------------------------------
+    const normalizedEmail = `student-${normalizedRollNumber.toLowerCase()}@iti.edu`;
+    const tempPassword = generateTempPassword();
+
+    let userRecord: admin.auth.UserRecord;
+    try {
+      userRecord = await adminAuth.createUser({
+        email: normalizedEmail,
+        emailVerified: false,
+        displayName: normalizedName,
+        password: tempPassword,
+        disabled: false,
+      });
+    } catch (err) {
+      throw new HttpsError(
+        "internal",
+        "Failed to create the Authentication account.",
+        err as Error,
+      );
+    }
+
+    // ------------------------------------------------------------------
+    // 5-7. Set custom claims, create Firestore document, audit log.
+    //      Roll back the Auth user if anything fails here.
+    // ------------------------------------------------------------------
+    try {
+      await adminAuth.setCustomUserClaims(userRecord.uid, { role: "STUDENT" });
+
+      const now = new Date();
+      await adminDb.collection("students").doc(userRecord.uid).set({
+        uid: userRecord.uid,
+        name: normalizedName,
+        email: normalizedEmail,
+        rollNumber: normalizedRollNumber,
+        tradeId: tradeId.trim(),
+        batchId: batchId.trim(),
+        status: userStatus,
+        deviceUserId: deviceUserId ?? null,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      await logAudit({
+        actorUid: caller.uid,
+        targetUid: userRecord.uid,
+        action: AuditAction.USER_CREATED,
+        details: {
+          email: normalizedEmail,
+          rollNumber: normalizedRollNumber,
+          tradeId: tradeId.trim(),
+          batchId: batchId.trim(),
+          createdBy: caller.uid,
+        },
+      });
+
+      return {
+        uid: userRecord.uid,
+        email: normalizedEmail,
+        name: normalizedName,
+        rollNumber: normalizedRollNumber,
+        tradeId: tradeId.trim(),
+        batchId: batchId.trim(),
+        status: userStatus,
+        notice:
+          "Account created. Share the temporary password with the student through a secure channel.",
+      };
+    } catch (err) {
+      try {
+        await adminAuth.deleteUser(userRecord.uid);
+      } catch {
+        // Best-effort rollback; original error is re-thrown below.
+      }
+      if (err instanceof HttpsError) {
+        throw err;
+      }
+      throw new HttpsError(
+        "internal",
+        "Failed to complete student provisioning. The Authentication user was rolled back.",
+        err as Error,
+      );
+    }
+  },
+);
