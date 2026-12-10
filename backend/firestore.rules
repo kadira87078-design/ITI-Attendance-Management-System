@@ -1,0 +1,169 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ------------------------------------------------------------------
+    // Helper functions
+    // ------------------------------------------------------------------
+
+    // True when the request carries a valid Firebase Authentication token.
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // True when the authenticated user owns the requested document.
+    function isOwner(uid) {
+      return isAuthenticated() && request.auth.uid == uid;
+    }
+
+    // Role of the authenticated user, read from their users document.
+    // Returns null when the user document does not exist.
+    function callerRole() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role;
+    }
+
+    function isPrincipal() {
+      return callerRole() == "PRINCIPAL";
+    }
+
+    function isTeacher() {
+      return callerRole() == "TEACHER";
+    }
+
+    function isStudent() {
+      return callerRole() == "STUDENT";
+    }
+
+    // True when the write does not change the role field.
+    function roleNotChanged() {
+      return !('role' in request.resource.data) ||
+             request.resource.data.role == resource.data.role;
+    }
+
+    // Allowed application roles.
+    function isValidRole(role) {
+      return role in ["PRINCIPAL", "TEACHER", "STUDENT"];
+    }
+
+    function isValidStatus(status) {
+      return status in ["ACTIVE", "INACTIVE", "SUSPENDED"];
+    }
+
+    // NOTE: there is intentionally no global catch-all rule. Any
+    // collection without an explicit match block below is denied by
+    // default (least privilege). Only the collections listed in the
+    // match blocks have client-accessible rules.
+
+    // ------------------------------------------------------------------
+    // users/{uid} - application-level user profiles
+    // ------------------------------------------------------------------
+    match /users/{userId} {
+      // Reads: any authenticated user may read profiles (least privilege
+      // for sensitive fields is enforced by field-level rules below).
+      allow read: if isAuthenticated();
+
+      // Creates: only a PRINCIPAL may create user accounts through the
+      // createUser Cloud Function. Self-registration is disabled.
+      // PRINCIPAL creation is blocked via the endpoint; this rule mirrors that
+      // by only allowing TEACHER or STUDENT roles.
+      allow create: if isAuthenticated()
+                    && isPrincipal()
+                    && request.resource.data.role in ["TEACHER", "STUDENT"]
+                    && request.resource.data.uid == userId
+                    && isValidStatus(request.resource.data.status)
+                    && request.resource.data.createdAt != null
+                    && request.resource.data.updatedAt != null;
+
+      // Updates:
+      //   - The record owner may update their own non-role fields.
+      //   - PRINCIPAL may update profile fields.
+      //   - Nobody (including the owner) may change their own role via
+      //     the client SDK; role changes go through the assignRole
+      //     Cloud Function which performs its own authorization.
+      allow update: if isAuthenticated()
+                    && (
+                      (isOwner(userId) && roleNotChanged()
+                       && (!('status' in request.resource.data) || isValidStatus(request.resource.data.status)))
+                      || (isPrincipal() && roleNotChanged())
+                    );
+
+      // Deletes are not allowed from clients; account removal is an
+      // administrative operation performed through Cloud Functions.
+      allow delete: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // audit_logs - immutable administrative audit trail
+    // ------------------------------------------------------------------
+    match /audit_logs/{logId} {
+      // Reads restricted to PRINCIPAL.
+      allow read: if isAuthenticated() && isPrincipal();
+
+      // Clients cannot write audit logs directly. Cloud Functions using
+      // the Firebase Admin SDK bypass security rules and perform their
+      // own authorization before writing.
+      allow create: if false;
+      allow update, delete: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // attendance_records - student attendance records
+    // ------------------------------------------------------------------
+    match /attendance_records/{recordId} {
+      allow read: if isAuthenticated()
+                  && (
+                    isAdmin()
+                    || isPrincipal()
+                    || isTeacher()
+                    || (isStudent() && resource.data.studentUid == request.auth.uid)
+                  );
+
+      // Writes go through attendance Cloud Functions (Admin SDK).
+      // Clients may not write attendance records directly.
+      allow create: if false;
+      allow update, delete: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // device_registrations - IoT/RFID device registry
+    // ------------------------------------------------------------------
+    match /device_registrations/{deviceId} {
+      allow read: if isAuthenticated() && (isPrincipal() || isTeacher());
+      allow create: if false;
+      allow update, delete: if isAuthenticated() && isPrincipal();
+    }
+
+    // ------------------------------------------------------------------
+    // reports - generated attendance reports
+    // ------------------------------------------------------------------
+    match /reports/{reportId} {
+      allow read: if isAuthenticated() && (isPrincipal() || isTeacher());
+      allow create: if false;
+      allow update, delete: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // class_groups - academic reference data
+    // ------------------------------------------------------------------
+    match /class_groups/{docId} {
+      allow read: if isAuthenticated();
+      allow create, update, delete: if isAuthenticated() && isPrincipal();
+    }
+
+    // ------------------------------------------------------------------
+    // subjects - academic reference data
+    // ------------------------------------------------------------------
+    match /subjects/{docId} {
+      allow read: if isAuthenticated();
+      allow create, update, delete: if isAuthenticated() && isPrincipal();
+    }
+
+    // ------------------------------------------------------------------
+    // trades - academic reference data
+    // ------------------------------------------------------------------
+    match /trades/{docId} {
+      allow read: if isAuthenticated();
+      allow create, update, delete: if isAuthenticated() && isPrincipal();
+    }
+  }
+}

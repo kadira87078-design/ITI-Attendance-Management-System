@@ -1,0 +1,56 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    // ------------------------------------------------------------------
+    // Helper functions (declared in this scope; visible to the nested
+    // match blocks below).
+    // ------------------------------------------------------------------
+
+    // True when the request carries a valid Firebase Authentication token.
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Role of the authenticated user, read from their users document in
+    // the default Firestore database (cross-service lookup via
+    // firestore.get(), which is the only supported mechanism in Storage
+    // rules). Errors (e.g. missing profile document) fail closed.
+    function userRole() {
+      return firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role;
+    }
+
+    function isPrincipal() {
+      return isAuthenticated() && userRole() == "PRINCIPAL";
+    }
+
+    function isTeacher() {
+      return isAuthenticated() && userRole() == "TEACHER";
+    }
+
+    // ------------------------------------------------------------------
+    // User profile pictures: read for the owner only; a user may write
+    // only their own path.
+    // ------------------------------------------------------------------
+    match /users/{userId}/profilePictures/{fileName} {
+      allow read: if isAuthenticated() && request.auth.uid == userId;
+      allow write: if isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Report exports: readable by PRINCIPAL, TEACHER only.
+    // Written by Cloud Functions (Admin SDK bypasses rules).
+    match /reports/{fileName} {
+      allow read: if isAuthenticated() && (isPrincipal() || isTeacher());
+      allow write: if false;
+    }
+
+    // Device firmware / IoT assets: admin only.
+    match /iot/{fileName} {
+      allow read, write: if isAuthenticated() && isPrincipal();
+    }
+
+    // NOTE: there is intentionally no catch-all rule. Storage rules
+    // "don't cascade" and unmatched paths are denied by default
+    // (least privilege).
+  }
+}

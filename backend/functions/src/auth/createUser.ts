@@ -1,0 +1,225 @@
+/**
+ * Secure user creation Cloud Function.
+ *
+ * Only an authenticated, active PRINCIPAL may create accounts for TEACHER
+ * and STUDENT roles. Creating PRINCIPAL accounts through this endpoint is
+ * deliberately not supported (see the administrator bootstrap procedure in
+ * backend/README.md).
+ *
+ * Flow:
+ *   1. Verify the caller (Firebase Auth ID token -> trusted role).
+ *   2. Validate input (email, name, role, status).
+ *   3. Reject duplicate emails.
+ *   4. Create the Firebase Authentication user with a temporary password.
+ *   5. Set the custom claim `role` (trusted source of truth for authorization).
+ *   6. Create the matching Firestore users document.
+ *   7. Audit log the operation.
+ *   8. Return only non-sensitive data (never the password).
+ *
+ * On partial failure after step 4, the Authentication user is rolled back to
+ * avoid orphan accounts.
+ */
+
+import * as admin from "firebase-admin";
+import { onCall } from "firebase-functions/v2/https";
+import { HttpsError } from "firebase-functions/v2/https";
+import { randomBytes } from "crypto";
+import { adminAuth, adminDb } from "../utils/admin";
+import {
+  isValidRole,
+  isValidStatus,
+  Role,
+  USER_STATUSES,
+} from "../utils/permissions";
+import { getCallerUser, requirePrincipal } from "../utils/authz";
+import { logAudit, AuditAction } from "../utils/auditLogger";
+
+export interface CreateUserRequest {
+  email: string;
+  name: string;
+  role: string;
+  status?: string;
+}
+
+export interface CreateUserResponse {
+  uid: string;
+  email: string;
+  name: string;
+  role: Role;
+  status: string;
+  notice: string;
+}
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const DEFAULT_TEMP_PASSWORD_LENGTH = 12;
+
+/**
+ * Generates a strong temporary password. It must be reset by the user on
+ * first sign-in (out of scope for Phase 1; communicated out-of-band).
+ */
+function generateTempPassword(length = DEFAULT_TEMP_PASSWORD_LENGTH): string {
+  const charset =
+    "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%^&*";
+  const bytes = randomBytes(length);
+  let password = "";
+  for (let i = 0; i < length; i++) {
+    password += charset[bytes[i]! % charset.length];
+  }
+  return password;
+}
+
+export const createUser = onCall<CreateUserRequest>(
+  async (request): Promise<CreateUserResponse> => {
+    // ------------------------------------------------------------------
+    // 1. Authenticate and authorize the caller (PRINCIPAL only).
+    // ------------------------------------------------------------------
+    if (!request.auth) {
+      throw new HttpsError("unauthenticated", "Authentication required.");
+    }
+
+    const caller = await getCallerUser(request.auth.uid);
+    requirePrincipal(caller);
+
+    // ------------------------------------------------------------------
+    // 2. Validate input. Never trust frontend-supplied roles beyond the
+    //    allowed set; PRINCIPAL creation is blocked here.
+    // ------------------------------------------------------------------
+    const { email, name, role, status } = request.data;
+
+    if (!email || typeof email !== "string" || !EMAIL_REGEX.test(email)) {
+      throw new HttpsError("invalid-argument", "A valid email is required.");
+    }
+
+    if (!name || typeof name !== "string" || name.trim().length === 0) {
+      throw new HttpsError("invalid-argument", "Name is required.");
+    }
+
+    if (!isValidRole(role)) {
+      throw new HttpsError(
+        "invalid-argument",
+        `Invalid role. Allowed roles: TEACHER, STUDENT.`,
+      );
+    }
+
+    if (role === "PRINCIPAL") {
+      throw new HttpsError(
+        "permission-denied",
+        "Creating PRINCIPAL accounts via this endpoint is not allowed. " +
+          "Use the secure administrator bootstrap procedure (see README).",
+      );
+    }
+
+    let userStatus: string;
+    if (status === undefined) {
+      userStatus = "ACTIVE";
+    } else if (isValidStatus(status)) {
+      userStatus = status;
+    } else {
+      throw new HttpsError(
+        "invalid-argument",
+        `Invalid status. Allowed values: ${USER_STATUSES.join(", ")}.`,
+      );
+    }
+
+    const normalizedEmail = email.trim().toLowerCase();
+    const normalizedName = name.trim();
+
+    // ------------------------------------------------------------------
+    // 3. Reject duplicate emails.
+    // ------------------------------------------------------------------
+    try {
+      await adminAuth.getUserByEmail(normalizedEmail);
+      throw new HttpsError("already-exists", "An account with this email already exists.");
+    } catch (err) {
+      if (err instanceof HttpsError) {
+        throw err;
+      }
+      const authErr = err as { code?: string };
+      if (authErr.code === "auth/user-not-found") {
+        // Email is available.
+      } else if (authErr.code === "auth/email-already-exists") {
+        throw new HttpsError("already-exists", "An account with this email already exists.");
+      } else {
+        throw err;
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // 4. Create the Firebase Authentication user.
+    // ------------------------------------------------------------------
+    const tempPassword = generateTempPassword();
+    let userRecord: admin.auth.UserRecord;
+    try {
+      userRecord = await adminAuth.createUser({
+        email: normalizedEmail,
+        emailVerified: false,
+        displayName: normalizedName,
+        password: tempPassword,
+        disabled: false,
+      });
+    } catch (err) {
+      throw new HttpsError(
+        "internal",
+        "Failed to create the Authentication account.",
+        err as Error,
+      );
+    }
+
+    // ------------------------------------------------------------------
+    // 5-7. Set custom claims, create Firestore document, audit log.
+    //      Roll back the Auth user if anything fails here.
+    // ------------------------------------------------------------------
+    try {
+      await adminAuth.setCustomUserClaims(userRecord.uid, { role });
+
+      const now = new Date();
+      await adminDb.collection("users").doc(userRecord.uid).set({
+        uid: userRecord.uid,
+        name: normalizedName,
+        email: normalizedEmail,
+        role,
+        status: userStatus,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      await logAudit({
+        actorUid: caller.uid,
+        targetUid: userRecord.uid,
+        action: AuditAction.USER_CREATED,
+        details: {
+          email: normalizedEmail,
+          role,
+          status: userStatus,
+          createdBy: caller.uid,
+        },
+      });
+
+      return {
+        uid: userRecord.uid,
+        email: normalizedEmail,
+        name: normalizedName,
+        role,
+        status: userStatus,
+        notice:
+          "Account created. Share the temporary password with the user through a secure channel.",
+      };
+    } catch (err) {
+      try {
+        await adminAuth.deleteUser(userRecord.uid);
+      } catch {
+        // Best-effort rollback; the original error is re-thrown below.
+      }
+      if (err instanceof HttpsError) {
+        throw err;
+      }
+      throw new HttpsError(
+        "internal",
+        "Failed to complete account provisioning. The Authentication user was rolled back.",
+        err as Error,
+      );
+    }
+  },
+);
+
+
