@@ -1,16 +1,16 @@
 /**
- * List teachers with optional status filtering.
+ * List teachers.
  *
- * PRINCIPAL may see all teachers.
- * TEACHER and STUDENT have limited access based on firestore.rules.
+ * PRINCIPAL may see all teachers and filter by status.
+ * TEACHER may see only their own teacher record; this prevents one teacher
+ * from enumerating colleagues. STUDENT is denied.
  */
 
-import * as admin from "firebase-admin";
 import { onCall } from "firebase-functions/v2/https";
 import { HttpsError } from "firebase-functions/v2/https";
 import { adminDb } from "../utils/admin";
-import { getCallerUser, requirePrincipal } from "../utils/authz";
-import { CollectionReference } from "firebase-admin/firestore";
+import { getCallerUser, requireAnyAuthenticated } from "../utils/authz";
+import { isValidStatus, USER_STATUSES } from "../utils/permissions";
 
 export interface TeacherRecord {
   uid: string;
@@ -30,6 +30,17 @@ export interface ListTeachersResponse {
   teachers: TeacherRecord[];
 }
 
+function toRecord(id: string, data: FirebaseFirestore.DocumentData): TeacherRecord {
+  return {
+    uid: id,
+    name: data.name ?? "",
+    email: data.email ?? "",
+    tradeId: data.tradeId ?? "",
+    batchId: data.batchId ?? "",
+    status: data.status ?? "",
+  };
+}
+
 export const listTeachers = onCall<ListTeachersRequest>(
   async (request): Promise<ListTeachersResponse> => {
     if (!request.auth) {
@@ -37,30 +48,35 @@ export const listTeachers = onCall<ListTeachersRequest>(
     }
 
     const caller = await getCallerUser(request.auth.uid);
-    if (!caller) {
-      throw new HttpsError("permission-denied", "Authentication required.");
+    requireAnyAuthenticated(caller);
+
+    const status = request.data?.status;
+    if (status !== undefined && status !== null && status !== "" && !isValidStatus(status)) {
+      throw new HttpsError(
+        "invalid-argument",
+        `Invalid status. Allowed values: ${USER_STATUSES.join(", ")}.`,
+      );
     }
 
-    let query = adminDb.collection("teachers");
+    let teachers: TeacherRecord[];
 
-    if (caller.role === "PRINCIPAL" && request.data.status) {
-      query = query.where("status", "==", request.data.status) as CollectionReference;
+    if (caller.role === "PRINCIPAL") {
+      let query: FirebaseFirestore.Query = adminDb.collection("teachers");
+      if (status) {
+        query = query.where("status", "==", status);
+      }
+      const snapshot = await query.get();
+      teachers = snapshot.docs.map((doc) => toRecord(doc.id, doc.data()));
+    } else if (caller.role === "TEACHER") {
+      const doc = await adminDb.collection("teachers").doc(caller.uid).get();
+      teachers = doc.exists ? [toRecord(doc.id, doc.data() ?? {})] : [];
+    } else {
+      throw new HttpsError("permission-denied", "Students cannot list teachers.");
     }
 
-    const snapshot = await query.get();
-
-    const teachers: TeacherRecord[] = [];
-    snapshot.forEach((doc) => {
-      const data = doc.data() as TeacherRecord;
-      teachers.push({
-        uid: doc.id,
-        name: data.name,
-        email: data.email,
-        tradeId: data.tradeId,
-        batchId: data.batchId,
-        status: data.status,
-      });
-    });
+    if (status) {
+      teachers = teachers.filter((teacher) => teacher.status === status);
+    }
 
     return { teachers };
   },

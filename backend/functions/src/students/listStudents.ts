@@ -1,17 +1,28 @@
 /**
- * List students with pagination and optional filters.
+ * List students with optional filters and pagination.
  *
- * PRINCIPAL may see all students.
- * TEACHER may see students within their assigned trade/batch only.
- * STUDENT may see only their own record.
+ * Access rules:
+ *   - PRINCIPAL: every student.
+ *   - TEACHER:   only students in an assigned trade or batch. A teacher with
+ *                no assignment receives an empty result; the query is never
+ *                allowed to fall through to an institute-wide scan.
+ *   - STUDENT:   only their own student record.
+ *
+ * Teacher scoping is derived from `teacher_assignments`, which is the same
+ * model used by Firestore Security Rules and by the report functions.
  */
 
-import * as admin from "firebase-admin";
 import { onCall } from "firebase-functions/v2/https";
 import { HttpsError } from "firebase-functions/v2/https";
 import { adminDb } from "../utils/admin";
-import { getCallerUser, requirePrincipal } from "../utils/authz";
-import { CollectionReference } from "firebase-admin/firestore";
+import { getCallerUser, requireAnyAuthenticated } from "../utils/authz";
+import {
+  chunk,
+  getTeacherScope,
+  hasTeacherScope,
+  listStudentsInScope,
+  matchesTeacherScope,
+} from "../utils/scopes";
 import { isValidStatus, USER_STATUSES } from "../utils/permissions";
 
 export interface StudentRecord {
@@ -26,6 +37,7 @@ export interface StudentRecord {
 }
 
 export interface ListStudentsRequest {
+  page?: number;
   pageSize?: number;
   tradeId?: string;
   batchId?: string;
@@ -35,6 +47,50 @@ export interface ListStudentsRequest {
 export interface ListStudentsResponse {
   students: StudentRecord[];
   total: number;
+  page: number;
+  pageSize: number;
+  hasMore: boolean;
+}
+
+const DEFAULT_PAGE_SIZE = 50;
+const MAX_PAGE_SIZE = 500;
+
+function normalizeFilter(value: unknown): string | undefined {
+  if (typeof value !== "string") {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function validateStatusFilter(status: unknown): string | undefined {
+  if (status === undefined || status === null || status === "") {
+    return undefined;
+  }
+  if (!isValidStatus(status)) {
+    throw new HttpsError(
+      "invalid-argument",
+      `Invalid status. Allowed values: ${USER_STATUSES.join(", ")}.`,
+    );
+  }
+  return status;
+}
+
+function toRecord(id: string, data: FirebaseFirestore.DocumentData): StudentRecord {
+  return {
+    uid: id,
+    name: data.name ?? "",
+    email: data.email ?? "",
+    rollNumber: data.rollNumber ?? "",
+    tradeId: data.tradeId ?? "",
+    batchId: data.batchId ?? "",
+    status: data.status ?? "",
+    deviceUserId: data.deviceUserId ?? null,
+  };
+}
+
+function compareStudents(a: StudentRecord, b: StudentRecord): number {
+  return a.rollNumber.localeCompare(b.rollNumber, undefined, { numeric: true });
 }
 
 export const listStudents = onCall<ListStudentsRequest>(
@@ -44,73 +100,92 @@ export const listStudents = onCall<ListStudentsRequest>(
     }
 
     const caller = await getCallerUser(request.auth.uid);
-    if (!caller) {
-      throw new HttpsError("permission-denied", "Authentication required.");
-    }
+    requireAnyAuthenticated(caller);
 
-    let query = adminDb.collection("students");
+    const tradeId = normalizeFilter(request.data?.tradeId);
+    const batchId = normalizeFilter(request.data?.batchId);
+    const status = validateStatusFilter(request.data?.status);
 
-    // Apply filters based on role
+    const requestedPage = Number(request.data?.page);
+    const page = Number.isInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
+    const requestedPageSize = Number(request.data?.pageSize);
+    const pageSize =
+      Number.isInteger(requestedPageSize) && requestedPageSize > 0
+        ? Math.min(requestedPageSize, MAX_PAGE_SIZE)
+        : DEFAULT_PAGE_SIZE;
+
+    let records: StudentRecord[] = [];
+
     if (caller.role === "PRINCIPAL") {
-      // PRINCIPAL sees all students
-      if (request.data.tradeId) {
-        query = query.where("tradeId", "==", request.data.tradeId) as CollectionReference;
+      let query: FirebaseFirestore.Query = adminDb.collection("students");
+      if (tradeId) {
+        query = query.where("tradeId", "==", tradeId);
       }
-      if (request.data.batchId) {
-        query = query.where("batchId", "==", request.data.batchId) as CollectionReference;
+      if (batchId) {
+        query = query.where("batchId", "==", batchId);
       }
-      if (request.data.status) {
-        query = query.where("status", "==", request.data.status) as CollectionReference;
+      if (status) {
+        query = query.where("status", "==", status);
       }
+      const snapshot = await query.get();
+      records = snapshot.docs.map((doc) => toRecord(doc.id, doc.data()));
     } else if (caller.role === "TEACHER") {
-      // TEACHER sees only students in assigned trade/batch
-      const teacherAssignmentsRef = adminDb.collection("teacher_assignments");
-      const assignmentsSnapshot = await teacherAssignmentsRef
-        .where("teacherUid", "==", caller.uid)
-        .get();
+      const scope = await getTeacherScope(caller.uid);
 
-      const assignedTradeIds = new Set<string>();
-      const assignedBatchIds = new Set<string>();
-
-      assignmentsSnapshot.forEach((doc) => {
-        const assignment = doc.data();
-        if (assignment.tradeId) {
-          assignedTradeIds.add(assignment.tradeId);
-        }
-        if (assignment.batchId) {
-          assignedBatchIds.add(assignment.batchId);
-        }
-      });
-
-      if (assignedTradeIds.size > 0) {
-        query = query.where("tradeId", "in", Array.from(assignedTradeIds)) as CollectionReference;
+      // Critical fail-closed case: an unassigned teacher must never be able
+      // to run an unfiltered query that returns the whole institute.
+      if (!hasTeacherScope(scope)) {
+        return { students: [], total: 0, page, pageSize, hasMore: false };
       }
-      if (assignedBatchIds.size > 0) {
-        // For TEACHER, if they have batch assignments, also filter by those batches
-        query = query.where("batchId", "in", Array.from(assignedBatchIds)) as CollectionReference;
+
+      // If the caller asks for a trade/batch outside their assignments, the
+      // result is empty rather than a broader query.
+      if (tradeId && !scope.tradeIds.includes(tradeId)) {
+        return { students: [], total: 0, page, pageSize, hasMore: false };
       }
-    } else if (caller.role === "STUDENT") {
-      // STUDENT sees only own record
-      query = query.where("uid", "==", caller.uid) as CollectionReference;
+      if (batchId && !scope.batchIds.includes(batchId)) {
+        return { students: [], total: 0, page, pageSize, hasMore: false };
+      }
+
+      const scoped = await listStudentsInScope(scope);
+      records = scoped
+        .filter((student) => matchesTeacherScope(student.data, scope))
+        .map((student) => toRecord(student.id, student.data));
+
+      if (tradeId) {
+        records = records.filter((student) => student.tradeId === tradeId);
+      }
+      if (batchId) {
+        records = records.filter((student) => student.batchId === batchId);
+      }
+    } else {
+      // STUDENT: own document only. Using a document read (not a query)
+      // guarantees another student's record can never be returned.
+      const doc = await adminDb.collection("students").doc(caller.uid).get();
+      if (doc.exists) {
+        records = [toRecord(doc.id, doc.data() ?? {})];
+      }
     }
 
-    const snapshot = await query.get();
+    if (status) {
+      records = records.filter((student) => student.status === status);
+    }
 
-    const students: StudentRecord[] = [];
-    snapshot.forEach((doc) => {
-      const data = doc.data() as StudentRecord;
-      students.push({
-        uid: doc.id,
-        name: data.name,
-        email: data.email,
-        rollNumber: data.rollNumber,
-        tradeId: data.tradeId,
-        batchId: data.batchId,
-        status: data.status,
-        deviceUserId: data.deviceUserId,
-      });
-    });
+    records.sort(compareStudents);
 
-    return { students, total: students.length };
+    const total = records.length;
+    const start = (page - 1) * pageSize;
+    const students = records.slice(start, start + pageSize);
+
+    return {
+      students,
+      total,
+      page,
+      pageSize,
+      hasMore: start + students.length < total,
+    };
   },
 );
+
+// Re-exported for tests that prefer explicit chunking behaviour.
+export { chunk };

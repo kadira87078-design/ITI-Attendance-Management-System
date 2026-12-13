@@ -1,0 +1,160 @@
+import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { KeyRound, UserRound } from 'lucide-react';
+import { useAuth } from '../../../app/providers/AuthProvider';
+import { authService } from '../../auth/services/authService';
+import { Avatar } from '../../../components/common/Avatar';
+import { Button } from '../../../components/common/Button';
+import { Input } from '../../../components/common/Input';
+import { Modal } from '../../../components/common/Modal';
+import { ROLE_LABEL } from '../../../constants/roles';
+
+export const ProfilePage = () => {
+  const { user, can, refreshUser } = useAuth();
+  const [showPw, setShowPw] = useState(false);
+  const [current, setCurrent] = useState('');
+  const [next, setNext] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [pwError, setPwError] = useState('');
+  const [pwSuccess, setPwSuccess] = useState('');
+  const [pwSaving, setPwSaving] = useState(false);
+  const [displayName, setDisplayName] = useState('');
+  const [nameSaving, setNameSaving] = useState(false);
+  const [nameMessage, setNameMessage] = useState('');
+  const [nameError, setNameError] = useState('');
+
+  useEffect(() => { setDisplayName(user?.name || ''); }, [user]);
+
+  if (!user) return null;
+
+  const isStudent = user.role === 'student';
+  const isTeacher = user.role === 'teacher';
+
+  const submitPassword = async () => {
+    setPwError('');
+    setPwSuccess('');
+    if (!current) return setPwError('Enter your current password.');
+    if (next.length < 6) return setPwError('New password must be at least 6 characters.');
+    if (next !== confirm) return setPwError('New passwords do not match.');
+
+    setPwSaving(true);
+    try {
+      await authService.changePassword(current, next);
+      setPwSuccess('Password changed successfully.');
+      setCurrent('');
+      setNext('');
+      setConfirm('');
+    } catch (err) {
+      setPwError(err.message || 'Could not change your password.');
+    } finally {
+      setPwSaving(false);
+    }
+  };
+
+  const saveDisplayName = async () => {
+    setNameError('');
+    setNameMessage('');
+    const value = displayName.trim();
+    if (!value) return setNameError('Display name cannot be empty.');
+    if (value === user.name) return;
+
+    setNameSaving(true);
+    try {
+      await authService.updateDisplayName(value);
+      await refreshUser();
+      setNameMessage('Display name updated.');
+    } catch (err) {
+      setNameError(err.message || 'Could not update your display name.');
+    } finally {
+      setNameSaving(false);
+    }
+  };
+
+  return (
+    <div>
+      <div className="page-head">
+        <h1>My Profile</h1>
+        <p>Your account details for the Lalji Mehrotra Technical Institute Attendance System</p>
+      </div>
+
+      <div className="card" style={{ padding: '24px 26px', marginBottom: 16 }}>
+        <div style={{ display: 'flex', gap: 18, alignItems: 'center', flexWrap: 'wrap' }}>
+          <Avatar name={user.name} size="lg" />
+          <div style={{ flex: 1, minWidth: 220 }}>
+            <h2 style={{ margin: '0 0 4px', color: 'var(--navy)' }}>{user.name}</h2>
+            <p style={{ margin: 0, color: 'var(--muted)' }}>
+              {ROLE_LABEL[user.role] || user.role}
+              {user.email ? ` · ${user.email}` : ''}
+            </p>
+            <div style={{ marginTop: 8, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <span className="pill pill-role" style={{ textTransform: 'capitalize' }}>{user.role}</span>
+              <span className="pill pill-present">{user.status || 'Active'}</span>
+              {isStudent && <Link className="btn btn-sm" to={`/students/${user.studentId}`}>View my attendance</Link>}
+            </div>
+          </div>
+          {can('profile.edit') && (
+            <Button onClick={() => { setShowPw(true); setPwError(''); setPwSuccess(''); }}>
+              <KeyRound size={15} /> Change password
+            </Button>
+          )}
+        </div>
+
+        <div style={{ marginTop: 22, maxWidth: 520 }}>
+          <div className="form-row" style={{ alignItems: 'end' }}>
+            <Input label="Display name" name="displayName" value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
+            <Button onClick={saveDisplayName} disabled={nameSaving || displayName.trim() === user.name}>
+              {nameSaving ? 'Saving…' : 'Save name'}
+            </Button>
+          </div>
+          {nameError && <div className="error-banner" role="alert" style={{ marginTop: 10 }}>{nameError}</div>}
+          {nameMessage && (
+            <div className="error-banner" role="status" style={{ marginTop: 10, background: '#e6f7ef', borderColor: '#bfe6d2', color: '#138454' }}>
+              {nameMessage}
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="card" style={{ padding: '22px 24px' }}>
+        <h3 className="section-title"><UserRound size={16} style={{ verticalAlign: -2 }} /> Account details</h3>
+        <div className="kv-grid" style={{ marginTop: 14 }}>
+          <div className="kv"><div className="k">Email</div><div className="v">{user.email || '—'}</div></div>
+          <div className="kv"><div className="k">Role</div><div className="v" style={{ textTransform: 'capitalize' }}>{user.role}</div></div>
+          <div className="kv"><div className="k">Account status</div><div className="v">{user.status || 'Active'}</div></div>
+          {isStudent && (
+            <>
+              <div className="kv"><div className="k">Roll number</div><div className="v">{user.rollNumber || '—'}</div></div>
+              <div className="kv"><div className="k">Trade</div><div className="v">{user.tradeId || '—'}</div></div>
+              <div className="kv"><div className="k">Batch</div><div className="v">{user.batchId || '—'}</div></div>
+            </>
+          )}
+          {isTeacher && (
+            <>
+              <div className="kv"><div className="k">Primary trade</div><div className="v">{user.tradeId || '—'}</div></div>
+              <div className="kv"><div className="k">Primary batch</div><div className="v">{user.batchId || '—'}</div></div>
+            </>
+          )}
+          {user.role === 'principal' && (
+            <div className="kv"><div className="k">Institute</div><div className="v">Lalji Mehrotra Technical Institute</div></div>
+          )}
+        </div>
+      </div>
+
+      <Modal open={showPw} onClose={() => setShowPw(false)} title="Change password"
+        footer={
+          <>
+            <Button onClick={() => setShowPw(false)}>Cancel</Button>
+            <Button variant="primary" onClick={submitPassword} disabled={pwSaving}>
+              {pwSaving ? 'Changing…' : 'Change password'}
+            </Button>
+          </>
+        }>
+        {pwError && <div className="error-banner" role="alert">{pwError}</div>}
+        {pwSuccess && <div className="error-banner" style={{ background: '#e6f7ef', borderColor: '#bfe6d2', color: '#138454' }} role="status">{pwSuccess}</div>}
+        <Input label="Current password" name="currentPassword" type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} />
+        <Input label="New password" name="newPassword" type="password" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} />
+        <Input label="Confirm new password" name="confirmPassword" type="password" autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} />
+      </Modal>
+    </div>
+  );
+};

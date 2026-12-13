@@ -11,6 +11,7 @@ import { HttpsError } from "firebase-functions/v2/https";
 import { adminDb } from "../utils/admin";
 import { getCallerUser, requirePrincipal } from "../utils/authz";
 import { logAudit, AuditAction } from "../utils/auditLogger";
+import { tradeAssignmentId } from "../utils/scopes";
 
 export interface AssignTeacherToTradeRequest {
   teacherUid: string;
@@ -57,34 +58,37 @@ export const assignTeacherToTrade = onCall<AssignTeacherToTradeRequest>(
       throw new HttpsError("not-found", "Teacher not found.");
     }
 
-    // Check if already assigned
-    const assignmentRef = adminDb.collection("teacher_assignments");
-    const existingSnapshot = await assignmentRef
-      .where("teacherUid", "==", normalizedTeacherUid)
-      .where("tradeId", "==", normalizedTradeId)
-      .get();
+    // Check if already assigned. A deterministic document ID makes the check
+    // and the create race-free: two concurrent requests cannot both succeed.
+    const assignmentRef = adminDb
+      .collection("teacher_assignments")
+      .doc(tradeAssignmentId(normalizedTeacherUid, normalizedTradeId));
 
-    if (!existingSnapshot.empty) {
+    const existingDoc = await assignmentRef.get();
+    if (existingDoc.exists) {
       throw new HttpsError(
         "already-exists",
         "This teacher is already assigned to this trade.",
       );
     }
 
-    // Check if the teacher is already assigned to a different trade with the same ID
-    const allAssignmentsSnapshot = await assignmentRef
-      .where("teacherUid", "==", normalizedTeacherUid)
-      .get();
-
-    // We'll just add the new assignment; duplicates are prevented by the check above
-
-    // Create the assignment
+    // Create the assignment (deterministic ID used by Firestore rules).
     const now = new Date();
-    await assignmentRef.add({
-      teacherUid: normalizedTeacherUid,
-      tradeId: normalizedTradeId,
-      createdAt: now,
-    });
+    try {
+      await assignmentRef.create({
+        teacherUid: normalizedTeacherUid,
+        tradeId: normalizedTradeId,
+        createdAt: now,
+      });
+    } catch (err) {
+      if ((err as { code?: number | string }).code === 6 || (err as { code?: string }).code === "already-exists") {
+        throw new HttpsError(
+          "already-exists",
+          "This teacher is already assigned to this trade.",
+        );
+      }
+      throw new HttpsError("internal", "Failed to assign the teacher to the trade.", err as Error);
+    }
 
     // Update the teacher's tradeId in their profile
     await adminDb.collection("teachers").doc(normalizedTeacherUid).update({

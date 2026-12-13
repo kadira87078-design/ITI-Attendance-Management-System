@@ -7,50 +7,49 @@ service firebase.storage {
     // match blocks below).
     // ------------------------------------------------------------------
 
-    // True when the request carries a valid Firebase Authentication token.
     function isAuthenticated() {
       return request.auth != null;
     }
 
-    // Role of the authenticated user, read from their users document in
-    // the default Firestore database (cross-service lookup via
-    // firestore.get(), which is the only supported mechanism in Storage
-    // rules). Errors (e.g. missing profile document) fail closed.
-    function userRole() {
-      return firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role;
+    // Role and status of the authenticated user, read from the authoritative
+    // users document. Errors (e.g. a missing profile) fail closed.
+    function userDoc() {
+      return firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isActive() {
+      return isAuthenticated() && userDoc().status == "ACTIVE";
     }
 
     function isPrincipal() {
-      return isAuthenticated() && userRole() == "PRINCIPAL";
+      return isActive() && userDoc().role == "PRINCIPAL";
     }
 
     function isTeacher() {
-      return isAuthenticated() && userRole() == "TEACHER";
+      return isActive() && userDoc().role == "TEACHER";
     }
 
     // ------------------------------------------------------------------
-    // User profile pictures: read for the owner only; a user may write
-    // only their own path.
+    // User profile pictures: owner-only read/write.
     // ------------------------------------------------------------------
     match /users/{userId}/profilePictures/{fileName} {
-      allow read: if isAuthenticated() && request.auth.uid == userId;
-      allow write: if isAuthenticated() && request.auth.uid == userId;
+      allow read: if isActive() && request.auth.uid == userId;
+      allow write: if isActive() && request.auth.uid == userId;
     }
 
-    // Report exports: readable by PRINCIPAL, TEACHER only.
+    // Report exports: readable by PRINCIPAL and TEACHER only.
     // Written by Cloud Functions (Admin SDK bypasses rules).
     match /reports/{fileName} {
-      allow read: if isAuthenticated() && (isPrincipal() || isTeacher());
+      allow read: if isPrincipal() || isTeacher();
       allow write: if false;
     }
 
-    // Device firmware / IoT assets: admin only.
+    // Device firmware / IoT assets: principal only.
     match /iot/{fileName} {
-      allow read, write: if isAuthenticated() && isPrincipal();
+      allow read, write: if isPrincipal();
     }
 
     // NOTE: there is intentionally no catch-all rule. Storage rules
-    // "don't cascade" and unmatched paths are denied by default
-    // (least privilege).
+    // "don't cascade" and unmatched paths are denied by default.
   }
 }

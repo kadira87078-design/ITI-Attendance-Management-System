@@ -1,0 +1,50 @@
+import { Link, Navigate, Route, Routes } from 'react-router-dom';
+import { ProtectedRoute } from './ProtectedRoute';
+import { RoleRoute } from './RoleRoute';
+import { AppShell } from '../../components/layout/AppShell';
+import { Login } from '../../features/auth/pages/Login';
+import { ForgotPassword } from '../../features/auth/pages/ForgotPassword';
+import { DashboardPage } from '../../features/shared/dashboard/DashboardPage';
+import { StudentsPage } from '../../features/shared/students/StudentsPage';
+import { StudentDetailPage } from '../../features/shared/students/StudentDetailPage';
+import { TradesPage } from '../../features/shared/trades/TradesPage';
+import { TradeDetailPage } from '../../features/shared/trades/TradeDetailPage';
+import { HolidaysPage } from '../../features/shared/holidays/HolidaysPage';
+import { TeachersPage } from '../../features/shared/teachers/TeachersPage';
+import { BatchesPage } from '../../features/shared/batches/BatchesPage';
+import { SubjectsPage } from '../../features/shared/subjects/SubjectsPage';
+import { AssignmentsPage } from '../../features/shared/assignments/AssignmentsPage';
+import { RequestsPage } from '../../features/shared/requests/RequestsPage';
+import { ProfilePage } from '../../features/shared/profile/ProfilePage';
+
+const NotFound = () => (
+  <div className="not-allowed card">
+    <h1>404</h1>
+    <p>Page not found.</p>
+    <Link className="btn btn-primary" to="/dashboard" style={{ marginTop: 14, display: 'inline-flex' }}>Go to Dashboard</Link>
+  </div>
+);
+
+export const AppRouter = () => (
+  <Routes>
+    <Route path="/login" element={<Login />} />
+    <Route path="/forgot-password" element={<ForgotPassword />} />
+    <Route path="/" element={<ProtectedRoute><AppShell /></ProtectedRoute>}>
+      <Route index element={<Navigate to="/dashboard" replace />} />
+      <Route path="dashboard" element={<DashboardPage />} />
+      <Route path="students" element={<StudentsPage />} />
+      <Route path="students/:id" element={<StudentDetailPage />} />
+      <Route path="trades" element={<TradesPage />} />
+      <Route path="trades/:code" element={<TradeDetailPage />} />
+      <Route path="holidays" element={<HolidaysPage />} />
+      <Route path="teachers" element={<RoleRoute roles={['admin', 'principal']}><TeachersPage /></RoleRoute>} />
+      <Route path="batches" element={<RoleRoute roles={['admin', 'principal', 'teacher']}><BatchesPage /></RoleRoute>} />
+      <Route path="subjects" element={<RoleRoute roles={['admin', 'principal', 'teacher']}><SubjectsPage /></RoleRoute>} />
+      <Route path="assignments" element={<RoleRoute roles={['admin', 'principal']}><AssignmentsPage /></RoleRoute>} />
+      <Route path="requests" element={<RoleRoute roles={['admin', 'principal', 'teacher']}><RequestsPage /></RoleRoute>} />
+      <Route path="profile" element={<ProfilePage />} />
+      <Route path="*" element={<NotFound />} />
+    </Route>
+    <Route path="*" element={<Navigate to="/login" replace />} />
+  </Routes>
+);

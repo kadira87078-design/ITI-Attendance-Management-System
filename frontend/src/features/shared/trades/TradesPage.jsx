@@ -1,0 +1,347 @@
+import { useCallback, useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { ArrowUpRight, AirVent, Wrench, Zap, CircuitBoard, ArrowUpFromLine, MonitorSmartphone, Plus, Pencil, Power } from 'lucide-react';
+import { useAuth } from '../../../app/providers/AuthProvider';
+import { useHolidays } from '../../../contexts/HolidayContext';
+import { reportService } from '../../../services/reportService';
+import { tradeService } from '../../../services/tradeService';
+import { Button } from '../../../components/common/Button';
+import { Modal } from '../../../components/common/Modal';
+import { Input, Select } from '../../../components/common/Input';
+import { Loader } from '../../../components/common/Loader';
+import { StatusPill } from '../../../components/common/StatusPill';
+import { todayKey } from '../../../utils/dateUtils';
+
+const ICONS = {
+  RAC: AirVent,
+  Fitter: Wrench,
+  Electrician: Zap,
+  Electronic: CircuitBoard,
+  Lift: ArrowUpFromLine,
+  ITES: MonitorSmartphone
+};
+
+const iconFor = (code) => {
+  if (String(code).startsWith('RAC')) return ICONS.RAC;
+  if (String(code).startsWith('FIT')) return ICONS.Fitter;
+  if (String(code).startsWith('EL')) return ICONS.Electrician;
+  if (String(code).startsWith('ET')) return ICONS.Electronic;
+  if (String(code).startsWith('LFT')) return ICONS.Lift;
+  if (String(code).startsWith('IT')) return ICONS.ITES;
+  return Wrench;
+};
+
+const emptyForm = {
+  code: '',
+  name: '',
+  fullName: '',
+  level: 'SR',
+  capacity: 50,
+  status: 'Active'
+};
+
+export const TradesPage = () => {
+  const { user, can } = useAuth();
+  const { extraHolidays } = useHolidays();
+  const navigate = useNavigate();
+  const [trades, setTrades] = useState([]);
+  const [stats, setStats] = useState({});
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [showForm, setShowForm] = useState(false);
+  const [editing, setEditing] = useState(null);
+  const [form, setForm] = useState(emptyForm);
+  const [formError, setFormError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+
+  const canCreate = can('trade.create');
+  const canEdit = can('trade.edit');
+  const canDelete = can('trade.delete');
+  const today = todayKey();
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setLoadError('');
+    try {
+      const [list, dayStats] = await Promise.all([
+        tradeService.getTrades(),
+        reportService.getTradeStatsForDate(today, extraHolidays)
+      ]);
+      setTrades(list);
+      const map = {};
+      dayStats.forEach((stat) => {
+        map[stat.code] = stat;
+      });
+      setStats(map);
+    } catch (err) {
+      setLoadError(err.message || 'Could not load trades.');
+    } finally {
+      setLoading(false);
+    }
+  }, [extraHolidays, today]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const openCreate = () => {
+    setEditing(null);
+    setForm(emptyForm);
+    setFormError('');
+    setShowForm(true);
+  };
+
+  const openEdit = (trade, e) => {
+    e?.stopPropagation();
+    setEditing(trade.code);
+    setForm({
+      code: trade.code,
+      name: trade.tradeName || trade.name,
+      fullName: trade.fullName || trade.name,
+      level: trade.level || 'SR',
+      capacity: trade.capacity || 50,
+      status: trade.status || 'Active'
+    });
+    setFormError('');
+    setShowForm(true);
+  };
+
+  const submitForm = async () => {
+    setFormError('');
+    setNotice('');
+    if (!form.code.trim() || !form.name.trim()) {
+      setFormError('Code and trade name are required.');
+      return;
+    }
+    if (!Number.isFinite(Number(form.capacity)) || Number(form.capacity) < 1) {
+      setFormError('Capacity must be a positive number.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const result = editing
+        ? await tradeService.updateTrade(editing, form)
+        : await tradeService.createTrade(form);
+      setNotice(result.notice || (editing ? 'Trade updated.' : 'Trade created.'));
+      setShowForm(false);
+      load();
+    } catch (err) {
+      setFormError(err.message || 'Could not save the trade.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const confirmDeactivate = async () => {
+    if (!deleteTarget) return;
+    setSubmitting(true);
+    try {
+      await tradeService.deactivateTrade(deleteTarget.code);
+      setDeleteTarget(null);
+      setNotice(`Trade ${deleteTarget.code} was deactivated.`);
+      load();
+    } catch (err) {
+      setNotice(err.message || 'Could not deactivate the trade.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  // Teachers only see the trade recorded on their own profile.
+  const isTeacher = user?.role === 'teacher';
+  const myTrades = isTeacher ? user.trades || [] : null;
+  const visibleTrades = myTrades ? trades.filter((trade) => myTrades.includes(trade.code)) : trades;
+
+  if (loading && !trades.length) return <Loader label="Loading trades…" />;
+
+  return (
+    <div>
+      <div className="page-head" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 12 }}>
+        <div>
+          <h1>Trades</h1>
+          <p>
+            {visibleTrades.length} trades · attendance for {today}
+            {isTeacher && myTrades.length ? ` · Showing your trade: ${myTrades.join(', ')}` : ''}
+          </p>
+        </div>
+        {canCreate && (
+          <Button variant="primary" onClick={openCreate}>
+            <Plus size={15} /> Add trade
+          </Button>
+        )}
+      </div>
+
+      {notice && (
+        <div className="error-banner" role="status" style={{ background: '#e6f7ef', borderColor: '#bfe6d2', color: '#138454' }}>
+          {notice}
+        </div>
+      )}
+      {loadError && (
+        <div className="error-banner" role="alert">
+          {loadError}{' '}
+          <button type="button" className="btn btn-sm" onClick={load} style={{ marginLeft: 8 }}>
+            Retry
+          </button>
+        </div>
+      )}
+
+      {isTeacher && !visibleTrades.length && !loading ? (
+        <div className="card" style={{ padding: 28, textAlign: 'center', color: 'var(--muted)' }}>
+          No trade is assigned to you yet. Please contact the Principal.
+        </div>
+      ) : null}
+
+      <div className="grid-trades">
+        {visibleTrades.map((trade) => {
+          const Icon = iconFor(trade.code);
+          const stat = stats[trade.code];
+          return (
+            <div
+              key={trade.code}
+              className="card trade-card"
+              role="button"
+              tabIndex={0}
+              aria-label={`Open ${trade.code} trade`}
+              onClick={() => navigate(`/trades/${trade.code}`)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') navigate(`/trades/${trade.code}`);
+              }}
+            >
+              <span className="t-arr">
+                <ArrowUpRight size={18} />
+              </span>
+              <div className="t-icon">
+                <Icon size={22} />
+              </div>
+              <div className="t-code">
+                {trade.code} – {trade.level || '—'}
+              </div>
+              <div className="t-name">{trade.name || trade.tradeName}</div>
+              <div className="t-meta">
+                <span style={{ color: 'var(--muted)', fontSize: 13 }}>
+                  {trade.currentEnrollment}/{trade.capacity} enrolled
+                </span>
+                <span className="pill pill-present">{stat?.percent ?? 0}%</span>
+              </div>
+              <div style={{ marginTop: 6 }}>
+                <StatusPill status={trade.status} />
+              </div>
+              {(canEdit || canDelete) && (
+                <div style={{ display: 'flex', gap: 6, marginTop: 12 }} onClick={(e) => e.stopPropagation()}>
+                  {canEdit && (
+                    <button type="button" className="btn btn-sm" aria-label={`Edit ${trade.code}`} onClick={(e) => openEdit(trade, e)}>
+                      <Pencil size={13} /> Edit
+                    </button>
+                  )}
+                  {canDelete && (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-danger"
+                      aria-label={`Deactivate ${trade.code}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setDeleteTarget(trade);
+                      }}
+                    >
+                      <Power size={13} /> Deactivate
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      <Modal
+        open={showForm}
+        onClose={() => !submitting && setShowForm(false)}
+        title={editing ? 'Edit trade' : 'Add trade'}
+        footer={
+          <>
+            <Button onClick={() => setShowForm(false)} disabled={submitting}>Cancel</Button>
+            <Button variant="primary" onClick={submitForm} disabled={submitting}>
+              {submitting ? 'Saving…' : editing ? 'Save changes' : 'Add trade'}
+            </Button>
+          </>
+        }
+      >
+        {formError && (
+          <div className="error-banner" role="alert">
+            {formError}
+          </div>
+        )}
+        <Input
+          label="Trade code"
+          name="code"
+          value={form.code}
+          disabled={!!editing}
+          onChange={(e) => setForm({ ...form, code: e.target.value.toUpperCase() })}
+          placeholder="e.g. RACS"
+        />
+        <div className="form-row">
+          <Input
+            label="Trade name"
+            name="name"
+            value={form.name}
+            onChange={(e) => setForm({ ...form, name: e.target.value })}
+            placeholder="Senior Refrigeration & Air Conditioning"
+          />
+          <Select label="Level" name="level" value={form.level} onChange={(e) => setForm({ ...form, level: e.target.value })}>
+            <option value="SR">SR</option>
+            <option value="JR">JR</option>
+            <option value="Foundation">Foundation</option>
+          </Select>
+        </div>
+        <Input
+          label="Full name"
+          name="fullName"
+          value={form.fullName}
+          onChange={(e) => setForm({ ...form, fullName: e.target.value })}
+          placeholder="Display name shown on trade cards"
+        />
+        <div className="form-row">
+          <Input
+            label="Capacity"
+            name="capacity"
+            type="number"
+            min={1}
+            value={form.capacity}
+            onChange={(e) => setForm({ ...form, capacity: Number(e.target.value) })}
+          />
+          <Select label="Status" name="status" value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })}>
+            <option>Active</option>
+            <option>Inactive</option>
+            <option>Suspended</option>
+          </Select>
+        </div>
+        <p style={{ color: 'var(--muted)', fontSize: 12.5, margin: 0 }}>
+          The backend has no delete endpoint for trades. Deactivating sets the status to Inactive
+          and keeps the record and its students.
+        </p>
+      </Modal>
+
+      <Modal
+        open={!!deleteTarget}
+        onClose={() => !submitting && setDeleteTarget(null)}
+        title="Deactivate trade"
+        footer={
+          <>
+            <Button onClick={() => setDeleteTarget(null)} disabled={submitting}>Cancel</Button>
+            <Button variant="danger" onClick={confirmDeactivate} disabled={submitting}>
+              <Power size={14} style={{ verticalAlign: -2 }} /> {submitting ? 'Deactivating…' : 'Deactivate'}
+            </Button>
+          </>
+        }
+      >
+        <p style={{ margin: 0 }}>
+          Deactivate <strong>{deleteTarget?.code}</strong> ({deleteTarget?.name})? Students remain
+          attached, and the trade can be reactivated by editing its status.
+        </p>
+      </Modal>
+    </div>
+  );
+};

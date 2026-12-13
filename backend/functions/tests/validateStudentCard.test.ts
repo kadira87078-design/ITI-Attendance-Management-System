@@ -10,7 +10,7 @@ jest.mock("../src/utils/admin", () => ({
   adminDb: {
     collection: jest.fn(),
   },
-}), { virtual: true });
+}));
 
 import { validateStudentCard } from "../src/iot/validateStudentCard";
 import { adminAuth, adminDb } from "../src/utils/admin";

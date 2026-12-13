@@ -1,23 +1,26 @@
 /**
  * Enable/Disable user account Cloud Function.
  *
- * Only a PRINCIPAL may enable or disable user accounts. This toggles the
- * disabled status on the Firebase Auth account and updates the corresponding
- * user document status.
+ * Only a PRINCIPAL may change another user's account status. The operation is
+ * applied atomically to the authoritative profile, the domain profile, and
+ * Firebase Authentication. Suspended/disabled users are blocked by the
+ * `users/{uid}.status` gate in `getCallerUser` and by the Auth disabled flag.
+ *
+ * A principal cannot change their own status (prevents locking out the only
+ * administrator by accident).
  */
 
-import * as admin from "firebase-admin";
 import { onCall } from "firebase-functions/v2/https";
 import { HttpsError } from "firebase-functions/v2/https";
-import { adminAuth, adminDb } from "../utils/admin";
 import { getCallerUser, requirePrincipal } from "../utils/authz";
-import { isValidStatus, USER_STATUSES } from "../utils/permissions";
+import { isValidStatus, UserStatus, USER_STATUSES } from "../utils/permissions";
 import { logAudit, AuditAction } from "../utils/auditLogger";
+import { applyAccountStatus } from "./accountStatus";
 
 export interface EnableDisableUserRequest {
   userUid: string;
   status?: string; // ACTIVE, INACTIVE, SUSPENDED
-  enable: boolean; // true to enable, false to disable
+  enable?: boolean; // true to enable, false to disable
 }
 
 export interface EnableDisableUserResponse {
@@ -33,46 +36,24 @@ export const enableDisableUser = onCall<EnableDisableUserRequest>(
     }
 
     const caller = await getCallerUser(request.auth.uid);
-    if (!caller) {
-      throw new HttpsError("permission-denied", "Authentication required.");
-    }
     requirePrincipal(caller);
 
-    const { userUid, status, enable } = request.data;
+    const { userUid, status, enable } = request.data ?? ({} as EnableDisableUserRequest);
 
     if (!userUid || typeof userUid !== "string" || userUid.trim().length === 0) {
       throw new HttpsError("invalid-argument", "User UID is required.");
     }
 
-    if (enable === undefined) {
-      throw new HttpsError("invalid-argument", "Enable flag is required.");
-    }
-
     const targetUid = userUid.trim();
 
-    // Determine the document collection based on role detection
-    // First check if it's a teacher or student
-    const teacherDoc = await adminDb.collection("teachers").doc(targetUid).get();
-    const studentDoc = await adminDb.collection("students").doc(targetUid).get();
-
-    let documentRef;
-    let collectionName: string;
-
-    if (teacherDoc.exists) {
-      documentRef = adminDb.collection("teachers").doc(targetUid);
-      collectionName = "teachers";
-    } else if (studentDoc.exists) {
-      documentRef = adminDb.collection("students").doc(targetUid);
-      collectionName = "students";
-    } else {
+    if (targetUid === caller.uid) {
       throw new HttpsError(
-        "not-found",
-        "User not found in teachers or students collection.",
+        "permission-denied",
+        "You cannot change your own account status.",
       );
     }
 
-    // Determine the status
-    let newStatus: string;
+    let newStatus: UserStatus;
     if (status !== undefined) {
       if (!isValidStatus(status)) {
         throw new HttpsError(
@@ -81,34 +62,28 @@ export const enableDisableUser = onCall<EnableDisableUserRequest>(
         );
       }
       newStatus = status;
+    } else if (enable === true) {
+      newStatus = "ACTIVE";
+    } else if (enable === false) {
+      newStatus = "INACTIVE";
     } else {
-      // Derive status from enable flag
-      newStatus = enable ? "ACTIVE" : "INACTIVE";
+      throw new HttpsError(
+        "invalid-argument",
+        "Provide a status or an enable flag.",
+      );
     }
 
-    // Update the document status
-    await documentRef.update({
-      status: newStatus,
-      updatedAt: new Date(),
-    });
+    const result = await applyAccountStatus(targetUid, newStatus);
 
-    // Toggle the Firebase Auth account disabled status
-    try {
-      await adminAuth.updateUser(targetUid, { disabled: !enable });
-    } catch (err) {
-      // Best-effort; continue even if Auth update fails
-    }
-
-    // Log the operation
     await logAudit({
       actorUid: caller.uid,
-      targetUid: targetUid,
-      action: enable ? AuditAction.USER_STATUS_CHANGED : AuditAction.USER_STATUS_CHANGED,
+      targetUid,
+      action: AuditAction.ACCOUNT_STATUS_CHANGED,
       details: {
         userUid: targetUid,
-        action: enable ? "account_enabled" : "account_disabled",
+        role: result.role,
         newStatus,
-        enabledBy: caller.uid,
+        changedBy: caller.uid,
       },
     });
 
@@ -116,7 +91,9 @@ export const enableDisableUser = onCall<EnableDisableUserRequest>(
       uid: targetUid,
       status: newStatus,
       notice:
-        enable ? "Account enabled successfully." : "Account disabled successfully.",
+        newStatus === "ACTIVE"
+          ? "Account enabled successfully."
+          : `Account ${newStatus === "SUSPENDED" ? "suspended" : "disabled"} successfully.`,
     };
   },
 );

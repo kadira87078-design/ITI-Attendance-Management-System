@@ -1,0 +1,765 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Download, Plus, Trash2, Pencil, Upload } from 'lucide-react';
+import { useAuth } from '../../../app/providers/AuthProvider';
+import { useHolidays } from '../../../contexts/HolidayContext';
+import { attendanceService } from '../../../services/attendanceService';
+import { batchService } from '../../../services/batchService';
+import { studentService } from '../../../services/studentService';
+import { tradeService } from '../../../services/tradeService';
+import { DataTable } from '../../../components/common/DataTable';
+import { Pagination, SearchBar } from '../../../components/common/SearchBar';
+import { StatusPill } from '../../../components/common/StatusPill';
+import { Modal } from '../../../components/common/Modal';
+import { Button } from '../../../components/common/Button';
+import { Input, Select } from '../../../components/common/Input';
+import { Loader } from '../../../components/common/Loader';
+import { todayKey } from '../../../utils/dateUtils';
+import { downloadCsv, INSTITUTE } from '../../../utils/csv';
+import { buildImportPreview, parseCsvText } from '../../../utils/studentImport';
+
+const PAGE_SIZE = 25;
+
+const emptyValues = {
+  name: '',
+  tradeId: '',
+  batchId: '',
+  rollNumber: '',
+  status: 'Active'
+};
+
+export const StudentsPage = () => {
+  const { user, can } = useAuth();
+  const { extraHolidays } = useHolidays();
+  const navigate = useNavigate();
+  const [params, setParams] = useSearchParams();
+
+  const [date, setDate] = useState(params.get('date') || todayKey());
+  const [search, setSearch] = useState(params.get('q') || '');
+  const [status, setStatus] = useState(params.get('status') || '');
+  const [tradeFilter, setTradeFilter] = useState(params.get('trade') || '');
+  const [batchFilter, setBatchFilter] = useState(params.get('batch') || '');
+  const [page, setPage] = useState(1);
+
+  const [rows, setRows] = useState([]);
+  const [trades, setTrades] = useState([]);
+  const [batches, setBatches] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [showForm, setShowForm] = useState(false);
+  const [editing, setEditing] = useState(null);
+  const [form, setForm] = useState(emptyValues);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [formError, setFormError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [showImport, setShowImport] = useState(false);
+  const [importPreview, setImportPreview] = useState(null);
+  const [importResults, setImportResults] = useState(null);
+  const [importBusy, setImportBusy] = useState(false);
+  const [importError, setImportError] = useState('');
+  const importFileRef = useRef(null);
+
+  const today = todayKey();
+  const canEdit = can('student.edit');
+  const canCreate = can('student.create');
+  const canDelete = can('student.delete');
+  const canExport = can('student.export');
+
+  const load = useCallback(async () => {
+    if (user?.role === 'student') {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setLoadError('');
+    try {
+      const [list, tradeList, batchList, attendanceRows] = await Promise.all([
+        studentService.getStudents(),
+        tradeService.getTrades(),
+        batchService.getBatches(),
+        attendanceService.getAttendanceForDate(date, extraHolidays)
+      ]);
+
+      const byId = new Map(attendanceRows.map((row) => [row.uid, row]));
+      setRows(
+        list.map((student) => ({
+          ...student,
+          attendanceStatus: byId.get(student.uid)?.status || 'No record'
+        }))
+      );
+      setTrades(tradeList);
+      setBatches(batchList);
+    } catch (err) {
+      setLoadError(err.message || 'Could not load students.');
+    } finally {
+      setLoading(false);
+    }
+  }, [date, extraHolidays, user?.role]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  useEffect(() => {
+    setParams(
+      {
+        ...(search ? { q: search } : {}),
+        ...(status ? { status } : {}),
+        ...(tradeFilter ? { trade: tradeFilter } : {}),
+        ...(batchFilter ? { batch: batchFilter } : {}),
+        ...(date !== today ? { date } : {})
+      },
+      { replace: true }
+    );
+    setPage(1);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [search, status, tradeFilter, batchFilter, date]);
+
+  const tradeById = useMemo(() => new Map(trades.map((t) => [t.code, t])), [trades]);
+  const batchById = useMemo(() => new Map(batches.map((b) => [b.id, b])), [batches]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return rows.filter((row) => {
+      if (status && row.status !== status) return false;
+      if (tradeFilter && row.tradeId !== tradeFilter) return false;
+      if (batchFilter && row.batchId !== batchFilter) return false;
+      if (q) {
+        const haystack = `${row.name} ${row.rollNumber} ${row.email} ${row.tradeId} ${row.batchId}`;
+        if (!haystack.toLowerCase().includes(q)) return false;
+      }
+      return true;
+    });
+  }, [rows, search, status, tradeFilter, batchFilter]);
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const pageRows = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+
+  const batchOptions = useMemo(
+    () =>
+      batches.filter(
+        (batch) => !batch.tradeId || !form.tradeId || batch.tradeId === form.tradeId
+      ),
+    [batches, form.tradeId]
+  );
+
+  const openCreate = () => {
+    const firstTrade = trades[0]?.code || '';
+    const firstBatch =
+      batches.find((batch) => !batch.tradeId || batch.tradeId === firstTrade)?.id || '';
+    setEditing(null);
+    setForm({ ...emptyValues, tradeId: firstTrade, batchId: firstBatch });
+    setFormError('');
+    setShowForm(true);
+  };
+
+  const openEdit = (row, e) => {
+    e?.stopPropagation();
+    setEditing(row.uid);
+    setForm({
+      name: row.name,
+      tradeId: row.tradeId,
+      batchId: row.batchId,
+      rollNumber: row.rollNumber,
+      status: row.status
+    });
+    setFormError('');
+    setShowForm(true);
+  };
+
+  const changeTrade = (tradeId) => {
+    setForm((current) => {
+      const selected = batches.find(
+        (batch) => batch.id === current.batchId && (!batch.tradeId || batch.tradeId === tradeId)
+      );
+      const fallback = batches.find((batch) => !batch.tradeId || batch.tradeId === tradeId);
+      return {
+        ...current,
+        tradeId,
+        batchId: selected?.id || fallback?.id || ''
+      };
+    });
+  };
+
+  const submitForm = async () => {
+    setFormError('');
+    setNotice('');
+
+    if (!editing && !form.name.trim()) return setFormError('Name is required.');
+    if (!form.tradeId) return setFormError('Select a trade.');
+    if (!form.batchId) return setFormError('Select a batch. Create a batch first if none exist.');
+    if (!form.rollNumber.trim()) return setFormError('Roll number is required.');
+
+    setSubmitting(true);
+    try {
+      if (editing) {
+        const result = await studentService.updateStudent(editing, {
+          ...form,
+          previousStatus: undefined
+        });
+        setNotice(
+          [result.notice, result.warning].filter(Boolean).join(' ') || 'Student updated.'
+        );
+      } else {
+        const result = await studentService.createStudent(form);
+        setNotice(
+          [
+            `Student created. Login email: ${result.email}.`,
+            'The backend does not return the temporary password; use “Forgot password” on the sign-in page to set one.',
+            result.profileWarning
+          ]
+            .filter(Boolean)
+            .join(' ')
+        );
+      }
+      setShowForm(false);
+      load();
+    } catch (err) {
+      setFormError(err.message || 'Could not save the student.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const confirmDelete = async () => {
+    if (!deleteTarget) return;
+    setSubmitting(true);
+    try {
+      await studentService.deleteStudent(deleteTarget.uid);
+      setDeleteTarget(null);
+      setNotice(`Student ${deleteTarget.name} was soft-deleted and their sign-in account disabled.`);
+      load();
+    } catch (err) {
+      setNotice(err.message || 'Could not delete the student.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const exportCsv = () => {
+    const header = [INSTITUTE, '', 'Student register', `Attendance date: ${date}`, ''];
+    const cols = ['Name', 'Roll Number', 'Trade', 'Batch', 'Attendance', 'Account status', 'Email'];
+    const body = filtered.map((row) => [
+      row.name,
+      row.rollNumber,
+      row.tradeId,
+      batchById.get(row.batchId)?.name || row.batchId,
+      row.attendanceStatus,
+      row.status,
+      row.email
+    ]);
+    downloadCsv(`students-${date}.csv`, [...header, cols, ...body]);
+  };
+
+  const openImport = () => {
+    setShowImport(true);
+    setImportPreview(null);
+    setImportResults(null);
+    setImportError('');
+  };
+
+  const parseImportFile = async (file) => {
+    if (!file) return;
+    setImportError('');
+    setImportResults(null);
+    setImportPreview(null);
+    try {
+      let rows;
+      if (/\.xlsx$/i.test(file.name)) {
+        const XLSX = await import('xlsx');
+        const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+        const sheet = workbook.Sheets[workbook.SheetNames[0]];
+        rows = XLSX.utils
+          .sheet_to_json(sheet, { header: 1, defval: '' })
+          .map((row) => row.map((value) => String(value ?? '')));
+      } else {
+        rows = parseCsvText(await file.text());
+      }
+      const preview = buildImportPreview(rows, { trades, batches });
+      if (preview.error) {
+        setImportError(preview.error);
+        return;
+      }
+      setImportPreview(preview);
+    } catch (err) {
+      setImportError(err.message || 'Could not read that file.');
+    } finally {
+      if (importFileRef.current) importFileRef.current.value = '';
+    }
+  };
+
+  const confirmImport = async () => {
+    if (!importPreview?.readyStudents.length) return;
+    setImportBusy(true);
+    setImportError('');
+    try {
+      const students = importPreview.readyStudents.map(({ rowNumber, ...student }) => student);
+      const result = await studentService.importStudents(students);
+      setImportResults(result);
+      load();
+    } catch (err) {
+      setImportError(err.message || 'Import failed.');
+    } finally {
+      setImportBusy(false);
+    }
+  };
+
+  const downloadImportErrors = () => {
+    const rows = [['Row', 'Roll Number', 'Name', 'Status', 'Reason']];
+    (importPreview?.entries || [])
+      .filter((entry) => entry.previewStatus !== 'ready')
+      .forEach((entry) =>
+        rows.push([entry.rowNumber, entry.rollNumber, entry.name, entry.previewStatus, entry.reason])
+      );
+    const ready = importPreview?.readyStudents || [];
+    (importResults?.results || [])
+      .filter((result) => result.status !== 'created')
+      .forEach((result) =>
+        rows.push([
+          result.rowNumber ?? ready[result.index]?.rowNumber ?? '',
+          result.rollNumber || ready[result.index]?.rollNumber || '',
+          ready[result.index]?.name || '',
+          result.status,
+          result.reason || ''
+        ])
+      );
+    downloadCsv('student-import-errors.csv', rows);
+  };
+
+  const columns = [
+    {
+      key: 'name',
+      label: 'Student',
+      sortable: true,
+      render: (row) => (
+        <span style={{ fontWeight: 600, color: 'var(--navy)' }}>{row.name}</span>
+      )
+    },
+    { key: 'rollNumber', label: 'Roll number', sortable: true },
+    {
+      key: 'tradeId',
+      label: 'Trade',
+      sortable: true,
+      render: (row) => {
+        const trade = tradeById.get(row.tradeId);
+        return trade ? `${row.tradeId} — ${trade.name}` : row.tradeId || '—';
+      }
+    },
+    {
+      key: 'batchId',
+      label: 'Batch',
+      sortable: true,
+      render: (row) => batchById.get(row.batchId)?.name || row.batchId || '—'
+    },
+    {
+      key: 'attendanceStatus',
+      label: 'Attendance',
+      sortable: true,
+      render: (row) => <StatusPill status={row.attendanceStatus} />
+    },
+    {
+      key: 'status',
+      label: 'Account',
+      sortable: true,
+      render: (row) => <StatusPill status={row.status} />
+    },
+    ...(canEdit || canDelete
+      ? [
+          {
+            key: 'actions',
+            label: 'Actions',
+            render: (row) => (
+              <span className="row-actions" onClick={(e) => e.stopPropagation()}>
+                {canEdit && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    aria-label={`Edit ${row.name}`}
+                    onClick={(e) => openEdit(row, e)}
+                  >
+                    <Pencil size={13} /> Edit
+                  </button>
+                )}
+                {canDelete && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-danger"
+                    aria-label={`Delete ${row.name}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setDeleteTarget(row);
+                    }}
+                  >
+                    <Trash2 size={13} /> Delete
+                  </button>
+                )}
+              </span>
+            )
+          }
+        ]
+      : [])
+  ];
+
+  if (user?.role === 'student') {
+    return (
+      <div className="card" style={{ padding: 28, textAlign: 'center' }}>
+        <h2 style={{ color: 'var(--navy)', marginTop: 0 }}>My Attendance</h2>
+        <p style={{ color: 'var(--muted)' }}>View your personal attendance record.</p>
+        <Link className="btn btn-primary" to={`/students/${user.studentId || ''}`}>
+          Open my record
+        </Link>
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      <div className="page-head" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 12 }}>
+        <div>
+          <h1>Students</h1>
+          <p>
+            {filtered.length} students · attendance for {date}
+            {user?.role === 'teacher' ? ' · scoped to your assigned trade/batch' : ''}
+          </p>
+        </div>
+        <div style={{ display: 'flex', gap: 8 }}>
+          {canExport && (
+            <Button onClick={exportCsv}>
+              <Download size={15} /> Export CSV
+            </Button>
+          )}
+          {canCreate && (
+            <Button onClick={openImport}>
+              <Upload size={15} /> Import students
+            </Button>
+          )}
+          {canCreate && (
+            <Button variant="primary" onClick={openCreate}>
+              <Plus size={15} /> Add student
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {notice && (
+        <div className="error-banner" role="status" style={{ background: '#e6f7ef', borderColor: '#bfe6d2', color: '#138454' }}>
+          {notice}
+        </div>
+      )}
+      {loadError && (
+        <div className="error-banner" role="alert">
+          {loadError}{' '}
+          <button type="button" className="btn btn-sm" onClick={load} style={{ marginLeft: 8 }}>
+            Retry
+          </button>
+        </div>
+      )}
+
+      <div className="filters">
+        <div className="f-item search">
+          <label htmlFor="student-search">Search</label>
+          <SearchBar value={search} onChange={setSearch} placeholder="Search by name, roll or email…" />
+        </div>
+        <div className="f-item">
+          <label htmlFor="trade-filter">Trade</label>
+          <select id="trade-filter" className="input" value={tradeFilter} onChange={(e) => setTradeFilter(e.target.value)}>
+            <option value="">All trades</option>
+            {trades.map((trade) => (
+              <option key={trade.code} value={trade.code}>
+                {trade.code} — {trade.name}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="f-item">
+          <label htmlFor="batch-filter">Batch</label>
+          <select id="batch-filter" className="input" value={batchFilter} onChange={(e) => setBatchFilter(e.target.value)}>
+            <option value="">All batches</option>
+            {batches.map((batch) => (
+              <option key={batch.id} value={batch.id}>
+                {batch.name}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="f-item">
+          <label htmlFor="date-filter">Attendance date</label>
+          <input
+            id="date-filter"
+            className="input"
+            type="date"
+            max={today}
+            value={date}
+            onChange={(e) => setDate(e.target.value || today)}
+          />
+        </div>
+        <div className="f-item">
+          <label htmlFor="status-filter">Account status</label>
+          <select id="status-filter" className="input" value={status} onChange={(e) => setStatus(e.target.value)}>
+            <option value="">All statuses</option>
+            <option>Active</option>
+            <option>Inactive</option>
+            <option>Suspended</option>
+          </select>
+        </div>
+      </div>
+
+      <div className="card">
+        {loading ? (
+          <Loader label="Loading students…" />
+        ) : (
+          <>
+            <DataTable
+              columns={columns}
+              rows={pageRows}
+              emptyMessage="No matching students found"
+              onRowClick={(row) => navigate(`/students/${row.uid}`)}
+            />
+            <Pagination
+              page={page}
+              totalPages={totalPages}
+              onChange={setPage}
+              info={`Showing ${pageRows.length} of ${filtered.length} students`}
+            />
+          </>
+        )}
+      </div>
+
+      <Modal
+        open={showForm}
+        onClose={() => !submitting && setShowForm(false)}
+        title={editing ? 'Edit student' : 'Add student'}
+        footer={
+          <>
+            <Button onClick={() => setShowForm(false)} disabled={submitting}>Cancel</Button>
+            <Button variant="primary" onClick={submitForm} disabled={submitting}>
+              {submitting ? 'Saving…' : editing ? 'Save changes' : 'Add student'}
+            </Button>
+          </>
+        }
+      >
+        {formError && (
+          <div className="error-banner" role="alert">
+            {formError}
+          </div>
+        )}
+        {!batches.length && (
+          <div className="error-banner" role="alert">
+            No batches exist yet. <Link to="/batches">Create a batch</Link> before adding students.
+          </div>
+        )}
+        <Input
+          label="Full name"
+          name="name"
+          value={form.name}
+          disabled={!!editing}
+          onChange={(e) => setForm({ ...form, name: e.target.value })}
+          placeholder="Student name"
+        />
+        <div className="form-row">
+          <Select
+            label="Trade"
+            name="tradeId"
+            value={form.tradeId}
+            onChange={(e) => changeTrade(e.target.value)}
+          >
+            <option value="">Select trade</option>
+            {trades.map((trade) => (
+              <option key={trade.code} value={trade.code}>
+                {trade.code} — {trade.name}
+              </option>
+            ))}
+          </Select>
+          <Select
+            label="Batch"
+            name="batchId"
+            value={form.batchId}
+            onChange={(e) => setForm({ ...form, batchId: e.target.value })}
+          >
+            <option value="">Select batch</option>
+            {batchOptions.map((batch) => (
+              <option key={batch.id} value={batch.id}>
+                {batch.name}
+              </option>
+            ))}
+          </Select>
+        </div>
+        <div className="form-row">
+          <Input
+            label="Roll number"
+            name="rollNumber"
+            value={form.rollNumber}
+            onChange={(e) => setForm({ ...form, rollNumber: e.target.value.toUpperCase() })}
+            placeholder="e.g. RACS-001"
+          />
+          <Select
+            label="Status"
+            name="status"
+            value={form.status}
+            onChange={(e) => setForm({ ...form, status: e.target.value })}
+          >
+            <option>Active</option>
+            <option>Inactive</option>
+            <option>Suspended</option>
+          </Select>
+        </div>
+        {editing ? (
+          <p style={{ color: 'var(--muted)', fontSize: 12.5, margin: 0 }}>
+            The backend update API supports trade, batch, roll number and status. The student&apos;s
+            name is fixed at creation.
+          </p>
+        ) : (
+          <p style={{ color: 'var(--muted)', fontSize: 12.5, margin: 0 }}>
+            The backend generates the login email from the roll number
+            (student-&lt;roll&gt;@iti.edu) and returns it after creation. The temporary password is
+            not returned; use “Forgot password” to set one.
+          </p>
+        )}
+      </Modal>
+
+      <Modal
+        open={showImport}
+        onClose={() => !importBusy && setShowImport(false)}
+        title="Import students"
+        footer={
+          importResults ? (
+            <Button onClick={() => setShowImport(false)}>Close</Button>
+          ) : (
+            <>
+              <Button onClick={() => setShowImport(false)} disabled={importBusy}>Cancel</Button>
+              <Button
+                variant="primary"
+                onClick={confirmImport}
+                disabled={importBusy || !importPreview?.readyStudents.length}
+              >
+                {importBusy
+                  ? 'Importing…'
+                  : `Import ${importPreview?.summary.ready || 0} students`}
+              </Button>
+            </>
+          )
+        }
+      >
+        <p style={{ color: 'var(--muted)', fontSize: 12.5, marginTop: 0 }}>
+          CSV or XLSX with columns <strong>Name, Roll Number, Trade, Batch</strong> (optional
+          Status, Device User ID). Trade accepts a trade code or name; Batch accepts a batch ID
+          or name. Accounts are provisioned by the trusted backend; created students must use
+          “Forgot password” before first sign-in.
+        </p>
+        <div>
+          <label htmlFor="student-import-file">Student file (.csv or .xlsx)</label>
+          <input
+            ref={importFileRef}
+            id="student-import-file"
+            type="file"
+            accept=".csv,.xlsx"
+            className="input"
+            onChange={(e) => parseImportFile(e.target.files?.[0])}
+          />
+        </div>
+        {importError && (
+          <div className="error-banner" role="alert" style={{ marginTop: 12 }}>
+            {importError}
+          </div>
+        )}
+        {importPreview && !importResults && (
+          <div style={{ marginTop: 14 }}>
+            <p style={{ margin: '0 0 8px' }}>
+              <strong>Preview:</strong> {importPreview.summary.total} rows ·{' '}
+              {importPreview.summary.ready} ready · {importPreview.summary.invalid} invalid ·{' '}
+              {importPreview.summary.duplicate} duplicate
+            </p>
+            <div style={{ maxHeight: 260, overflowY: 'auto' }}>
+              <table style={{ width: '100%', fontSize: 13, borderCollapse: 'collapse' }}>
+                <thead>
+                  <tr>
+                    <th style={{ textAlign: 'left', padding: '4px 6px' }}>Row</th>
+                    <th style={{ textAlign: 'left', padding: '4px 6px' }}>Roll</th>
+                    <th style={{ textAlign: 'left', padding: '4px 6px' }}>Name</th>
+                    <th style={{ textAlign: 'left', padding: '4px 6px' }}>Check</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {importPreview.entries.map((entry) => (
+                    <tr key={entry.rowNumber}>
+                      <td style={{ padding: '4px 6px' }}>{entry.rowNumber}</td>
+                      <td style={{ padding: '4px 6px' }}>{entry.rollNumber}</td>
+                      <td style={{ padding: '4px 6px' }}>{entry.name}</td>
+                      <td style={{ padding: '4px 6px' }}>
+                        {entry.previewStatus === 'ready' ? 'Ready' : entry.reason}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+        {importResults && (
+          <div style={{ marginTop: 14 }}>
+            <p style={{ margin: '0 0 8px' }}>
+              <strong>Import complete:</strong> {importResults.summary?.total ?? 0} processed ·{' '}
+              {importResults.summary?.created ?? 0} created ·{' '}
+              {importResults.summary?.duplicate ?? 0} duplicate ·{' '}
+              {importResults.summary?.invalid ?? 0} invalid ·{' '}
+              {importResults.summary?.failed ?? 0} failed
+            </p>
+            <div style={{ maxHeight: 260, overflowY: 'auto' }}>
+              <table style={{ width: '100%', fontSize: 13, borderCollapse: 'collapse' }}>
+                <thead>
+                  <tr>
+                    <th style={{ textAlign: 'left', padding: '4px 6px' }}>Row</th>
+                    <th style={{ textAlign: 'left', padding: '4px 6px' }}>Roll</th>
+                    <th style={{ textAlign: 'left', padding: '4px 6px' }}>Result</th>
+                    <th style={{ textAlign: 'left', padding: '4px 6px' }}>Reason / Email</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(importResults.results || []).map((result, idx) => (
+                    <tr key={result.index ?? idx}>
+                      <td style={{ padding: '4px 6px' }}>
+                        {result.rowNumber ??
+                          importPreview?.readyStudents[result.index]?.rowNumber ??
+                          ''}
+                      </td>
+                      <td style={{ padding: '4px 6px' }}>
+                        {result.rollNumber ||
+                          importPreview?.readyStudents[result.index]?.rollNumber ||
+                          ''}
+                      </td>
+                      <td style={{ padding: '4px 6px' }}>{result.status}</td>
+                      <td style={{ padding: '4px 6px' }}>{result.reason || result.email || ''}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div style={{ marginTop: 10 }}>
+              <Button onClick={downloadImportErrors}>Download error report</Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      <Modal
+        open={!!deleteTarget}
+        onClose={() => !submitting && setDeleteTarget(null)}
+        title="Delete student"
+        footer={
+          <>
+            <Button onClick={() => setDeleteTarget(null)} disabled={submitting}>Cancel</Button>
+            <Button variant="danger" onClick={confirmDelete} disabled={submitting}>
+              <Trash2 size={14} style={{ verticalAlign: -2 }} /> {submitting ? 'Deleting…' : 'Delete'}
+            </Button>
+          </>
+        }
+      >
+        <p style={{ margin: 0 }}>
+          Soft-delete <strong>{deleteTarget?.name}</strong> ({deleteTarget?.rollNumber})? The record
+          is kept for audit, marked inactive, and the sign-in account is disabled.
+        </p>
+      </Modal>
+    </div>
+  );
+};

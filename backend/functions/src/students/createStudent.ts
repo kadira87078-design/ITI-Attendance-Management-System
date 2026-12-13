@@ -11,11 +11,13 @@
  *   3. Check for duplicate roll numbers.
  *   4. Create the Firebase Authentication user with a temporary password.
  *   5. Set the custom claim `role: "STUDENT"`.
- *   6. Create the Firestore students document.
+ *   6. Atomically create the students document and the authoritative
+ *      users/{uid} profile required by authorization and login.
  *   7. Audit log the operation.
  *   8. Return the created student data (excluding sensitive fields).
  *
- * On partial failure after step 4, the Authentication user is rolled back.
+ * On partial failure after step 4, the newly created Authentication user is
+ * rolled back. Pre-existing accounts are never deleted.
  */
 
 import * as admin from "firebase-admin";
@@ -154,6 +156,16 @@ export const createStudent = onCall<CreateStudentRequest>(
         disabled: false,
       });
     } catch (err) {
+      if (
+        typeof err === "object" &&
+        err !== null &&
+        (err as { code?: string }).code === "auth/email-already-exists"
+      ) {
+        throw new HttpsError(
+          "already-exists",
+          `An account with email ${normalizedEmail} already exists.`,
+        );
+      }
       throw new HttpsError(
         "internal",
         "Failed to create the Authentication account.",
@@ -162,14 +174,18 @@ export const createStudent = onCall<CreateStudentRequest>(
     }
 
     // ------------------------------------------------------------------
-    // 5-7. Set custom claims, create Firestore document, audit log.
-    //      Roll back the Auth user if anything fails here.
+    // 5-7. Set custom claims and provision both Firestore documents in one
+    //      atomic batch. Roll back the newly created Auth user on failure.
     // ------------------------------------------------------------------
     try {
       await adminAuth.setCustomUserClaims(userRecord.uid, { role: "STUDENT" });
 
       const now = new Date();
-      await adminDb.collection("students").doc(userRecord.uid).set({
+      const batch = adminDb.batch();
+
+      // `create` (not `set`) guarantees that an existing profile can never be
+      // overwritten. A freshly generated Auth UID should not collide.
+      batch.create(adminDb.collection("students").doc(userRecord.uid), {
         uid: userRecord.uid,
         name: normalizedName,
         email: normalizedEmail,
@@ -182,30 +198,17 @@ export const createStudent = onCall<CreateStudentRequest>(
         updatedAt: now,
       });
 
-      await logAudit({
-        actorUid: caller.uid,
-        targetUid: userRecord.uid,
-        action: AuditAction.USER_CREATED,
-        details: {
-          email: normalizedEmail,
-          rollNumber: normalizedRollNumber,
-          tradeId: tradeId.trim(),
-          batchId: batchId.trim(),
-          createdBy: caller.uid,
-        },
+      batch.create(adminDb.collection("users").doc(userRecord.uid), {
+        uid: userRecord.uid,
+        name: normalizedName,
+        email: normalizedEmail,
+        role: "STUDENT",
+        status: userStatus,
+        createdAt: now,
+        updatedAt: now,
       });
 
-      return {
-        uid: userRecord.uid,
-        email: normalizedEmail,
-        name: normalizedName,
-        rollNumber: normalizedRollNumber,
-        tradeId: tradeId.trim(),
-        batchId: batchId.trim(),
-        status: userStatus,
-        notice:
-          "Account created. Share the temporary password with the student through a secure channel.",
-      };
+      await batch.commit();
     } catch (err) {
       try {
         await adminAuth.deleteUser(userRecord.uid);
@@ -221,5 +224,37 @@ export const createStudent = onCall<CreateStudentRequest>(
         err as Error,
       );
     }
+
+    // Audit logging is best-effort after provisioning: a logging outage must
+    // not report failure for an account that already exists (which would
+    // invite a duplicate retry).
+    try {
+      await logAudit({
+        actorUid: caller.uid,
+        targetUid: userRecord.uid,
+        action: AuditAction.USER_CREATED,
+        details: {
+          email: normalizedEmail,
+          rollNumber: normalizedRollNumber,
+          tradeId: tradeId.trim(),
+          batchId: batchId.trim(),
+          createdBy: caller.uid,
+        },
+      });
+    } catch (err) {
+      console.error("Failed to write audit log for createStudent.", err);
+    }
+
+    return {
+      uid: userRecord.uid,
+      email: normalizedEmail,
+      name: normalizedName,
+      rollNumber: normalizedRollNumber,
+      tradeId: tradeId.trim(),
+      batchId: batchId.trim(),
+      status: userStatus,
+      notice:
+        "Account created. Credential delivery is not configured; the user cannot sign in until a password reset is issued.",
+    };
   },
 );

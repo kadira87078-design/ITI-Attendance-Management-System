@@ -2,9 +2,13 @@
  * Teacher creation Cloud Function.
  *
  * Only a PRINCIPAL may create teacher accounts. Teacher UIDs are auto-generated.
- * Creates the Firebase Auth account and sets the TEACHER role as a custom claim.
- * Also creates a teacher profile document in Firestore.
+ * Creates the Firebase Auth account, sets the TEACHER role as a custom claim,
+ * and atomically creates both the teachers profile and the authoritative
+ * users/{uid} profile required by authorization and login.
  * The teacher can then be assigned to trades, classes, and batches.
+ *
+ * On partial failure after Auth user creation, the newly created
+ * Authentication user is rolled back. Pre-existing accounts are never deleted.
  */
 
 import * as admin from "firebase-admin";
@@ -86,6 +90,16 @@ export const createTeacher = onCall<CreateTeacherRequest>(
         disabled: false,
       });
     } catch (err) {
+      if (
+        typeof err === "object" &&
+        err !== null &&
+        (err as { code?: string }).code === "auth/email-already-exists"
+      ) {
+        throw new HttpsError(
+          "already-exists",
+          `An account with email ${normalizedEmail} already exists.`,
+        );
+      }
       throw new HttpsError(
         "internal",
         "Failed to create the Authentication account.",
@@ -93,27 +107,21 @@ export const createTeacher = onCall<CreateTeacherRequest>(
       );
     }
 
-    // Set the TEACHER custom claim
-    try {
-      await adminAuth.setCustomUserClaims(userRecord.uid, { role: "TEACHER" });
-    } catch (err) {
-      // Roll back the Auth user creation
-      try {
-        await adminAuth.deleteUser(userRecord.uid);
-      } catch {}
-      throw new HttpsError(
-        "internal",
-        "Failed to set custom claims on the newly created account.",
-        err as Error,
-      );
-    }
-
-    // Create the teacher profile in Firestore
+    // ------------------------------------------------------------------
+    // Provision custom claims and both Firestore profiles in one atomic
+    // batch. Roll back the newly created Auth user on failure.
+    // ------------------------------------------------------------------
     const teacherId = userRecord.uid;
-    const now = new Date();
 
     try {
-      await adminDb.collection("teachers").doc(teacherId).set({
+      await adminAuth.setCustomUserClaims(teacherId, { role: "TEACHER" });
+
+      const now = new Date();
+      const batch = adminDb.batch();
+
+      // `create` (not `set`) guarantees that an existing profile is never
+      // overwritten. A freshly generated Auth UID should not collide.
+      batch.create(adminDb.collection("teachers").doc(teacherId), {
         uid: teacherId,
         name: normalizedName,
         email: normalizedEmail,
@@ -123,32 +131,54 @@ export const createTeacher = onCall<CreateTeacherRequest>(
         createdAt: now,
         updatedAt: now,
       });
+
+      batch.create(adminDb.collection("users").doc(teacherId), {
+        uid: teacherId,
+        name: normalizedName,
+        email: normalizedEmail,
+        role: "TEACHER",
+        status: userStatus,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      await batch.commit();
     } catch (err) {
-      // Roll back the Auth user if Firestore write fails
       try {
-        await adminAuth.deleteUser(userRecord.uid);
-      } catch {}
+        await adminAuth.deleteUser(teacherId);
+      } catch {
+        // Best-effort rollback; original error is re-thrown below.
+      }
+      if (err instanceof HttpsError) {
+        throw err;
+      }
       throw new HttpsError(
         "internal",
-        "Failed to create teacher profile in Firestore.",
+        "Failed to complete teacher provisioning. The Authentication user was rolled back.",
         err as Error,
       );
     }
 
-    // Audit log the operation
-    await logAudit({
-      actorUid: caller.uid,
-      targetUid: teacherId,
-      action: AuditAction.USER_CREATED,
-      details: {
-        email: normalizedEmail,
-        name: normalizedName,
-        tradeId: tradeId ?? "",
-        batchId: batchId ?? "",
-        status: userStatus,
-        createdBy: caller.uid,
-      },
-    });
+    // Audit logging is best-effort after provisioning: a logging outage must
+    // not report failure for an account that already exists (which would
+    // invite a duplicate retry).
+    try {
+      await logAudit({
+        actorUid: caller.uid,
+        targetUid: teacherId,
+        action: AuditAction.USER_CREATED,
+        details: {
+          email: normalizedEmail,
+          name: normalizedName,
+          tradeId: tradeId ?? "",
+          batchId: batchId ?? "",
+          status: userStatus,
+          createdBy: caller.uid,
+        },
+      });
+    } catch (err) {
+      console.error("Failed to write audit log for createTeacher.", err);
+    }
 
     return {
       uid: teacherId,
@@ -156,7 +186,7 @@ export const createTeacher = onCall<CreateTeacherRequest>(
       name: normalizedName,
       status: userStatus,
       notice:
-        "Account created. Share the temporary password with the teacher through a secure channel.",
+        "Account created. Credential delivery is not configured; the user cannot sign in until a password reset is issued.",
     };
   },
 );

@@ -1,0 +1,419 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { AlertTriangle, CalendarDays, CheckCircle2, ClipboardList, GraduationCap } from 'lucide-react';
+import { useAuth } from '../../../app/providers/AuthProvider';
+import { useHolidays } from '../../../contexts/HolidayContext';
+import { useRequests } from '../../../contexts/RequestContext';
+import { useNotifications } from '../../../contexts/NotificationContext';
+import { attendanceService } from '../../../services/attendanceService';
+import { reportService } from '../../../services/reportService';
+import { studentService } from '../../../services/studentService';
+import { StatCard } from '../../../components/common/StatCard';
+import { Donut, DonutLegend } from '../../../components/common/Donut';
+import { Calendar } from '../../../components/common/Calendar';
+import { AttendanceChart } from '../../../components/charts/AttendanceChart';
+import { StudentChart } from '../../../components/charts/StudentChart';
+import { StatusPill } from '../../../components/common/StatusPill';
+import { Loader } from '../../../components/common/Loader';
+import { fmtDate, fmtShort, todayKey, monthKey, addDays, parseKey } from '../../../utils/dateUtils';
+import { REQUEST_STATUSES } from '../../../constants/statuses';
+import { rangeKeys } from '../../../utils/dateUtils';
+import { Button } from '../../../components/common/Button';
+
+export const DashboardPage = () => {
+  const { user } = useAuth();
+  const { extraHolidays, addHoliday, isHoliday } = useHolidays();
+  const { requests, decideRequest, pendingCount } = useRequests();
+  const { push: pushNotification } = useNotifications();
+  const navigate = useNavigate();
+
+  const [selected, setSelected] = useState(todayKey());
+  const [monthRef, setMonthRef] = useState(todayKey());
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [summary, setSummary] = useState(null);
+  const [ownMonth, setOwnMonth] = useState(null);
+  const [monthPercent, setMonthPercent] = useState(null);
+  const [tradeBars, setTradeBars] = useState([]);
+  const [trend, setTrend] = useState([]);
+  const [topBottom, setTopBottom] = useState({ top5: [], bottom5: [] });
+  const [watchlist, setWatchlist] = useState([]);
+  const [last7, setLast7] = useState([]);
+
+  const today = todayKey();
+  const isStudent = user?.role === 'student';
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setLoadError('');
+    try {
+      const [daySummary, bars, trendData, tb, myMonth, list, instPct] = await Promise.all([
+        attendanceService.getDaySummary(selected, extraHolidays),
+        reportService.getTradeStatsForDate(selected, extraHolidays),
+        reportService.getMonthTrend(monthRef, extraHolidays),
+        reportService.getTopBottomTrades(monthRef, extraHolidays),
+        (async () => {
+          if (!isStudent) return null;
+          try {
+            const me = await studentService.getStudentById(user.studentId || user.uid);
+            if (!me) return null;
+            return attendanceService.getStudentMonth(me, monthRef, extraHolidays);
+          } catch {
+            return null;
+          }
+        })(),
+        reportService.getWatchlist(monthRef, extraHolidays, 75, 10),
+        reportService.getInstituteMonthPercent(monthRef, extraHolidays)
+      ]);
+
+      setSummary(daySummary);
+      setTradeBars(bars);
+      setTrend(trendData);
+      setTopBottom(tb);
+      setOwnMonth(myMonth);
+      setWatchlist(list);
+      setMonthPercent(instPct);
+
+      if (isStudent) {
+        try {
+          const me = await studentService.getStudentById(user.studentId || user.uid);
+          if (me) {
+            const seven = [];
+            for (let i = 6; i >= 0; i--) {
+              const d = addDays(today, -i);
+              const rec = await attendanceService.getStudentDay(me, d, extraHolidays);
+              seven.push({ date: d, status: rec.status });
+            }
+            setLast7(seven);
+          }
+        } catch {
+          setLast7([]);
+        }
+      }
+    } catch (err) {
+      setLoadError(err.message || 'Could not load dashboard data.');
+    } finally {
+      setLoading(false);
+    }
+  }, [selected, monthRef, extraHolidays, isStudent, user, today]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const pendingRequests = useMemo(
+    () => requests.filter((r) => r.status === REQUEST_STATUSES.PENDING),
+    [requests]
+  );
+
+  const onSelectDay = (day) => {
+    setSelected(day);
+  };
+
+  const onMonthChange = (key) => {
+    setMonthRef(key);
+    if (monthKey(key) !== monthKey(selected)) {
+      const first = key.slice(0, 8) + '01';
+      const candidate = first > today ? today : first;
+      const sel = parseKey(key).getDate() >= 1 ? key : candidate;
+      setSelected(monthKey(key) === monthKey(today) ? today : sel.slice(0, 8) + '01');
+    }
+  };
+
+  const decide = async (req, decision) => {
+    const remark = decision === REQUEST_STATUSES.REJECTED ? window.prompt('Remark for rejection (optional):') || '' : '';
+    const decided = decideRequest(req.id, decision, remark, user.name);
+    if (decision === REQUEST_STATUSES.APPROVED && decided) {
+      for (const d of rangeKeys(decided.fromDate, decided.toDate)) {
+        await addHoliday(d, req.reason || 'College holiday');
+      }
+      pushNotification({
+        title: `Your holiday request for ${fmtShort(req.fromDate)} was approved`,
+        body: req.reason,
+        link: '/requests',
+        audienceUserId: req.teacherId
+      });
+    } else if (decision === REQUEST_STATUSES.REJECTED && decided) {
+      pushNotification({
+        title: `Your holiday request for ${fmtShort(req.fromDate)} was rejected`,
+        body: remark || req.reason,
+        link: '/requests',
+        audienceUserId: req.teacherId
+      });
+    }
+  };
+
+  if (loading && !summary) return <Loader label="Loading dashboard…" />;
+
+  const donutPresent = summary?.percent ?? 0;
+  const selectedIsHoliday = isHoliday(selected);
+
+  const hbRow = (t) => (
+    <div key={t.code} className="hbar-row">
+      <span className="hb-label">{t.code}</span>
+      <div className="hbar-track">
+        <div
+          className={`hbar-fill${t.percent < 60 ? ' low' : t.percent < 75 ? ' mid' : ''}`}
+          style={{ width: `${t.percent}%` }}
+        />
+      </div>
+      <span className="hb-val">{t.percent}%</span>
+    </div>
+  );
+
+  return (
+    <div>
+      <div className="page-head">
+        <h1>Dashboard</h1>
+        <p>
+          {isStudent ? 'Your attendance overview' : 'Institute overview'} · {fmtDate(selected)}
+        </p>
+      </div>
+
+      {loadError && (
+        <div className="error-banner" role="alert">
+          {loadError}{' '}
+          <button type="button" className="btn btn-sm" onClick={load} style={{ marginLeft: 8 }}>
+            Retry
+          </button>
+        </div>
+      )}
+
+      {loading && <Loader label="Refreshing…" />}
+
+      {!isStudent && summary && (
+        <div className="grid-kpi">
+          <StatCard label="Total students" value={summary.total} sub="All trades" />
+          <StatCard label="Present today" value={summary.present} accent="#138454" sub={fmtShort(selected)} />
+          <StatCard label="Absent today" value={summary.absent} accent="#c33e49" sub={fmtShort(selected)} />
+          <StatCard label="Late today" value={summary.late} accent="#c2410c" sub={fmtShort(selected)} />
+          <StatCard label="Attendance today" value={`${summary.percent}%`} accent="#2864dc" sub="Present / total" />
+        </div>
+      )}
+
+      {isStudent && ownMonth && (
+        <div className="grid-kpi" style={{ gridTemplateColumns: 'repeat(auto-fit,minmax(150px,1fr))' }}>
+          <StatCard label="Present (month)" value={ownMonth.present} accent="#138454" sub={`${ownMonth.percent}% this month`} />
+          <StatCard label="Absent (month)" value={ownMonth.absent} accent="#c33e49" />
+          <StatCard label="Late (month)" value={ownMonth.late} accent="#c2410c" />
+          <StatCard label="Working days" value={ownMonth.workingDays} sub="This month" />
+        </div>
+      )}
+
+      {!isStudent && summary && (
+        <div className="card hero">
+          <Donut percent={donutPresent} centerLabel={`${donutPresent}%`} centerSub="Present" />
+          <div style={{ flex: '1 1 280px' }}>
+            <h2>Overall attendance · all trades</h2>
+            <p>
+              {fmtDate(selected)} · {monthPercent != null ? `Month average ${monthPercent}% · ` : ''}
+              {tradeBars.length} trades · {summary.total} students
+            </p>
+            <div className="hero-stats" style={{ marginTop: 16 }}>
+              <div className="hero-stat">
+                <div className="hs-v">{summary.total}</div>
+                <div className="hs-l">Total</div>
+              </div>
+              <div className="hero-stat">
+                <div className="hs-v">{summary.present}</div>
+                <div className="hs-l">Present</div>
+              </div>
+              <div className="hero-stat">
+                <div className="hs-v">{summary.absent}</div>
+                <div className="hs-l">Absent</div>
+              </div>
+              <div className="hero-stat">
+                <div className="hs-v">{summary.late}</div>
+                <div className="hs-l">Late</div>
+              </div>
+              <div className="hero-stat">
+                <div className="hs-v">{tradeBars.length}</div>
+                <div className="hs-l">Trades</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {isStudent && ownMonth && (
+        <div className="card hero">
+          <Donut percent={ownMonth.percent} centerLabel={`${ownMonth.percent}%`} centerSub="This month" />
+          <div style={{ minWidth: 220, flex: 1 }}>
+            <h2>Your attendance this month</h2>
+            <p>
+              {ownMonth.present} of {ownMonth.workingDays} working days present ·{' '}
+              {fmtDate(selected)}
+            </p>
+            {last7.length > 0 && (
+              <div className="last7" style={{ marginTop: 14 }}>
+                {last7.map((d) => (
+                  <div key={d.date} className="d7" style={{ background: 'rgba(255,255,255,0.08)', borderColor: 'rgba(255,255,255,0.18)', color: '#fff' }}>
+                    <div style={{ fontWeight: 700 }}>{fmtShort(d.date)}</div>
+                    <div style={{ marginTop: 4 }}>
+                      <StatusPill status={d.status} />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      <div className="grid-2">
+        <div className="card">
+          <Calendar
+            monthRef={monthRef}
+            selected={selected}
+            onSelect={onSelectDay}
+            onMonthChange={onMonthChange}
+            isHoliday={isHoliday}
+            daySummary={
+              summary && !isStudent ? (
+                <div className="day-stats">
+                  <span className="ds">
+                    Present <b>{summary.present}</b>
+                  </span>
+                  <span className="ds">
+                    Absent <b>{summary.absent}</b>
+                  </span>
+                  <span className="ds">
+                    Late <b>{summary.late}</b>
+                  </span>
+                  <span className="ds">
+                    <b>{summary.percent}%</b> present
+                  </span>
+                  {selectedIsHoliday && <StatusPill status="Holiday" />}
+                </div>
+              ) : null
+            }
+          />
+        </div>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <div className="card" style={{ padding: '18px 20px' }}>
+            <h3 className="section-title">Attendance % per trade</h3>
+            <p className="section-sub">For {fmtDate(selected)} · click a bar to open the trade</p>
+            <AttendanceChart data={tradeBars} type="bars" />
+          </div>
+
+          <div className="card" style={{ padding: '18px 20px' }}>
+            <h3 className="section-title">Daily attendance trend</h3>
+            <p className="section-sub">Selected month · holidays shown as gaps</p>
+            <AttendanceChart data={trend} type="line" />
+          </div>
+
+          <div className="card" style={{ padding: '18px 20px' }}>
+            <h3 className="section-title">Present vs Absent vs Late</h3>
+            <p className="section-sub">{fmtDate(selected)}</p>
+            {summary && <StudentChart present={summary.present} absent={summary.absent} late={summary.late} />}
+            {summary && (
+              <div style={{ marginTop: 8 }}>
+                <DonutLegend
+                  items={[
+                    { label: 'Present', value: summary.present, color: '#169b62' },
+                    { label: 'Absent', value: summary.absent, color: '#d94b55' },
+                    { label: 'Late', value: summary.late, color: '#e8912d' }
+                  ]}
+                />
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {!isStudent && (
+        <>
+          <div className="top5-grid" style={{ marginTop: 16 }}>
+            <div className="card" style={{ padding: '18px 20px' }}>
+              <h3 className="section-title">
+                <CheckCircle2 size={16} style={{ verticalAlign: -2, color: '#138454' }} /> Top 5 trades
+              </h3>
+              <p className="section-sub">By attendance % this month</p>
+              {topBottom.top5.map(hbRow)}
+            </div>
+            <div className="card" style={{ padding: '18px 20px' }}>
+              <h3 className="section-title">
+                <AlertTriangle size={16} style={{ verticalAlign: -2, color: '#c33e49' }} /> Bottom 5 trades
+              </h3>
+              <p className="section-sub">By attendance % this month</p>
+              {topBottom.bottom5.map(hbRow)}
+            </div>
+          </div>
+
+          <div className="card" style={{ padding: '18px 20px', marginTop: 16 }}>
+            <h3 className="section-title">Low attendance watchlist</h3>
+            <p className="section-sub">Students below 75% this month · click a row to open the student</p>
+            {watchlist.length === 0 ? (
+              <p style={{ color: 'var(--muted)' }}>No students below 75% this month.</p>
+            ) : (
+              watchlist.map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  className="watchlist-row"
+                  onClick={() => navigate(`/students/${s.id}`)}
+                >
+                  <span>
+                    <strong style={{ color: 'var(--navy)' }}>{s.name}</strong>{' '}
+                    <span style={{ color: 'var(--muted)' }}>
+                      · {s.roll} · {s.tradeCode}
+                    </span>
+                  </span>
+                  <span>
+                    <strong style={{ color: s.percent < 60 ? '#c33e49' : '#c2410c' }}>{s.percent}%</strong>
+                  </span>
+                </button>
+              ))
+            )}
+          </div>
+
+          {(user.role === 'principal' || user.role === 'admin') && pendingRequests.length > 0 && (
+            <div className="card" style={{ padding: '18px 20px', marginTop: 16 }}>
+              <h3 className="section-title">
+                <ClipboardList size={16} style={{ verticalAlign: -2 }} /> Pending holiday requests ({pendingCount})
+              </h3>
+              <p className="section-sub">Awaiting the Principal&apos;s decision</p>
+              {pendingRequests.slice(0, 5).map((r) => (
+                <div key={r.id} className="watchlist-row" style={{ cursor: 'default' }}>
+                  <span>
+                    <strong style={{ color: 'var(--navy)' }}>{r.teacherName}</strong>{' '}
+                    <span style={{ color: 'var(--muted)' }}>
+                      · {fmtShort(r.fromDate)}
+                      {r.toDate !== r.fromDate ? ` → ${fmtShort(r.toDate)}` : ''} · {r.reason}
+                    </span>
+                  </span>
+                  <span style={{ display: 'flex', gap: 6 }}>
+                    <Button size="sm" onClick={() => navigate('/requests')}>
+                      Review
+                    </Button>
+                    {user.role === 'principal' && (
+                      <>
+                        <Button size="sm" variant="primary" onClick={() => decide(r, REQUEST_STATUSES.APPROVED)}>
+                          Approve
+                        </Button>
+                        <Button size="sm" variant="danger" onClick={() => decide(r, REQUEST_STATUSES.REJECTED)}>
+                          Reject
+                        </Button>
+                      </>
+                    )}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="card" style={{ padding: '18px 20px', marginTop: 16 }}>
+            <h3 className="section-title">
+              <GraduationCap size={16} style={{ verticalAlign: -2 }} /> Quick links
+            </h3>
+            <p className="section-sub">
+              <CalendarDays size={14} style={{ verticalAlign: -2 }} /> Use the calendar above to explore any day this
+              month. Click a trade bar to open that trade.
+            </p>
+          </div>
+        </>
+      )}
+    </div>
+  );
+};

@@ -1,5 +1,8 @@
 {
   "projects": {
-    "default": "iti-attendance-system-dev"
-  }
+    "default": "iti-attendance-system-dd901",
+    "production": "iti-attendance-system-dd901"
+  },
+  "targets": {},
+  "etags": {}
 }

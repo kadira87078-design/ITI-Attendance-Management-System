@@ -42,6 +42,13 @@
       "collectionGroup": "attendance_records",
       "queryScope": "COLLECTION",
       "fields": [
+        { "fieldPath": "date", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "attendance_records",
+      "queryScope": "COLLECTION",
+      "fields": [
         { "fieldPath": "studentUid", "order": "ASCENDING" },
         { "fieldPath": "date", "order": "DESCENDING" }
       ]
@@ -62,8 +69,6 @@
         { "fieldPath": "isActive", "order": "ASCENDING" }
       ]
     },
-
-    // New indexes for Phase 2 collections
 
     {
       "collectionGroup": "students",

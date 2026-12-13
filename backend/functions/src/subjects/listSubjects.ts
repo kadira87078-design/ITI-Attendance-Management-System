@@ -1,17 +1,17 @@
 /**
  * List subjects with optional trade and status filtering.
  *
- * PRINCIPAL may see all subjects.
- * TEACHER may see subjects in their assigned trades.
- * STUDENT cannot list subjects.
+ * PRINCIPAL may see all subjects. TEACHER may see only subjects in an assigned
+ * trade. STUDENT cannot list subjects. An unassigned teacher receives an empty
+ * result instead of an institute-wide scan.
  */
 
-import * as admin from "firebase-admin";
 import { onCall } from "firebase-functions/v2/https";
 import { HttpsError } from "firebase-functions/v2/https";
 import { adminDb } from "../utils/admin";
-import { getCallerUser, requirePrincipal } from "../utils/authz";
-import { CollectionReference } from "firebase-admin/firestore";
+import { getCallerUser, requireAnyAuthenticated } from "../utils/authz";
+import { chunk, getTeacherScope, hasTeacherScope } from "../utils/scopes";
+import { isValidStatus, USER_STATUSES } from "../utils/permissions";
 
 export interface SubjectRecord {
   id: string;
@@ -32,6 +32,18 @@ export interface ListSubjectsResponse {
   subjects: SubjectRecord[];
 }
 
+function toRecord(id: string, data: FirebaseFirestore.DocumentData): SubjectRecord {
+  return {
+    id,
+    code: data.code ?? id,
+    name: data.name ?? "",
+    tradeId: data.tradeId ?? "",
+    classBatchId: data.classBatchId ?? "",
+    level: data.level ?? "",
+    status: data.status ?? "",
+  };
+}
+
 export const listSubjects = onCall<ListSubjectsRequest>(
   async (request): Promise<ListSubjectsResponse> => {
     if (!request.auth) {
@@ -39,63 +51,61 @@ export const listSubjects = onCall<ListSubjectsRequest>(
     }
 
     const caller = await getCallerUser(request.auth.uid);
-    if (!caller) {
-      throw new HttpsError("permission-denied", "Authentication required.");
-    }
+    requireAnyAuthenticated(caller);
 
-    let query = adminDb.collection("subjects");
-
-    if (caller.role === "PRINCIPAL") {
-      if (request.data.tradeId) {
-        query = query.where("tradeId", "==", request.data.tradeId) as CollectionReference;
-      }
-      if (request.data.status) {
-        query = query.where("status", "==", request.data.status) as CollectionReference;
-      }
-    } else if (caller.role === "TEACHER") {
-      // TEACHER can see subjects in their assigned trades
-      const teacherAssignmentsRef = adminDb.collection("teacher_assignments");
-      const assignmentsSnapshot = await teacherAssignmentsRef
-        .where("teacherUid", "==", caller.uid)
-        .get();
-
-      const assignedTradeIds = new Set<string>();
-      assignmentsSnapshot.forEach((doc) => {
-        const assignment = doc.data();
-        if (assignment.tradeId) {
-          assignedTradeIds.add(assignment.tradeId);
-        }
-      });
-
-      if (assignedTradeIds.size > 0) {
-        query = query.where("tradeId", "in", Array.from(assignedTradeIds)) as CollectionReference;
-      }
-      if (request.data.status) {
-        query = query.where("status", "==", request.data.status) as CollectionReference;
-      }
-    } else if (caller.role === "STUDENT") {
+    const status = request.data?.status;
+    if (status !== undefined && status !== null && status !== "" && !isValidStatus(status)) {
       throw new HttpsError(
-        "permission-denied",
-        "Students cannot list subjects.",
+        "invalid-argument",
+        `Invalid status. Allowed values: ${USER_STATUSES.join(", ")}.`,
       );
     }
 
-    const snapshot = await query.get();
+    const tradeId = typeof request.data?.tradeId === "string" && request.data.tradeId.trim().length > 0
+      ? request.data.tradeId.trim()
+      : undefined;
 
-    const subjects: SubjectRecord[] = [];
-    snapshot.forEach((doc) => {
-      const data = doc.data() as SubjectRecord;
-      subjects.push({
-        id: doc.id,
-        code: data.code,
-        name: data.name,
-        tradeId: data.tradeId,
-        classBatchId: data.classBatchId,
-        level: data.level,
-        status: data.status,
-      });
-    });
+    const subjects = new Map<string, SubjectRecord>();
 
-    return { subjects };
+    if (caller.role === "PRINCIPAL") {
+      let query: FirebaseFirestore.Query = adminDb.collection("subjects");
+      if (tradeId) {
+        query = query.where("tradeId", "==", tradeId);
+      }
+      if (status) {
+        query = query.where("status", "==", status);
+      }
+      const snapshot = await query.get();
+      snapshot.forEach((doc) => subjects.set(doc.id, toRecord(doc.id, doc.data())));
+    } else if (caller.role === "TEACHER") {
+      const scope = await getTeacherScope(caller.uid);
+      if (!hasTeacherScope(scope)) {
+        return { subjects: [] };
+      }
+
+      const allowedTradeIds = tradeId
+        ? scope.tradeIds.filter((id) => id === tradeId)
+        : scope.tradeIds;
+      if (allowedTradeIds.length === 0) {
+        return { subjects: [] };
+      }
+
+      for (const group of chunk(allowedTradeIds)) {
+        const snapshot = await adminDb
+          .collection("subjects")
+          .where("tradeId", "in", group)
+          .get();
+        snapshot.forEach((doc) => subjects.set(doc.id, toRecord(doc.id, doc.data())));
+      }
+    } else {
+      throw new HttpsError("permission-denied", "Students cannot list subjects.");
+    }
+
+    let records = Array.from(subjects.values());
+    if (status) {
+      records = records.filter((subject) => subject.status === status);
+    }
+
+    return { subjects: records };
   },
 );

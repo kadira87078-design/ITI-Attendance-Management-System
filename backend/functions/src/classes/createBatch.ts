@@ -1,15 +1,16 @@
 /**
  * Class/Batch creation Cloud Function.
  *
- * Only a PRINCIPAL may create class/batch groups. Stores academic year/session
- * information and relationships to trades.
+ * Only a PRINCIPAL may create class/batch groups. The document ID is derived
+ * from the name; an existing ID is treated as a duplicate instead of being
+ * silently overwritten.
  */
 
-import * as admin from "firebase-admin";
 import { onCall } from "firebase-functions/v2/https";
 import { HttpsError } from "firebase-functions/v2/https";
 import { adminDb } from "../utils/admin";
 import { getCallerUser, requirePrincipal } from "../utils/authz";
+import { isValidStatus, USER_STATUSES } from "../utils/permissions";
 import { logAudit, AuditAction } from "../utils/auditLogger";
 
 export interface CreateBatchRequest {
@@ -28,6 +29,10 @@ export interface CreateBatchResponse {
   notice: string;
 }
 
+function batchIdFromName(name: string): string {
+  return name.toUpperCase().replace(/\s+/g, "_");
+}
+
 export const createBatch = onCall<CreateBatchRequest>(
   async (request): Promise<CreateBatchResponse> => {
     if (!request.auth) {
@@ -37,46 +42,83 @@ export const createBatch = onCall<CreateBatchRequest>(
     const caller = await getCallerUser(request.auth.uid);
     requirePrincipal(caller);
 
-    const { name, tradeId, academicYear, status } = request.data;
+    const { name, tradeId, academicYear, status } = request.data ?? ({} as CreateBatchRequest);
 
     if (!name || typeof name !== "string" || name.trim().length === 0) {
       throw new HttpsError("invalid-argument", "Batch name is required.");
     }
 
     const normalizedName = name.trim();
-    const normalizedAcademicYear = academicYear || new Date().getFullYear() + "-" + (new Date().getFullYear() + 1);
-    const tradeIdTrim = tradeId ? tradeId.trim() : "";
-    const tradeCheck = tradeIdTrim ? adminDb.collection("trades").doc(tradeIdTrim).get() : Promise.resolve({ exists: true });
+    const normalizedAcademicYear =
+      academicYear && academicYear.trim().length > 0
+        ? academicYear.trim()
+        : `${new Date().getFullYear()}-${new Date().getFullYear() + 1}`;
+    const normalizedTradeId = tradeId ? tradeId.trim().toUpperCase() : "";
 
-    await tradeCheck.then((doc) => {
-      if (!doc.exists && tradeIdTrim) {
+    let batchStatus = "ACTIVE";
+    if (status !== undefined) {
+      if (!isValidStatus(status)) {
+        throw new HttpsError(
+          "invalid-argument",
+          `Invalid status. Allowed values: ${USER_STATUSES.join(", ")}.`,
+        );
+      }
+      batchStatus = status;
+    }
+
+    if (normalizedTradeId) {
+      const tradeDoc = await adminDb.collection("trades").doc(normalizedTradeId).get();
+      if (!tradeDoc.exists) {
         throw new HttpsError("not-found", "Specified trade does not exist.");
       }
-    }).catch(() => {
-      throw new HttpsError("not-found", "Specified trade does not exist.");
-    });
+      const tradeStatus = tradeDoc.data()?.status;
+      if (tradeStatus && tradeStatus !== "ACTIVE") {
+        throw new HttpsError(
+          "failed-precondition",
+          "Specified trade is not active.",
+        );
+      }
+    }
 
-    const batchStatus = status || "ACTIVE";
-    const batchId = normalizedName.toUpperCase().replace(/\s+/g, "_"); // Generate ID from name
+    const batchId = batchIdFromName(normalizedName);
+    const batchRef = adminDb.collection("batches").doc(batchId);
+    const existing = await batchRef.get();
+    if (existing.exists) {
+      throw new HttpsError(
+        "already-exists",
+        `A batch named ${normalizedName} already exists.`,
+      );
+    }
+
     const now = new Date();
-
-    await adminDb.collection("batches").doc(batchId).set({
-      name: normalizedName,
-      tradeId: tradeIdTrim,
-      academicYear: normalizedAcademicYear,
-      status: batchStatus,
-      createdAt: now,
-      updatedAt: now,
-    });
+    try {
+      // `create` is atomic: two concurrent requests cannot both succeed.
+      await batchRef.create({
+        name: normalizedName,
+        tradeId: normalizedTradeId,
+        academicYear: normalizedAcademicYear,
+        status: batchStatus,
+        createdAt: now,
+        updatedAt: now,
+      });
+    } catch (err) {
+      if ((err as { code?: number | string }).code === 6 || (err as { code?: string }).code === "already-exists") {
+        throw new HttpsError(
+          "already-exists",
+          `A batch named ${normalizedName} already exists.`,
+        );
+      }
+      throw new HttpsError("internal", "Failed to create the batch.", err as Error);
+    }
 
     await logAudit({
       actorUid: caller.uid,
       targetUid: batchId,
-      action: AuditAction.USER_CREATED,
+      action: AuditAction.BATCH_CREATED,
       details: {
         batchName: normalizedName,
         academicYear: normalizedAcademicYear,
-        tradeId: tradeIdTrim,
+        tradeId: normalizedTradeId,
         createdBy: caller.uid,
       },
     });
@@ -84,7 +126,7 @@ export const createBatch = onCall<CreateBatchRequest>(
     return {
       id: batchId,
       name: normalizedName,
-      tradeId: tradeIdTrim,
+      tradeId: normalizedTradeId,
       academicYear: normalizedAcademicYear,
       status: batchStatus,
       notice: "Batch created successfully.",

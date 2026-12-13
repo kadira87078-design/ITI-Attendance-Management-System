@@ -30,6 +30,9 @@ import { authenticateDevice } from "./iot/authenticateDevice";
 import { validateStudentCard } from "./iot/validateStudentCard";
 import { dailyReport } from "./reports/dailyReport";
 import { monthlyReport } from "./reports/monthlyReport";
+import { attendancePermissionRequest } from "./attendance/attendancePermissionRequest";
+import { studentAdditionRequest } from "./students/studentAdditionRequest";
+import { processMachineAttendance } from "./attendance/processMachineAttendance";
 
 /**
  * Health-check HTTP function. Verifies the backend is running and can reach
@@ -139,3 +142,12 @@ export { removeTeacherAssignment } from "./teacher_assignments/removeTeacherAssi
 
 // Phase 2 - User Management
 export { enableDisableUser } from "./users/enableDisableUser";
+
+// Phase 2 - Machine Attendance
+export { processMachineAttendance } from "./attendance/processMachineAttendance";
+
+// Phase 2 - Attendance Permission Workflow
+export { attendancePermissionRequest } from "./attendance/attendancePermissionRequest";
+
+// Phase 2 - Student Addition Workflow
+export { studentAdditionRequest } from "./students/studentAdditionRequest";

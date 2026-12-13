@@ -1,20 +1,15 @@
-/** 
- * Unit tests for Subject Cloud Functions. 
- * Firebase Admin SDK is mocked; no production services are used. 
- */
-
-jest.mock("../src/utils/admin", () => ({
-  adminAuth: {
-    getUser: jest.fn(),
-    updateUser: jest.fn(),
-    createUser: jest.fn(),
-    deleteUser: jest.fn(),
-  },
-  adminDb: {
-    collection: jest.fn(),
-  },
-}), { virtual: true });
-
+/**  * Unit tests for Subject Cloud Functions.  * Firebase Admin SDK is mocked; no production services are used.  */ jest.mock(
+  "../src/utils/admin",
+  () => ({
+    adminAuth: {
+      getUser: jest.fn(),
+      updateUser: jest.fn(),
+      createUser: jest.fn(),
+      deleteUser: jest.fn(),
+    },
+    adminDb: { collection: jest.fn() },
+  }),
+);
 import { adminAuth, adminDb } from "../src/utils/admin";
 import { getCallerUser, requirePrincipal } from "../src/utils/authz";
 import {
@@ -23,7 +18,6 @@ import {
   updateSubject,
   deactivateSubject,
 } from "../src/subjects";
-
 const mockedAuth = adminAuth as unknown as {
   getUser: jest.Mock;
   updateUser: jest.Mock;
@@ -31,58 +25,96 @@ const mockedAuth = adminAuth as unknown as {
   deleteUser: jest.Mock;
 };
 const mockedDb = adminDb as unknown as { collection: jest.Mock };
-
 const auditLogAddMock = jest.fn(async () => ({ id: "audit-1" }));
-let subjectsDocGetMock: jest.Mock;
-let subjectsDocRefMock: {
+interface MockDoc {
+  id: string;
+  data: () => Record<string, unknown>;
+}
+interface MockQuery {
+  where: jest.Mock;
   get: jest.Mock;
-  set: jest.Mock;
+}
+function makeSnapshot(docs: MockDoc[]) {
+  return {
+    empty: docs.length === 0,
+    docs,
+    forEach: (callback: (doc: MockDoc) => void) => docs.forEach(callback),
+  };
+}
+let subjectData: Record<string, unknown>;
+let subjectsDocGetMock: jest.Mock;
+let subjectsDocRefMock: { get: jest.Mock; set: jest.Mock; update: jest.Mock } = {
+  get: jest.fn(),
+  set: jest.fn(),
+  update: jest.fn(),
 };
-
 function mockPrincipalCaller() {
   mockedAuth.getUser.mockResolvedValue({
     uid: "principal-1",
     email: "principal@iti.edu",
     customClaims: { role: "PRINCIPAL" },
   } as any);
-
-  subjectsDocGetMock = jest.fn().mockResolvedValue({
+  subjectData = {
+    id: "SUBJECT1",
+    code: "S1",
+    name: "Mathematics",
+    tradeId: "TRADE1",
+    classBatchId: "BATCH1",
+    level: "Level 1",
+    status: "ACTIVE",
+  };
+  const subjectSnapshot = () => ({
     exists: true,
     id: "SUBJECT1",
-    data: () => ({
-      id: "SUBJECT1",
-      code: "S1",
-      name: "Mathematics",
-      tradeId: "TRADE1",
-      classBatchId: "BATCH1",
-      level: "Level 1",
-      status: "ACTIVE",
-    }),
+    data: () => ({ ...subjectData }),
   });
-
+  const subjectDocs = (): MockDoc[] => [
+    { id: "SUBJECT1", data: () => ({ ...subjectData }) },
+  ];
+  subjectsDocGetMock = jest.fn(async () => makeSnapshot(subjectDocs()));
   subjectsDocRefMock = {
-    get: jest.fn().mockResolvedValue({
-      exists: true,
-      id: "SUBJECT1",
-      data: () => ({
-        id: "SUBJECT1",
-        code: "S1",
-        name: "Mathematics",
-        tradeId: "TRADE1",
-        classBatchId: "BATCH1",
-        level: "Level 1",
-        status: "ACTIVE",
-      }),
+    get: jest.fn(async () => subjectSnapshot()),
+    set: jest.fn(async (data: Record<string, unknown>) => {
+      subjectData = { ...data, id: "SUBJECT1" };
     }),
-    set: jest.fn().mockResolvedValue(undefined),
+    update: jest.fn(async (data: Record<string, unknown>) => {
+      subjectData = { ...subjectData, ...data };
+    }),
   };
-
+  const subjectQuery: MockQuery = {
+    where: jest.fn((field: string) => {
+      // The duplicate-code check should find no existing subject.
+      if (field === "code") {
+        return { get: jest.fn(async () => makeSnapshot([])) };
+      }
+      return subjectQuery;
+    }),
+    get: subjectsDocGetMock,
+  };
   mockedDb.collection.mockImplementation((path: string) => {
     if (path === "subjects") {
       return {
         doc: jest.fn((id: string) => subjectsDocRefMock),
         get: subjectsDocGetMock,
+        where: subjectQuery.where,
       };
+    }
+    if (path === "teacher_assignments") {
+      return {
+        where: jest.fn(() => ({
+          get: jest.fn(async () =>
+            makeSnapshot([
+              {
+                id: "trade_teacher-1_TRADE1",
+                data: () => ({ teacherUid: "teacher-1", tradeId: "TRADE1" }),
+              },
+            ]),
+          ),
+        })),
+      };
+    }
+    if (path === "audit_logs") {
+      return { add: auditLogAddMock };
     }
     if (path === "trades") {
       return {
@@ -100,11 +132,11 @@ function mockPrincipalCaller() {
             }),
           })),
         })),
-        collection: jest.fn().mockReturnValue({
-          get: jest.fn(async () => ({
-            docs: [{ data: () => ({ }) }],
-          })),
-        }),
+        collection: jest
+          .fn()
+          .mockReturnValue({
+            get: jest.fn(async () => ({ docs: [{ data: () => ({}) }] })),
+          }),
       };
     }
     if (path === "batches") {
@@ -121,214 +153,223 @@ function mockPrincipalCaller() {
             }),
           })),
         })),
-        collection: jest.fn().mockReturnValue({
+        collection: jest
+          .fn()
+          .mockReturnValue({
+            get: jest.fn(async () => ({ docs: [{ data: () => ({}) }] })),
+          }),
+      };
+    }
+    if (path === "users") {
+      return {
+        doc: jest.fn((id: string) => ({
           get: jest.fn(async () => ({
-            docs: [{ data: () => ({ }) }],
+            exists: true,
+            id,
+            data: () => ({
+              uid: id,
+              role: "STUDENT",
+              status: "ACTIVE",
+              tradeId: null,
+              batchId: null,
+              cardId: null,
+            }),
           })),
-        }),
+        })),
+        get: jest.fn(async () => ({
+          exists: true,
+          id: "users-doc-id",
+          data: () => ({
+            uid: "users-doc-id",
+            role: "STUDENT",
+            status: "ACTIVE",
+            tradeId: null,
+            batchId: null,
+            cardId: null,
+          }),
+        })),
       };
     }
     return { doc: jest.fn(), get: jest.fn() };
   });
 }
-
 function requestWith(data: any, authUid: string | null = "principal-1") {
   return { auth: authUid == null ? null : { uid: authUid }, data } as any;
 }
-
 beforeEach(() => {
   jest.clearAllMocks();
-  subjectsDocRefMock.set.mockClear();
+  mockPrincipalCaller();
+  subjectsDocRefMock?.set.mockClear();
 });
-
 describe("Subjects - Cloud Functions", () => {
   beforeEach(() => {
     jest.clearAllMocks();
   });
-
   describe("createSubject", () => {
     it("rejects unauthenticated requests", async () => {
-      await expect(
-        createSubject.run(requestWith({ }))
-      ).rejects.toThrow("Authentication required.");
+      await expect(createSubject.run(requestWith({}, null))).rejects.toThrow(
+        "Authentication required.",
+      );
     });
-
-    it "rejects non-principal callers", async () => {
+    it("rejects non-principal callers", async () => {
       mockedAuth.getUser.mockResolvedValue({
         uid: "teacher-1",
         email: "t@iti.edu",
         customClaims: { role: "TEACHER" },
       } as any);
-      await expect(
-        createSubject.run(requestWith({ }))
-      ).rejects.toThrow("Insufficient permissions");
+      await expect(createSubject.run(requestWith({}, "teacher-1"))).rejects.toThrow(
+        "Insufficient permissions",
+      );
     });
-
-    it "creates subject successfully with PRINCIPAL", async () => {
+    it("creates subject successfully with PRINCIPAL", async () => {
       mockPrincipalCaller();
       const result = await createSubject.run(
         requestWith({
-          subjectId: "SUBJECT1",
+          code: "SUBJECT1",
           name: "Mathematics",
           tradeId: "TRADE1",
           classBatchId: "BATCH1",
           level: "Level 1",
-        })
+        }),
       );
       expect(result.id).toBe("SUBJECT1");
       expect(result.name).toBe("Mathematics");
     });
-
-    it "rejects missing subjectId", async () => {
-      await expect(
-        createSubject.run(requestWith({ }))
-      ).rejects.toThrow("Subject ID is required.");
+    it("rejects missing subject code", async () => {
+      await expect(createSubject.run(requestWith({}))).rejects.toThrow(
+        "Subject code is required.",
+      );
     });
   });
-
   describe("listSubjects", () => {
     it("rejects unauthenticated requests", async () => {
-      await expect(
-        listSubjects.run(requestWith({ }))
-      ).rejects.toThrow("Authentication required.");
-    });
-
-    it "allows PRINCIPAL to see all subjects with trade filtering", async () => {
-      const result = await listSubjects.run(
-        requestWith({ tradeId: "TRADE1" })
+      await expect(listSubjects.run(requestWith({}, null))).rejects.toThrow(
+        "Authentication required.",
       );
+    });
+    it("allows PRINCIPAL to see all subjects with trade filtering", async () => {
+      const result = await listSubjects.run(requestWith({ tradeId: "TRADE1" }));
       expect(result.subjects).toBeDefined();
     });
-
-    it "allows TEACHER to see subjects in assigned trades", async () => {
+    it("allows TEACHER to see subjects in assigned trades", async () => {
       mockedAuth.getUser.mockResolvedValue({
         uid: "teacher-1",
         email: "teacher@iti.edu",
         customClaims: { role: "TEACHER" },
       } as any);
       const result = await listSubjects.run(
-        requestWith({ tradeId: "TRADE1" })
+        requestWith({ tradeId: "TRADE1" }, "teacher-1"),
       );
       expect(result.subjects).toBeDefined();
     });
-
-    it "blocks STUDENT from listing subjects", async () => {
+    it("blocks STUDENT from listing subjects", async () => {
       mockedAuth.getUser.mockResolvedValue({
         uid: "student-1",
         email: "student@iti.edu",
         customClaims: { role: "STUDENT" },
       } as any);
-      await expect(
-        listSubjects.run(requestWith({ }))
-      ).rejects.toThrow("Students cannot list subjects.");
+      await expect(listSubjects.run(requestWith({}, "student-1"))).rejects.toThrow(
+        "Students cannot list subjects.",
+      );
     });
   });
-
   describe("updateSubject", () => {
     beforeEach(() => {
-      subjectsDocGetMock = jest.fn().mockResolvedValue({
-        exists: true,
-        id: "SUBJECT1",
-        data: () => ({
+      subjectsDocGetMock = jest
+        .fn()
+        .mockResolvedValue({
+          exists: true,
           id: "SUBJECT1",
-          code: "S1",
-          name: "Mathematics",
-          tradeId: "TRADE1",
-          classBatchId: "BATCH1",
-          level: "Level 1",
-          status: "ACTIVE",
-        }),
-      });
+          data: () => ({
+            id: "SUBJECT1",
+            code: "S1",
+            name: "Mathematics",
+            tradeId: "TRADE1",
+            classBatchId: "BATCH1",
+            level: "Level 1",
+            status: "ACTIVE",
+          }),
+        });
     });
-
-    it "rejects unauthenticated requests", async () => {
+    it("rejects unauthenticated requests", async () => {
       await expect(
-        updateSubject.run(requestWith({ subjectId: "SUBJECT1" }, null))
+        updateSubject.run(requestWith({ subjectId: "SUBJECT1" }, null)),
       ).rejects.toThrow("Authentication required.");
     });
-
-    it "allows PRINCIPAL to update subject", async () => {
+    it("allows PRINCIPAL to update subject", async () => {
       const result = await updateSubject.run(
         requestWith({
           subjectId: "SUBJECT1",
           name: "Updated Mathematics",
           status: "INACTIVE",
-        })
+        }),
       );
       expect(result.name).toBe("Updated Mathematics");
       expect(result.status).toBe("INACTIVE");
     });
-
-    it "blocks non-PRINCIPAL from updating subjects", async () => {
+    it("blocks non-PRINCIPAL from updating subjects", async () => {
       mockedAuth.getUser.mockResolvedValue({
         uid: "teacher-1",
         email: "teacher@iti.edu",
         customClaims: { role: "TEACHER" },
       } as any);
       await expect(
-        updateSubject.run(requestWith({ subjectId: "SUBJECT1" }))
+        updateSubject.run(requestWith({ subjectId: "SUBJECT1" }, "teacher-1")),
       ).rejects.toThrow("Insufficient permissions");
     });
-
-    it "validates status value", async () => {
+    it("validates status value", async () => {
       await expect(
         updateSubject.run(
-          requestWith({
-            subjectId: "SUBJECT1",
-            status: "INVALID",
-          })
-        )
+          requestWith({ subjectId: "SUBJECT1", status: "INVALID" }),
+        ),
       ).rejects.toThrow("Invalid status");
     });
   });
-
   describe("deactivateSubject", () => {
     beforeEach(() => {
-      subjectsDocGetMock = jest.fn().mockResolvedValue({
-        exists: true,
-        id: "SUBJECT1",
-        data: () => ({
+      subjectsDocGetMock = jest
+        .fn()
+        .mockResolvedValue({
+          exists: true,
           id: "SUBJECT1",
-          code: "S1",
-          name: "Mathematics",
-          tradeId: "TRADE1",
-          classBatchId: "BATCH1",
-          level: "Level 1",
-          status: "ACTIVE",
-        }),
-      });
+          data: () => ({
+            id: "SUBJECT1",
+            code: "S1",
+            name: "Mathematics",
+            tradeId: "TRADE1",
+            classBatchId: "BATCH1",
+            level: "Level 1",
+            status: "ACTIVE",
+          }),
+        });
     });
-
-    it "rejects unauthenticated requests", async () => {
+    it("rejects unauthenticated requests", async () => {
       await expect(
-        deactivateSubject.run(requestWith({ subjectId: "SUBJECT1" }, null))
+        deactivateSubject.run(requestWith({ subjectId: "SUBJECT1" }, null)),
       ).rejects.toThrow("Authentication required.");
     });
-
-    it "allows PRINCIPAL to deactivate subject", async () => {
+    it("allows PRINCIPAL to deactivate subject", async () => {
       mockPrincipalCaller();
       const result = await deactivateSubject.run(
-        requestWith({ subjectId: "SUBJECT1" })
+        requestWith({ subjectId: "SUBJECT1" }),
       );
       expect(result.status).toBe("INACTIVE");
       expect(result.id).toBe("SUBJECT1");
     });
-
-    it "blocks non-PRINCIPAL from deactivating subjects", async () => {
+    it("blocks non-PRINCIPAL from deactivating subjects", async () => {
       mockedAuth.getUser.mockResolvedValue({
         uid: "teacher-1",
         email: "teacher@iti.edu",
         customClaims: { role: "TEACHER" },
       } as any);
       await expect(
-        deactivateSubject.run(requestWith({ subjectId: "SUBJECT1" }))
+        deactivateSubject.run(requestWith({ subjectId: "SUBJECT1" }, "teacher-1")),
       ).rejects.toThrow("Insufficient permissions");
     });
-
-    it "sets status to INACTIVE", async () => {
+    it("sets status to INACTIVE", async () => {
       mockPrincipalCaller();
       const result = await deactivateSubject.run(
-        requestWith({ subjectId: "SUBJECT1" })
+        requestWith({ subjectId: "SUBJECT1" }),
       );
       expect(result.status).toBe("INACTIVE");
     });

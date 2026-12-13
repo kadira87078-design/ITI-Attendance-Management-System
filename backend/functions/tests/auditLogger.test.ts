@@ -8,7 +8,7 @@ jest.mock("../src/utils/admin", () => ({
   adminDb: {
     collection: jest.fn(),
   },
-}), { virtual: true });
+}));
 
 import { logAudit, AuditAction } from "../src/utils/auditLogger";
 import { adminDb } from "../src/utils/admin";

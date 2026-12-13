@@ -22,6 +22,13 @@ export const AuditAction = {
   DEVICE_AUTHENTICATED: "DEVICE_AUTHENTICATED",
   REPORT_GENERATED: "REPORT_GENERATED",
   RFID_EVENT_RECEIVED: "RFID_EVENT_RECEIVED",
+  BATCH_CREATED: "BATCH_CREATED",
+  ACCOUNT_STATUS_CHANGED: "ACCOUNT_STATUS_CHANGED",
+  PASSWORD_RESET_ADMIN: "PASSWORD_RESET_ADMIN",
+  REQUEST_SUBMITTED: "REQUEST_SUBMITTED",
+  REQUEST_APPROVED: "REQUEST_APPROVED",
+  REQUEST_REJECTED: "REQUEST_REJECTED",
+  ATTENDANCE_PERMISSION_GRANTED: "ATTENDANCE_PERMISSION_GRANTED",
 } as const;
 
 export type AuditAction = typeof AuditAction[keyof typeof AuditAction];
@@ -55,6 +62,10 @@ function sanitizeDetails(details?: Record<string, unknown>): Record<string, unkn
 
 /**
  * Writes an audit log entry.
+ *
+ * Audit logging is best-effort: an audit outage must never turn a successful
+ * administrative or attendance operation into a client-visible failure that
+ * invites a duplicate retry. Failures are logged to stderr instead.
  */
 export async function logAudit(entry: {
   actorUid: string;
@@ -62,11 +73,15 @@ export async function logAudit(entry: {
   action: AuditAction;
   details?: Record<string, unknown>;
 }): Promise<void> {
-  await adminDb.collection("audit_logs").add({
-    actorUid: entry.actorUid,
-    targetUid: entry.targetUid ?? null,
-    action: entry.action,
-    details: sanitizeDetails(entry.details),
-    createdAt: FieldValue.serverTimestamp(),
-  });
+  try {
+    await adminDb.collection("audit_logs").add({
+      actorUid: entry.actorUid,
+      targetUid: entry.targetUid ?? null,
+      action: entry.action,
+      details: sanitizeDetails(entry.details),
+      createdAt: FieldValue.serverTimestamp(),
+    });
+  } catch (err) {
+    console.error("Failed to write audit log.", err);
+  }
 }

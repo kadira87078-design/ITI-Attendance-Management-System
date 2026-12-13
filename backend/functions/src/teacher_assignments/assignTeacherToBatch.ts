@@ -10,6 +10,7 @@ import { HttpsError } from "firebase-functions/v2/https";
 import { adminDb } from "../utils/admin";
 import { getCallerUser, requirePrincipal } from "../utils/authz";
 import { logAudit, AuditAction } from "../utils/auditLogger";
+import { batchAssignmentId } from "../utils/scopes";
 
 export interface AssignTeacherToBatchRequest {
   teacherUid: string;
@@ -56,27 +57,37 @@ export const assignTeacherToBatch = onCall<AssignTeacherToBatchRequest>(
       throw new HttpsError("not-found", "Teacher not found.");
     }
 
-    // Check if already assigned to this batch
-    const assignmentRef = adminDb.collection("teacher_assignments");
-    const existingSnapshot = await assignmentRef
-      .where("teacherUid", "==", normalizedTeacherUid)
-      .where("batchId", "==", normalizedBatchId)
-      .get();
+    // Check if already assigned. A deterministic document ID makes the check
+    // and the create race-free: two concurrent requests cannot both succeed.
+    const assignmentRef = adminDb
+      .collection("teacher_assignments")
+      .doc(batchAssignmentId(normalizedTeacherUid, normalizedBatchId));
 
-    if (!existingSnapshot.empty) {
+    const existingDoc = await assignmentRef.get();
+    if (existingDoc.exists) {
       throw new HttpsError(
         "already-exists",
         "This teacher is already assigned to this batch.",
       );
     }
 
-    // Create the assignment
+    // Create the assignment (deterministic ID used by Firestore rules).
     const now = new Date();
-    await assignmentRef.add({
-      teacherUid: normalizedTeacherUid,
-      batchId: normalizedBatchId,
-      createdAt: now,
-    });
+    try {
+      await assignmentRef.create({
+        teacherUid: normalizedTeacherUid,
+        batchId: normalizedBatchId,
+        createdAt: now,
+      });
+    } catch (err) {
+      if ((err as { code?: number | string }).code === 6 || (err as { code?: string }).code === "already-exists") {
+        throw new HttpsError(
+          "already-exists",
+          "This teacher is already assigned to this batch.",
+        );
+      }
+      throw new HttpsError("internal", "Failed to assign the teacher to the batch.", err as Error);
+    }
 
     // Update the teacher's batchId in their profile
     await adminDb.collection("teachers").doc(normalizedTeacherUid).update({

@@ -1,0 +1,88 @@
+"use strict";
+/**
+ * One-time PRODUCTION Principal bootstrap (operator role only).
+ *
+ * Creates the first PRINCIPAL Auth user + custom claim + users/{uid} doc
+ * in the REAL project `iti-attendance-system-dd901`. Never commit the
+ * values below; supply them only via the operator's shell environment:
+ *
+ *   $env:GOOGLE_APPLICATION_CREDENTIALS = "C:\\path\\to\\service-account.json"
+ *   $env:FIREBASE_PROJECT_ID = "iti-attendance-system-dd901"
+ *   $env:BOOTSTRAP_PRINCIPAL_EMAIL = "principal@your-institute.example"
+ *   $env:BOOTSTRAP_PRINCIPAL_PASSWORD = "<strong unique password>"
+ *   node scripts/bootstrap-principal.cjs
+ *
+ * Safety: refuses to overwrite an existing account. If the email already
+ * exists it prints the UID and exits without changing anything — review
+ * that account manually (Firebase console) instead of re-running.
+ * The password is never printed.
+ */
+const admin = require("firebase-admin");
+
+async function main() {
+  const projectId = process.env.FIREBASE_PROJECT_ID || "iti-attendance-system-dd901";
+  if (projectId !== "iti-attendance-system-dd901") {
+    throw new Error(
+      `Refusing to run against unexpected project "${projectId}". ` +
+        "Set FIREBASE_PROJECT_ID=iti-attendance-system-dd901 explicitly.",
+    );
+  }
+  const email = String(process.env.BOOTSTRAP_PRINCIPAL_EMAIL || "").trim().toLowerCase();
+  const password = String(process.env.BOOTSTRAP_PRINCIPAL_PASSWORD || "");
+  const name = String(process.env.BOOTSTRAP_PRINCIPAL_NAME || "Principal").trim() || "Principal";
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new Error("BOOTSTRAP_PRINCIPAL_EMAIL is missing or invalid.");
+  }
+  if (password.length < 12) {
+    throw new Error("BOOTSTRAP_PRINCIPAL_PASSWORD must be at least 12 characters.");
+  }
+  if (process.env.FIREBASE_AUTH_EMULATOR_HOST || process.env.FIRESTORE_EMULATOR_HOST) {
+    throw new Error("Emulator env vars are set — refusing to run against a non-production target.");
+  }
+
+  const app = admin.initializeApp({
+    credential: admin.credential.applicationDefault(),
+    projectId,
+  });
+  const auth = app.auth();
+  const db = app.firestore();
+
+  try {
+    await auth.getUserByEmail(email);
+    console.log(`Account already exists for ${email}. No changes made; review it manually.`);
+    return;
+  } catch (err) {
+    if (!err || err.code !== "auth/user-not-found") throw err;
+  }
+
+  const user = await auth.createUser({
+    email,
+    password,
+    emailVerified: true,
+    displayName: name,
+  });
+  try {
+    await auth.setCustomUserClaims(user.uid, { role: "PRINCIPAL" });
+    const now = new Date();
+    await db.collection("users").doc(user.uid).create({
+      uid: user.uid,
+      email,
+      name,
+      role: "PRINCIPAL",
+      status: "ACTIVE",
+      createdAt: now,
+      updatedAt: now,
+    });
+  } catch (err) {
+    await auth.deleteUser(user.uid).catch(() => {});
+    throw err;
+  }
+  console.log(`Principal bootstrapped: uid=${user.uid} email=${email}`);
+}
+
+main()
+  .then(() => process.exit(0))
+  .catch((err) => {
+    console.error(`BOOTSTRAP FAILED: ${err.message}`);
+    process.exit(1);
+  });

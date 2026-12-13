@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: iti-attendance-backend
+    env: node
+    plan: free
+    region: oregon
+    buildCommand: npm install --omit=dev
+    startCommand: npm start
+    envVars:
+      - key: PORT
+        value: "8081"
+      - key: GOOGLE_APPLICATION_CREDENTIALS
+        sync: false
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: FIREBASE_PROJECT_ID
+        sync: false

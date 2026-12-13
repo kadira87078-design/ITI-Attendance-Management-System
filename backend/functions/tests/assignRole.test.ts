@@ -11,7 +11,7 @@ jest.mock("../src/utils/admin", (() => ({
   adminDb: {
     collection: jest.fn(),
   },
-})) as any, { virtual: true });
+})) as any);
 
 import { assignRole } from "../src/auth/assignRole";
 import { adminAuth, adminDb } from "../src/utils/admin";

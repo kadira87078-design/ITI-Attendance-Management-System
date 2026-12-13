@@ -1,20 +1,30 @@
 /**
  * Daily attendance report Cloud Function.
  *
- * Returns an attendance summary for a given date, optionally scoped to a
- * class group. Teachers only see their assigned class group.
+ * Visibility:
+ *   - PRINCIPAL: whole institute, optionally narrowed to a trade or batch.
+ *   - TEACHER:   only students in their assigned trades/batches.
+ *   - STUDENT:   denied (students use their own attendance history).
+ *
+ * `totalStudents` is the size of the scoped student roster, not the number of
+ * attendance rows. The previous implementation used the row count, which made
+ * the denominator collapse to zero on days without records.
  */
 
 import { onCall } from "firebase-functions/v2/https";
 import { HttpsError } from "firebase-functions/v2/https";
 import { adminDb } from "../utils/admin";
 import { getCallerUser, requireTeacherOrAbove } from "../utils/authz";
-import { hasPermission } from "../utils/permissions";
 import { logAudit, AuditAction } from "../utils/auditLogger";
+import { chunk } from "../utils/scopes";
+import { isValidDateString } from "../utils/dates";
+import { resolveReportScope } from "./reportScope";
 
 export interface DailyReportRequest {
   date: string; // YYYY-MM-DD
   classGroupId?: string;
+  batchId?: string;
+  tradeId?: string;
 }
 
 export interface DailyReportResponse {
@@ -24,6 +34,7 @@ export interface DailyReportResponse {
   present: number;
   absent: number;
   late: number;
+  unmarked: number;
   records: Array<{
     recordId: string;
     studentUid: string;
@@ -32,13 +43,44 @@ export interface DailyReportResponse {
   }>;
 }
 
-const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+interface AttendanceRow {
+  recordId: string;
+  studentUid: string;
+  status: string;
+  markedBy: string;
+}
+
+async function queryForStudents(
+  date: string,
+  studentUids: string[],
+): Promise<AttendanceRow[]> {
+  const rows = new Map<string, AttendanceRow>();
+
+  for (const group of chunk(studentUids)) {
+    if (group.length === 0) {
+      continue;
+    }
+    const snapshot = await adminDb
+      .collection("attendance_records")
+      .where("date", "==", date)
+      .where("studentUid", "in", group)
+      .get();
+    snapshot.forEach((doc) => {
+      const data = doc.data();
+      rows.set(doc.id, {
+        recordId: doc.id,
+        studentUid: data.studentUid,
+        status: data.status,
+        markedBy: data.markedBy ?? "",
+      });
+    });
+  }
+
+  return Array.from(rows.values());
+}
 
 export const dailyReport = onCall<DailyReportRequest>(
   async (request): Promise<DailyReportResponse> => {
-    // ------------------------------------------------------------------
-    // 1. Authenticate and authorize the caller.
-    // ------------------------------------------------------------------
     if (!request.auth) {
       throw new HttpsError("unauthenticated", "Authentication required.");
     }
@@ -46,97 +88,77 @@ export const dailyReport = onCall<DailyReportRequest>(
     const caller = await getCallerUser(request.auth.uid);
     requireTeacherOrAbove(caller);
 
-    if (!hasPermission(caller.role, "attendance:read-assigned") &&
-        !hasPermission(caller.role, "attendance:read-all")) {
-      throw new HttpsError("permission-denied", "Insufficient permissions to read attendance.");
-    }
+    const { date } = request.data ?? ({} as DailyReportRequest);
 
-    // ------------------------------------------------------------------
-    // 2. Validate input.
-    // ------------------------------------------------------------------
-    const { date, classGroupId } = request.data;
-
-    if (!date || typeof date !== "string" || !DATE_REGEX.test(date)) {
+    if (!isValidDateString(date)) {
       throw new HttpsError("invalid-argument", "Date must be a valid YYYY-MM-DD date.");
     }
 
-    const isValidDate = !isNaN(new Date(date).getTime());
-    if (!isValidDate) {
-      throw new HttpsError("invalid-argument", "Date must be a valid calendar date.");
-    }
+    const requestedScope =
+      request.data?.classGroupId ?? request.data?.batchId ?? request.data?.tradeId;
 
-    // ------------------------------------------------------------------
-    // 3. Scope teachers to their assigned class group(s).
-    // ------------------------------------------------------------------
-    let effectiveClassGroupId: string | null = classGroupId && typeof classGroupId === "string"
-      ? classGroupId.trim()
-      : null;
+    const scope = await resolveReportScope(caller, requestedScope);
 
-    if (caller.role === "TEACHER") {
-      const assigned = await adminDb
-        .collection("class_groups")
-        .where("teacherUid", "==", caller.uid)
+    let records: AttendanceRow[];
+    if (scope.studentUids.length > 0) {
+      records = await queryForStudents(date, scope.studentUids);
+    } else if (caller.role === "PRINCIPAL" && scope.requestedScopeId) {
+      // Legacy compatibility: records may carry a classGroupId even when the
+      // student document cannot be resolved.
+      const snapshot = await adminDb
+        .collection("attendance_records")
+        .where("date", "==", date)
+        .where("classGroupId", "==", scope.requestedScopeId)
         .get();
-      const assignedIds = assigned.docs.map((d) => d.id);
-
-      if (effectiveClassGroupId && !assignedIds.includes(effectiveClassGroupId)) {
-        throw new HttpsError("permission-denied", "You are not assigned to this class group.");
-      }
-      if (!effectiveClassGroupId && assignedIds.length > 0) {
-        effectiveClassGroupId = assignedIds[0];
-      }
+      records = snapshot.docs.map((doc) => {
+        const data = doc.data();
+        return {
+          recordId: doc.id,
+          studentUid: data.studentUid,
+          status: data.status,
+          markedBy: data.markedBy ?? "",
+        };
+      });
+    } else {
+      records = [];
     }
 
-    // ------------------------------------------------------------------
-    // 4. Query attendance records for the date.
-    // ------------------------------------------------------------------
-    let query = adminDb.collection("attendance_records").where("date", "==", date);
-    if (effectiveClassGroupId) {
-      query = query.where("classGroupId", "==", effectiveClassGroupId);
-    }
-
-    const snapshot = await query.get();
-
-    const records: DailyReportResponse["records"] = [];
     let present = 0;
     let absent = 0;
     let late = 0;
-
-    for (const doc of snapshot.docs) {
-      const data = doc.data();
-      const status = data.status as string;
-      records.push({
-        recordId: doc.id,
-        studentUid: data.studentUid,
-        status,
-        markedBy: data.markedBy,
-      });
-      if (status === "PRESENT") present += 1;
-      else if (status === "ABSENT") absent += 1;
-      else if (status === "LATE") late += 1;
+    for (const record of records) {
+      if (record.status === "PRESENT") present += 1;
+      else if (record.status === "ABSENT") absent += 1;
+      else if (record.status === "LATE") late += 1;
     }
 
-    // ------------------------------------------------------------------
-    // 5. Audit log.
-    // ------------------------------------------------------------------
-    await logAudit({
-      actorUid: caller.uid,
-      action: AuditAction.REPORT_GENERATED,
-      details: {
-        reportType: "daily",
-        date,
-        classGroupId: effectiveClassGroupId,
-        recordsCount: records.length,
-      },
-    });
+    const markedStudents = new Set(records.map((record) => record.studentUid));
+    const unmarked = Math.max(scope.totalStudents - markedStudents.size, 0);
+
+    try {
+      await logAudit({
+        actorUid: caller.uid,
+        action: AuditAction.REPORT_GENERATED,
+        details: {
+          reportType: "daily",
+          date,
+          classGroupId: scope.requestedScopeId,
+          recordsCount: records.length,
+          totalStudents: scope.totalStudents,
+        },
+      });
+    } catch (err) {
+      console.error("Failed to write audit log for dailyReport.", err);
+    }
 
     return {
       date,
-      classGroupId: effectiveClassGroupId,
-      totalStudents: records.length,
+      classGroupId: scope.requestedScopeId,
+      totalStudents: scope.totalStudents,
       present,
       absent,
       late,
+      unmarked,
       records,
     };
   },

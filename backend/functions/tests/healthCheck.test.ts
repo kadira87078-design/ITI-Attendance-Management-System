@@ -7,7 +7,7 @@ jest.mock("../src/utils/admin", () => ({
   adminDb: {
     collection: jest.fn(),
   },
-}), { virtual: true });
+}));
 
 import { healthCheck } from "../src/index";
 import { adminDb } from "../src/utils/admin";
