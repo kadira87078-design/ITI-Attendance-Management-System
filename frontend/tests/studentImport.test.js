@@ -115,6 +115,44 @@ describe('buildImportPreview', () => {
     assert.match(preview.entries[1].reason, /Invalid email address/);
   });
 
+  it('matches a trade by its short name when fullName differs (mapped trade shape)', () => {
+    // mapTrade output: `name` holds fullName, short name is in `tradeName`.
+    const mappedTrades = [
+      {
+        code: 'ELC',
+        name: 'Electrician Two Year Programme',
+        tradeName: 'Electrician',
+        fullName: 'Electrician Two Year Programme'
+      }
+    ];
+    const mappedBatches = [{ id: 'BATCH_A', name: 'Batch A', tradeId: 'ELC' }];
+    const preview = buildImportPreview(
+      [
+        ['Name', 'Roll Number', 'Trade', 'Batch'],
+        ['Test Student', 'S9601', 'Electrician', 'Batch A'],
+        ['Spaced Student', 'S9602', '  electrician ', 'batch  a']
+      ],
+      { trades: mappedTrades, batches: mappedBatches }
+    );
+    assert.equal(preview.summary.ready, 2);
+    assert.equal(preview.readyStudents[0].tradeId, 'ELC');
+    assert.equal(preview.readyStudents[0].batchId, 'BATCH_A');
+    assert.equal(preview.readyStudents[1].rollNumber, 'S9602');
+  });
+
+  it('reports missing trades/batches clearly when none exist yet', () => {
+    const preview = buildImportPreview(
+      [
+        ['Name', 'Roll Number', 'Trade', 'Batch'],
+        ['Test Student', 'S9601', 'Electrician', 'Batch A']
+      ],
+      { trades: [], batches: [] }
+    );
+    assert.equal(preview.summary.invalid, 1);
+    assert.match(preview.entries[0].reason, /No trades exist yet/);
+    assert.match(preview.entries[0].reason, /No batches exist yet/);
+  });
+
   it('reports an empty file', () => {
     assert.equal(buildImportPreview([], { trades: TRADES, batches: BATCHES }).error, 'The file is empty.');
     assert.match(

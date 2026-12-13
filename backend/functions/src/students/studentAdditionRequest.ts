@@ -148,7 +148,10 @@ export const studentAdditionRequest = onCall<StudentAdditionRequestRequest>(
     const normalizedEmail =
       email && email.trim().length > 0
         ? email.trim().toLowerCase()
-        : `student-${normalizedRollNumber.toLowerCase()}@iti.edu`;
+        : `student-${
+            normalizedRollNumber.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") ||
+            "student"
+          }@iti.edu`;
 
     // vars for cleanup in catch
     let userRecord: admin.auth.UserRecord | undefined;

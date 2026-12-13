@@ -143,7 +143,13 @@ export const createStudent = onCall<CreateStudentRequest>(
     // ------------------------------------------------------------------
     // 4. Create the Firebase Authentication user.
     // ------------------------------------------------------------------
-    const normalizedEmail = `student-${normalizedRollNumber.toLowerCase()}@iti.edu`;
+    // Sanitize the derived email local part: real Firebase Auth rejects
+    // rolls containing characters such as "/" or spaces. Normal rolls
+    // (alphanumeric, dash, dot, underscore) are unaffected.
+    const emailRoll =
+      normalizedRollNumber.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") ||
+      "student";
+    const normalizedEmail = `student-${emailRoll}@iti.edu`;
     const tempPassword = generateTempPassword();
 
     let userRecord: admin.auth.UserRecord;

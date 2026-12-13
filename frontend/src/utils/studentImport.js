@@ -125,26 +125,49 @@ export const buildImportPreview = (rows, { trades = [], batches = [] } = {}) => 
     if (!name) reasons.push('Name is required.');
     if (!rollNumber) reasons.push('Roll number is required.');
 
+    // Match against the same loaded Trades/Batches records the UI shows.
+    // Trades are matched by code, short name (tradeName) or full name —
+    // mapTrade puts fullName into `name`, so all aliases must be checked.
+    // Comparison is case-insensitive with whitespace collapsed, so Excel
+    // values like "  electrician " or "Batch  A" still resolve.
+    const normKey = (value) => String(value ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+    const tradeKey = normKey(tradeRaw);
+    const batchKey = normKey(batchRaw);
+
     let trade = null;
     if (!tradeRaw) {
       reasons.push('Trade is required.');
+    } else if (!trades.length) {
+      reasons.push('No trades exist yet. Create a trade first, then import students.');
     } else {
       trade =
-        trades.find((t) => t.code.toUpperCase() === tradeRaw.toUpperCase()) ||
-        trades.find((t) => t.name.toLowerCase() === tradeRaw.toLowerCase()) ||
+        trades.find((t) => normKey(t.code) === tradeKey) ||
+        trades.find((t) => normKey(t.tradeName) === tradeKey) ||
+        trades.find((t) => normKey(t.name) === tradeKey) ||
+        trades.find((t) => normKey(t.fullName) === tradeKey) ||
         null;
-      if (!trade) reasons.push(`Trade "${tradeRaw}" was not found.`);
+      if (!trade) {
+        reasons.push(
+          `Trade "${tradeRaw}" was not found. Use the trade code or exact trade name shown on the Trades page.`
+        );
+      }
     }
 
     let batch = null;
     if (!batchRaw) {
       reasons.push('Batch is required.');
+    } else if (!batches.length) {
+      reasons.push('No batches exist yet. Create a batch first, then import students.');
     } else {
       batch =
-        batches.find((b) => b.id === batchRaw) ||
-        batches.find((b) => b.name.toLowerCase() === batchRaw.toLowerCase()) ||
+        batches.find((b) => normKey(b.id) === batchKey) ||
+        batches.find((b) => normKey(b.name) === batchKey) ||
         null;
-      if (!batch) reasons.push(`Batch "${batchRaw}" was not found.`);
+      if (!batch) {
+        reasons.push(
+          `Batch "${batchRaw}" was not found. Use the batch ID or exact batch name shown on the Batches page.`
+        );
+      }
     }
 
     if (trade && batch && batch.tradeId && batch.tradeId !== trade.code) {

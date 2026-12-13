@@ -317,7 +317,13 @@ async function provisionStudent(caller, row, options = {}) {
     );
   }
 
-  const normalizedEmail = `student-${normalizedRollNumber.toLowerCase()}@iti.edu`;
+  // Sanitize the derived email local part: real Firebase Auth rejects
+  // rolls containing characters such as "/" or spaces, which would fail
+  // every such row at createUser. Normal rolls are unaffected.
+  const emailRoll =
+    normalizedRollNumber.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") ||
+    "student";
+  const normalizedEmail = `student-${emailRoll}@iti.edu`;
   const tempPassword = generateTempPassword();
 
   let userRecord;
@@ -1371,6 +1377,7 @@ const bulkImportStudents = async (ctx) => {
 
     let tradeExists = false;
     let batchExists = false;
+    let batchTradeId = "";
     try {
       const tradeDoc = await adminDb
         .collection("trades")
@@ -1380,6 +1387,7 @@ const bulkImportStudents = async (ctx) => {
       if (tradeExists) {
         const batchDoc = await adminDb.collection("batches").doc(row.batchId.trim()).get();
         batchExists = batchDoc.exists;
+        if (batchExists) batchTradeId = String(batchDoc.data()?.tradeId || "").trim();
       }
     } catch (err) {
       push({
@@ -1397,6 +1405,10 @@ const bulkImportStudents = async (ctx) => {
     }
     if (!batchExists) {
       push({ index, rollNumber: echoRoll, status: "invalid", reason: "Specified batch does not exist." });
+      continue;
+    }
+    if (batchTradeId && batchTradeId.toUpperCase() !== row.tradeId.trim().toUpperCase()) {
+      push({ index, rollNumber: echoRoll, status: "invalid", reason: "Batch does not belong to the selected trade." });
       continue;
     }
 
@@ -2355,7 +2367,10 @@ async function studentAdditionRequest(ctx) {
   const normalizedEmail =
     email && email.trim().length > 0
       ? email.trim().toLowerCase()
-      : `student-${normalizedRollNumber.toLowerCase()}@iti.edu`;
+      : `student-${
+          normalizedRollNumber.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") ||
+          "student"
+        }@iti.edu`;
 
   try {
     // FIX: write a PENDING request document only. The original immediately

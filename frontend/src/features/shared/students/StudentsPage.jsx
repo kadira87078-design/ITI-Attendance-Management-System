@@ -707,6 +707,14 @@ export const StudentsPage = () => {
           <Button onClick={downloadTemplateCsv}>Download CSV template</Button>
           <Button onClick={downloadTemplateExcel}>Download Excel template</Button>
         </div>
+        {(!trades.length || !batches.length) && (
+          <div className="error-banner" role="alert" style={{ marginBottom: 12 }}>
+            {!trades.length &&
+              'No trades exist yet. Create trades on the Trades page before importing. '}
+            {!batches.length &&
+              'No batches exist yet. Create batches on the Batches page before importing.'}
+          </div>
+        )}
         <div>
           <label htmlFor="student-import-file">Student file (.csv or .xlsx)</label>
           <input
