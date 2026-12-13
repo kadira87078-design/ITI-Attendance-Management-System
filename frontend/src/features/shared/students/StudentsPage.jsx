@@ -326,7 +326,22 @@ export const StudentsPage = () => {
       } else {
         rows = parseCsvText(await file.text());
       }
-      const preview = buildImportPreview(rows, { trades, batches });
+      // Trades/batches may still be loading (slow production reads) or may
+      // have failed during page load; always preview against fresh lists
+      // instead of the possibly-empty page state.
+      let activeTrades = trades;
+      let activeBatches = batches;
+      if (!activeTrades.length || !activeBatches.length) {
+        const [freshTrades, freshBatches] = await Promise.all([
+          activeTrades.length ? Promise.resolve(activeTrades) : tradeService.getTrades(),
+          activeBatches.length ? Promise.resolve(activeBatches) : batchService.getBatches()
+        ]);
+        activeTrades = freshTrades;
+        activeBatches = freshBatches;
+        setTrades(freshTrades);
+        setBatches(freshBatches);
+      }
+      const preview = buildImportPreview(rows, { trades: activeTrades, batches: activeBatches });
       if (preview.error) {
         setImportError(preview.error);
         return;
@@ -485,7 +500,7 @@ export const StudentsPage = () => {
             </Button>
           )}
           {canCreate && (
-            <Button onClick={openImport}>
+            <Button onClick={openImport} disabled={loading}>
               <Upload size={15} /> Import students
             </Button>
           )}
@@ -726,6 +741,12 @@ export const StudentsPage = () => {
             onChange={(e) => parseImportFile(e.target.files?.[0])}
           />
         </div>
+        {importBusy && (
+          <p style={{ color: 'var(--muted)', fontSize: 12.5, margin: '8px 0 0' }}>
+            Importing… on first use the free backend may take up to a minute to wake up. Please
+            keep this page open.
+          </p>
+        )}
         {importError && (
           <div className="error-banner" role="alert" style={{ marginTop: 12 }}>
             {importError}
