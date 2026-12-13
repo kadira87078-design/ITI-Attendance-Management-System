@@ -16,7 +16,12 @@ import { Input, Select } from '../../../components/common/Input';
 import { Loader } from '../../../components/common/Loader';
 import { todayKey } from '../../../utils/dateUtils';
 import { downloadCsv, INSTITUTE } from '../../../utils/csv';
-import { buildImportPreview, parseCsvText } from '../../../utils/studentImport';
+import {
+  buildImportPreview,
+  buildImportTemplateRows,
+  buildStudentExportRows,
+  parseCsvText
+} from '../../../utils/studentImport';
 
 const PAGE_SIZE = 25;
 
@@ -74,12 +79,20 @@ export const StudentsPage = () => {
     setLoading(true);
     setLoadError('');
     try {
-      const [list, tradeList, batchList, attendanceRows] = await Promise.all([
+      const [list, tradeList, batchList] = await Promise.all([
         studentService.getStudents(),
         tradeService.getTrades(),
-        batchService.getBatches(),
-        attendanceService.getAttendanceForDate(date, extraHolidays)
+        batchService.getBatches()
       ]);
+      // Attendance enrichment must never block the student list itself
+      // (e.g. TEACHER date-wide queries are not provable under rules and
+      // fail with a rules evaluation error). Fall back to 'No record'.
+      let attendanceRows = [];
+      try {
+        attendanceRows = await attendanceService.getAttendanceForDate(date, extraHolidays);
+      } catch {
+        attendanceRows = [];
+      }
 
       const byId = new Map(attendanceRows.map((row) => [row.uid, row]));
       setRows(
@@ -237,19 +250,56 @@ export const StudentsPage = () => {
     }
   };
 
+  const exportTitleRow = () => [INSTITUTE, '', 'Student register', `Attendance date: ${date}`, ''];
+
   const exportCsv = () => {
-    const header = [INSTITUTE, '', 'Student register', `Attendance date: ${date}`, ''];
-    const cols = ['Name', 'Roll Number', 'Trade', 'Batch', 'Attendance', 'Account status', 'Email'];
-    const body = filtered.map((row) => [
-      row.name,
-      row.rollNumber,
-      row.tradeId,
-      batchById.get(row.batchId)?.name || row.batchId,
-      row.attendanceStatus,
-      row.status,
-      row.email
-    ]);
-    downloadCsv(`students-${date}.csv`, [...header, cols, ...body]);
+    if (!filtered.length) {
+      setNotice('No students match the current filters to export.');
+      return;
+    }
+    try {
+      const { headers, rows } = buildStudentExportRows(filtered, batches);
+      downloadCsv(`students-${date}.csv`, [exportTitleRow(), headers, ...rows]);
+    } catch (err) {
+      setLoadError(err.message || 'Export failed.');
+    }
+  };
+
+  const exportExcel = async () => {
+    if (!filtered.length) {
+      setNotice('No students match the current filters to export.');
+      return;
+    }
+    try {
+      const XLSX = await import('xlsx');
+      const { headers, rows } = buildStudentExportRows(filtered, batches);
+      const sheet = XLSX.utils.aoa_to_sheet([exportTitleRow(), headers, ...rows]);
+      const workbook = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(workbook, sheet, 'Students');
+      XLSX.writeFile(workbook, `students-${date}.xlsx`);
+    } catch (err) {
+      setLoadError(err.message || 'Export failed.');
+    }
+  };
+
+  const downloadTemplateCsv = () => {
+    try {
+      downloadCsv('student-import-template.csv', buildImportTemplateRows(trades, batches));
+    } catch (err) {
+      setImportError(err.message || 'Could not generate the template.');
+    }
+  };
+
+  const downloadTemplateExcel = async () => {
+    try {
+      const XLSX = await import('xlsx');
+      const sheet = XLSX.utils.aoa_to_sheet(buildImportTemplateRows(trades, batches));
+      const workbook = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(workbook, sheet, 'Template');
+      XLSX.writeFile(workbook, 'student-import-template.xlsx');
+    } catch (err) {
+      setImportError(err.message || 'Could not generate the template.');
+    }
   };
 
   const openImport = () => {
@@ -427,6 +477,11 @@ export const StudentsPage = () => {
           {canExport && (
             <Button onClick={exportCsv}>
               <Download size={15} /> Export CSV
+            </Button>
+          )}
+          {canExport && (
+            <Button onClick={exportExcel}>
+              <Download size={15} /> Export Excel
             </Button>
           )}
           {canCreate && (
@@ -643,10 +698,15 @@ export const StudentsPage = () => {
       >
         <p style={{ color: 'var(--muted)', fontSize: 12.5, marginTop: 0 }}>
           CSV or XLSX with columns <strong>Name, Roll Number, Trade, Batch</strong> (optional
-          Status, Device User ID). Trade accepts a trade code or name; Batch accepts a batch ID
-          or name. Accounts are provisioned by the trusted backend; created students must use
-          “Forgot password” before first sign-in.
+          Status, Email, Device User ID). Trade accepts a trade code or name; Batch accepts a
+          batch ID or name. If an Email column is present it must contain valid addresses; the
+          login email itself is generated from the roll number. Accounts are provisioned by the
+          trusted backend; created students must use “Forgot password” before first sign-in.
         </p>
+        <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
+          <Button onClick={downloadTemplateCsv}>Download CSV template</Button>
+          <Button onClick={downloadTemplateExcel}>Download Excel template</Button>
+        </div>
         <div>
           <label htmlFor="student-import-file">Student file (.csv or .xlsx)</label>
           <input

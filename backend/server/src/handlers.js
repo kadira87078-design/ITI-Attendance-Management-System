@@ -1351,6 +1351,15 @@ const bulkImportStudents = async (ctx) => {
       invalidReason = "Batch ID is required.";
     } else if (row.status !== undefined && !isValidStatus(row.status)) {
       invalidReason = `Invalid status. Allowed values: ${USER_STATUSES.join(", ")}.`;
+    } else if (
+      row.email !== undefined &&
+      row.email !== null &&
+      String(row.email).trim() !== "" &&
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(row.email).trim())
+    ) {
+      // Optional in the file: login emails are derived from the roll
+      // number, but a supplied address must be a valid email format.
+      invalidReason = "Invalid email address.";
     }
 
     if (invalidReason) {

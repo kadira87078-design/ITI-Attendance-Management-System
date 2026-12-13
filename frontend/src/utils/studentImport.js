@@ -58,8 +58,11 @@ const HEADER_ALIASES = {
   tradeId: ['tradeid', 'trade', 'tradecode'],
   batchId: ['batchid', 'batch', 'batchname'],
   status: ['status'],
+  email: ['email', 'emailaddress', 'studentemail'],
   deviceUserId: ['deviceuserid', 'deviceid']
 };
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const normalizeHeader = (value) =>
   String(value || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -115,6 +118,7 @@ export const buildImportPreview = (rows, { trades = [], batches = [] } = {}) => 
     const tradeRaw = cell(row, 'tradeId');
     const batchRaw = cell(row, 'batchId');
     const statusRaw = cell(row, 'status');
+    const emailRaw = cell(row, 'email');
     const deviceUserId = cell(row, 'deviceUserId');
 
     const reasons = [];
@@ -157,6 +161,12 @@ export const buildImportPreview = (rows, { trades = [], batches = [] } = {}) => 
       }
     }
 
+    // Email is optional in the file: login emails are generated from the
+    // roll number by the backend, but a supplied address must be valid.
+    if (emailRaw && !EMAIL_REGEX.test(emailRaw)) {
+      reasons.push('Invalid email address.');
+    }
+
     let previewStatus = 'ready';
     let reason = '';
     if (reasons.length > 0) {
@@ -178,6 +188,7 @@ export const buildImportPreview = (rows, { trades = [], batches = [] } = {}) => 
             tradeId: trade.code,
             batchId: batch.id,
             status: backendStatus,
+            ...(emailRaw ? { email: emailRaw } : {}),
             ...(deviceUserId ? { deviceUserId } : {})
           }
         : null;
@@ -188,6 +199,7 @@ export const buildImportPreview = (rows, { trades = [], batches = [] } = {}) => 
       rollNumber,
       tradeId: trade ? trade.code : tradeRaw,
       batchId: batch ? batch.id : batchRaw,
+      email: emailRaw,
       previewStatus,
       reason,
       student
@@ -208,4 +220,51 @@ export const buildImportPreview = (rows, { trades = [], batches = [] } = {}) => 
       duplicate: entries.filter((e) => e.previewStatus === 'duplicate').length
     }
   };
+};
+
+export const STUDENT_EXPORT_HEADERS = [
+  'Name',
+  'Roll Number',
+  'Trade',
+  'Batch',
+  'Attendance',
+  'Account status',
+  'Email',
+  'Student ID',
+  'Device User ID'
+];
+
+/**
+ * Build export rows (one array per student, aligned to
+ * STUDENT_EXPORT_HEADERS) from service-mapped students merged with their
+ * attendance status for the selected date. `batches` is the loaded batch
+ * list ({id, name}); the batch NAME is exported (the importer accepts
+ * both batch ID and batch name).
+ */
+export const buildStudentExportRows = (students, batches = []) => {
+  const batchById = new Map(batches.map((batch) => [batch.id, batch]));
+  const rows = (students || []).map((row) => [
+    row.name || '',
+    row.rollNumber || row.roll || '',
+    row.tradeId || '',
+    batchById.get(row.batchId)?.name || row.batchId || '',
+    row.attendanceStatus || 'No record',
+    row.status || '',
+    row.email || '',
+    row.uid || row.id || '',
+    row.deviceUserId || ''
+  ]);
+  return { headers: STUDENT_EXPORT_HEADERS, rows };
+};
+
+/**
+ * Sample import file contents (header + one example row). The example
+ * uses the first loaded trade/batch when available so it validates
+ * against the current institute data.
+ */
+export const buildImportTemplateRows = (trades = [], batches = []) => {
+  const headers = ['Name', 'Roll Number', 'Trade', 'Batch', 'Status', 'Email'];
+  const exampleTrade = trades[0]?.code || 'TRADE001';
+  const exampleBatch = batches[0]?.name || batches[0]?.id || 'Batch Name';
+  return [headers, ['Student Full Name', 'ROLL001', exampleTrade, exampleBatch, 'ACTIVE', '']];
 };

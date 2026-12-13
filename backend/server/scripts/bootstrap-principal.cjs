@@ -17,6 +17,7 @@
  * that account manually (Firebase console) instead of re-running.
  * The password is never printed.
  */
+const fs = require("fs");
 const admin = require("firebase-admin");
 
 async function main() {
@@ -38,6 +39,15 @@ async function main() {
   }
   if (process.env.FIREBASE_AUTH_EMULATOR_HOST || process.env.FIRESTORE_EMULATOR_HOST) {
     throw new Error("Emulator env vars are set — refusing to run against a non-production target.");
+  }
+  const credentialsPath = process.env.GOOGLE_APPLICATION_CREDENTIALS;
+  if (!credentialsPath || !fs.existsSync(credentialsPath)) {
+    throw new Error(
+      "Firebase Admin credentials file not found" +
+        (credentialsPath ? ` at "${credentialsPath}"` : " (GOOGLE_APPLICATION_CREDENTIALS is not set)") +
+        ". Point it at the service-account JSON key from Firebase Console > Project settings > " +
+        "Service accounts > Generate new private key. Never use the Firebase Web API key here.",
+    );
   }
 
   const app = admin.initializeApp({

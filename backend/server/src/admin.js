@@ -1,5 +1,7 @@
 "use strict";
 
+const fs = require("fs");
+const nodePath = require("path");
 const admin = require("firebase-admin");
 
 // Firebase Admin SDK singleton. Mirrors backend/functions/src/utils/admin.ts
@@ -24,6 +26,42 @@ if (admin.apps.length > 0) {
 } else if (emulatorMode) {
   adminApp = admin.initializeApp({ projectId: PROJECT_ID });
 } else {
+  // Production (e.g. Render): credentials come from a service-account JSON
+  // file whose path is in GOOGLE_APPLICATION_CREDENTIALS (Render Secret
+  // Files mount at /etc/secrets/<filename>). Validate presence/shape up
+  // front so a missing upload fails with guidance instead of a raw ADC
+  // ENOENT. Never log file contents. NOTE: the Firebase Web API key
+  // (AIza...) is NOT an Admin credential and cannot be used here.
+  const credentialsPath = process.env.GOOGLE_APPLICATION_CREDENTIALS;
+  if (credentialsPath) {
+    if (!fs.existsSync(credentialsPath)) {
+      throw new Error(
+        `Firebase Admin credentials file not found at "${credentialsPath}". ` +
+          `On Render, add a Secret File named "${nodePath.basename(credentialsPath)}" ` +
+          `(it mounts at ${credentialsPath}) containing the service-account JSON key ` +
+          `from Firebase Console > Project settings > Service accounts > Generate new private key, ` +
+          `and make sure GOOGLE_APPLICATION_CREDENTIALS matches that path. ` +
+          `Do not use the Firebase Web API key as an Admin credential.`,
+      );
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(fs.readFileSync(credentialsPath, "utf8"));
+    } catch {
+      throw new Error(
+        `Firebase Admin credentials file at "${credentialsPath}" is not valid JSON. ` +
+          `Re-upload the service-account key JSON downloaded from Firebase Console ` +
+          `(Project settings > Service accounts > Generate new private key).`,
+      );
+    }
+    if (!parsed || parsed.type !== "service_account" || !parsed.private_key) {
+      throw new Error(
+        `File at "${credentialsPath}" is not a service-account key (expected JSON with ` +
+          `"type": "service_account" and a private_key). Upload the Admin SDK key JSON ` +
+          `from Firebase Console > Project settings > Service accounts > Generate new private key.`,
+      );
+    }
+  }
   adminApp = admin.initializeApp({
     credential: admin.credential.applicationDefault(),
     projectId: PROJECT_ID,

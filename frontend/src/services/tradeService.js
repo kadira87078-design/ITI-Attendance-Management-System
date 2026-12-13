@@ -1,6 +1,7 @@
-import { collection, getDocs, query, where } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, query, where } from 'firebase/firestore';
 import { db } from '../firebase/client';
-import { getSessionRole } from '../firebase/session';
+import { getSessionRole, getSessionUid } from '../firebase/session';
+import { getTeacherScopeIds } from '../utils/teacherScope';
 import { callFunction, fromBackendStatus, normalizeError } from './api';
 
 const VALID_STATUSES = ['ACTIVE', 'INACTIVE', 'SUSPENDED'];
@@ -54,18 +55,39 @@ export const tradeService = {
       const snapshot = await getDocs(tradesQuery);
       const trades = snapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
 
+      // Enrollment counts must respect what the caller may read under
+      // security rules (rules do not filter list queries): PRINCIPAL
+      // counts all trades; TEACHER counts only assigned trades; STUDENT
+      // counts only their own record. Unassigned trades report 0.
       const countMap = {};
-      const tradeIds = trades.map((trade) => trade.id);
-      for (const group of chunk(tradeIds)) {
-        const studentsSnap = await getDocs(
-          query(collection(db, 'students'), where('tradeId', 'in', group))
-        );
-        studentsSnap.forEach((doc) => {
-          const tradeId = doc.data()?.tradeId;
-          if (typeof tradeId === 'string' && tradeId.length > 0) {
-            countMap[tradeId] = (countMap[tradeId] || 0) + 1;
+      const listedTradeIds = trades.map((trade) => trade.id);
+      const countForTrades = async (tradeIds) => {
+        for (const group of chunk(tradeIds)) {
+          const studentsSnap = await getDocs(
+            query(collection(db, 'students'), where('tradeId', 'in', group))
+          );
+          studentsSnap.forEach((studentDoc) => {
+            const tradeId = studentDoc.data()?.tradeId;
+            if (typeof tradeId === 'string' && tradeId.length > 0) {
+              countMap[tradeId] = (countMap[tradeId] || 0) + 1;
+            }
+          });
+        }
+      };
+      if (role === 'principal') {
+        await countForTrades(listedTradeIds);
+      } else if (role === 'teacher') {
+        const scope = await getTeacherScopeIds(getSessionUid());
+        await countForTrades(listedTradeIds.filter((id) => scope.tradeIds.includes(id)));
+      } else if (role === 'student') {
+        const uid = getSessionUid();
+        if (uid) {
+          const ownSnap = await getDoc(doc(db, 'students', uid));
+          const ownTradeId = ownSnap.exists() ? ownSnap.data()?.tradeId : null;
+          if (ownTradeId && listedTradeIds.includes(ownTradeId)) {
+            countMap[ownTradeId] = 1;
           }
-        });
+        }
       }
 
       return trades.map((trade) =>

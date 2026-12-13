@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   buildImportPreview,
+  buildImportTemplateRows,
+  buildStudentExportRows,
   parseCsvText
 } from '../src/utils/studentImport.js';
 
@@ -96,5 +98,64 @@ describe('buildImportPreview', () => {
     );
     assert.equal(preview.summary.total, 1);
     assert.equal(preview.entries[0].rowNumber, 3);
+  });
+
+  it('validates the optional Email column and carries valid addresses through', () => {
+    const preview = buildImportPreview(
+      [
+        ['Name', 'Roll Number', 'Trade', 'Batch', 'Email'],
+        ['Good Mail', 'S20', 'T1', 'B_T1', 'good@example.edu'],
+        ['Bad Mail', 'S21', 'T1', 'B_T1', 'not-an-email']
+      ],
+      { trades: TRADES, batches: BATCHES }
+    );
+    assert.equal(preview.summary.ready, 1);
+    assert.equal(preview.summary.invalid, 1);
+    assert.equal(preview.readyStudents[0].email, 'good@example.edu');
+    assert.match(preview.entries[1].reason, /Invalid email address/);
+  });
+
+  it('reports an empty file', () => {
+    assert.equal(buildImportPreview([], { trades: TRADES, batches: BATCHES }).error, 'The file is empty.');
+    assert.match(
+      buildImportPreview([[]], { trades: TRADES, batches: BATCHES }).error,
+      /Missing required column/
+    );
+  });
+});
+
+describe('buildStudentExportRows', () => {
+  it('maps all export columns including UID and device user ID', () => {
+    const { headers, rows } = buildStudentExportRows(
+      [
+        {
+          name: 'Alice A',
+          rollNumber: 'S1',
+          tradeId: 'T1',
+          batchId: 'B_T1',
+          attendanceStatus: 'Present',
+          status: 'Active',
+          email: 'student-s1@iti.edu',
+          uid: 'u1',
+          deviceUserId: 'D1'
+        }
+      ],
+      BATCHES
+    );
+    assert.deepEqual(headers.slice(0, 2), ['Name', 'Roll Number']);
+    assert.ok(headers.includes('Student ID'));
+    assert.ok(headers.includes('Device User ID'));
+    assert.equal(rows[0][3], 'Batch T1');
+    assert.equal(rows[0][7], 'u1');
+    assert.equal(rows[0][8], 'D1');
+  });
+});
+
+describe('buildImportTemplateRows', () => {
+  it('produces headers plus an example row from the first trade/batch', () => {
+    const rows = buildImportTemplateRows(TRADES, BATCHES);
+    assert.deepEqual(rows[0], ['Name', 'Roll Number', 'Trade', 'Batch', 'Status', 'Email']);
+    assert.equal(rows[1][2], 'BRWS1');
+    assert.equal(rows[1][3], 'BRWS Batch One');
   });
 });

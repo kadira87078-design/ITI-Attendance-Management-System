@@ -65,10 +65,17 @@ export const TradesPage = () => {
     setLoading(true);
     setLoadError('');
     try {
-      const [list, dayStats] = await Promise.all([
-        tradeService.getTrades(),
-        reportService.getTradeStatsForDate(today, extraHolidays)
-      ]);
+      const list = await tradeService.getTrades();
+      // Per-trade attendance percentages are enrichment only: the
+      // date-wide attendance query is not provable under Firestore rules
+      // for TEACHER callers (rules evaluation error), so never let it
+      // block the trade list itself.
+      let dayStats = [];
+      try {
+        dayStats = await reportService.getTradeStatsForDate(today, extraHolidays);
+      } catch {
+        dayStats = [];
+      }
       setTrades(list);
       const map = {};
       dayStats.forEach((stat) => {
