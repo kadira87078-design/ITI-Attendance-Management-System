@@ -4,6 +4,7 @@ services:
     env: node
     plan: free
     region: oregon
+    rootDir: backend/server
     buildCommand: npm install --omit=dev
     startCommand: npm start
     envVars:
