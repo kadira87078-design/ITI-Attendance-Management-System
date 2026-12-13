@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { Eye, EyeOff } from 'lucide-react';
 import { useAuth } from '../../../app/providers/AuthProvider';
+import { callFunction } from '../../../services/api';
 import { Button } from '../../../components/common/Button';
 import { Input } from '../../../components/common/Input';
 import { Loader } from '../../../components/common/Loader';
@@ -30,7 +31,7 @@ export const Login = () => {
   const submit = async (e) => {
     e.preventDefault();
     const errs = {};
-    if (!email.trim()) errs.email = 'Email is required';
+    if (!email.trim()) errs.email = 'Email or username is required';
     if (!password) errs.password = 'Password is required';
     setFieldErrors(errs);
     if (Object.keys(errs).length) return;
@@ -39,7 +40,21 @@ export const Login = () => {
     setSessionError?.('');
     setLoading(true);
     try {
-      await login(email.trim(), password);
+      const identifier = email.trim();
+      let loginEmail = identifier;
+      if (!identifier.includes('@')) {
+        // Username login: resolve via the trusted backend. Any failure
+        // shows the same generic message as a wrong password so account
+        // existence is not revealed.
+        try {
+          const resolved = await callFunction('resolveUsername', { username: identifier });
+          loginEmail = resolved.email;
+        } catch {
+          setError('Invalid email or password. Please try again.');
+          return;
+        }
+      }
+      await login(loginEmail, password);
       navigate('/dashboard', { replace: true });
     } catch (err) {
       setError(err.message || 'Invalid email or password.');
@@ -53,7 +68,7 @@ export const Login = () => {
       <div className="card login-card">
         <img className="logo" src="/assets/logo.png" alt="Lalji Mehrotra Technical Institute logo" />
         <h1>Lalji Mehrotra Technical Institute Attendance System</h1>
-        <p className="login-sub">Sign in with your institute email address</p>
+        <p className="login-sub">Sign in with your email address or username</p>
 
         {error && (
           <div className="error-banner" role="alert">
@@ -64,11 +79,11 @@ export const Login = () => {
         <form onSubmit={submit} noValidate>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 13 }}>
             <Input
-              label="Email"
+              label="Email or username"
               name="email"
-              type="email"
-              autoComplete="email"
-              placeholder="e.g. principal@iti.edu"
+              type="text"
+              autoComplete="username"
+              placeholder="e.g. principal@iti.edu or your username"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               error={fieldErrors.email}
@@ -110,7 +125,7 @@ export const Login = () => {
         </div>
 
         <p style={{ margin: '14px 0 0', color: 'var(--muted)', fontSize: 12.5, textAlign: 'center' }}>
-          Accounts are created by the Principal. Use the email address issued to you.
+          Accounts are created by the Principal. Use the email address or username issued to you.
         </p>
       </div>
     </div>

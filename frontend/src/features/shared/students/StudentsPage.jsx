@@ -30,7 +30,14 @@ const emptyValues = {
   tradeId: '',
   batchId: '',
   rollNumber: '',
-  status: 'Active'
+  status: 'Active',
+  username: '',
+  phone: '',
+  address: '',
+  dateOfBirth: '',
+  admissionDate: '',
+  parentGuardianName: '',
+  parentGuardianPhone: ''
 };
 
 export const StudentsPage = () => {
@@ -139,7 +146,7 @@ export const StudentsPage = () => {
       if (tradeFilter && row.tradeId !== tradeFilter) return false;
       if (batchFilter && row.batchId !== batchFilter) return false;
       if (q) {
-        const haystack = `${row.name} ${row.rollNumber} ${row.email} ${row.tradeId} ${row.batchId}`;
+        const haystack = `${row.name} ${row.rollNumber} ${row.email} ${row.username || ''} ${row.tradeId} ${row.batchId}`;
         if (!haystack.toLowerCase().includes(q)) return false;
       }
       return true;
@@ -175,7 +182,14 @@ export const StudentsPage = () => {
       tradeId: row.tradeId,
       batchId: row.batchId,
       rollNumber: row.rollNumber,
-      status: row.status
+      status: row.status,
+      username: row.username || '',
+      phone: row.phone || '',
+      address: row.address || '',
+      dateOfBirth: row.dateOfBirth || '',
+      admissionDate: row.admissionDate || '',
+      parentGuardianName: row.parentGuardianName || '',
+      parentGuardianPhone: row.parentGuardianPhone || ''
     });
     setFormError('');
     setShowForm(true);
@@ -673,6 +687,61 @@ export const StudentsPage = () => {
             <option>Inactive</option>
             <option>Suspended</option>
           </Select>
+        </div>
+        <div className="form-row">
+          <Input
+            label="Username (optional)"
+            name="username"
+            value={form.username}
+            onChange={(e) => setForm({ ...form, username: e.target.value.toLowerCase() })}
+            placeholder="e.g. s9601 (derived from roll if blank)"
+          />
+          <Input
+            label="Phone (optional)"
+            name="phone"
+            value={form.phone}
+            onChange={(e) => setForm({ ...form, phone: e.target.value })}
+            placeholder="Phone number"
+          />
+        </div>
+        <div className="form-row">
+          <Input
+            label="Date of birth (optional)"
+            name="dateOfBirth"
+            type="date"
+            value={form.dateOfBirth}
+            onChange={(e) => setForm({ ...form, dateOfBirth: e.target.value })}
+          />
+          <Input
+            label="Admission date (optional)"
+            name="admissionDate"
+            type="date"
+            value={form.admissionDate}
+            onChange={(e) => setForm({ ...form, admissionDate: e.target.value })}
+          />
+        </div>
+        <Input
+          label="Address (optional)"
+          name="address"
+          value={form.address}
+          onChange={(e) => setForm({ ...form, address: e.target.value })}
+          placeholder="Home address"
+        />
+        <div className="form-row">
+          <Input
+            label="Parent/Guardian name (optional)"
+            name="parentGuardianName"
+            value={form.parentGuardianName}
+            onChange={(e) => setForm({ ...form, parentGuardianName: e.target.value })}
+            placeholder="Guardian name"
+          />
+          <Input
+            label="Parent/Guardian phone (optional)"
+            name="parentGuardianPhone"
+            value={form.parentGuardianPhone}
+            onChange={(e) => setForm({ ...form, parentGuardianPhone: e.target.value })}
+            placeholder="Guardian phone"
+          />
         </div>
         {editing ? (
           <p style={{ color: 'var(--muted)', fontSize: 12.5, margin: 0 }}>

@@ -7,6 +7,7 @@ export const mapStudent = (student) => ({
   uid: student.uid,
   name: student.name || '',
   email: student.email || '',
+  username: student.username || '',
   roll: student.rollNumber || '',
   rollNumber: student.rollNumber || '',
   tradeId: student.tradeId || '',
@@ -15,7 +16,13 @@ export const mapStudent = (student) => ({
   batch: student.batchId || '',
   status: fromBackendStatus(student.status),
   backendStatus: student.status,
-  deviceUserId: student.deviceUserId || ''
+  deviceUserId: student.deviceUserId || '',
+  phone: student.phone || '',
+  address: student.address || '',
+  dateOfBirth: student.dateOfBirth || '',
+  admissionDate: student.admissionDate || '',
+  parentGuardianName: student.parentGuardianName || '',
+  parentGuardianPhone: student.parentGuardianPhone || ''
 });
 
 const clean = (value) => String(value || '').trim();
@@ -47,6 +54,20 @@ export const studentService = {
       status: toBackendStatus(data.status || 'Active')
     };
     if (data.deviceUserId) payload.deviceUserId = clean(data.deviceUserId);
+    for (const field of [
+      'username',
+      'phone',
+      'address',
+      'dateOfBirth',
+      'admissionDate',
+      'parentGuardianName',
+      'parentGuardianPhone'
+    ]) {
+      if (data[field]) {
+        payload[field] =
+          field === 'username' ? clean(data[field]).toLowerCase() : clean(data[field]);
+      }
+    }
 
     const result = await callFunction('createStudent', payload);
 
@@ -79,6 +100,20 @@ export const studentService = {
     if (data.rollNumber) payload.rollNumber = clean(data.rollNumber).toUpperCase();
     if (data.status) payload.status = toBackendStatus(data.status);
     if (data.deviceUserId !== undefined) payload.deviceUserId = clean(data.deviceUserId);
+    for (const field of [
+      'username',
+      'phone',
+      'address',
+      'dateOfBirth',
+      'admissionDate',
+      'parentGuardianName',
+      'parentGuardianPhone'
+    ]) {
+      if (data[field]) {
+        payload[field] =
+          field === 'username' ? clean(data[field]).toLowerCase() : clean(data[field]);
+      }
+    }
 
     const result = await callFunction('updateStudent', payload);
 
@@ -128,5 +163,48 @@ export const studentService = {
       throw err;
     }
     return callFunction('importStudents', { students });
+  },
+
+  // Teacher-to-Principal student addition workflow (trusted backend).
+  // Submission never creates an Auth account; provisioning happens only
+  // when a Principal approves via approveStudentAdditionRequest.
+  async listStudentAdditionRequests(status) {
+    const data = await callFunction(
+      'listStudentAdditionRequests',
+      status ? { status } : {}
+    );
+    return data.requests || [];
+  },
+
+  async submitStudentAdditionRequest(data) {
+    return callFunction('studentAdditionRequest', {
+      studentName: clean(data.studentName),
+      studentRollNumber: clean(data.studentRollNumber).toUpperCase(),
+      tradeId: clean(data.tradeId),
+      batchId: clean(data.batchId),
+      ...(data.teacherUid ? { teacherUid: clean(data.teacherUid) } : {}),
+      ...(data.username ? { username: clean(data.username).toLowerCase() } : {}),
+      ...(data.phone ? { phone: clean(data.phone) } : {}),
+      ...(data.address ? { address: clean(data.address) } : {}),
+      ...(data.dateOfBirth ? { dateOfBirth: clean(data.dateOfBirth) } : {}),
+      ...(data.admissionDate ? { admissionDate: clean(data.admissionDate) } : {}),
+      ...(data.parentGuardianName
+        ? { parentGuardianName: clean(data.parentGuardianName) }
+        : {}),
+      ...(data.parentGuardianPhone
+        ? { parentGuardianPhone: clean(data.parentGuardianPhone) }
+        : {})
+    });
+  },
+
+  async approveStudentAdditionRequest(requestId) {
+    return callFunction('approveStudentAdditionRequest', { requestId });
+  },
+
+  async rejectStudentAdditionRequest(requestId, remark) {
+    return callFunction('rejectStudentAdditionRequest', {
+      requestId,
+      ...(remark ? { remark: clean(remark) } : {})
+    });
   }
 };

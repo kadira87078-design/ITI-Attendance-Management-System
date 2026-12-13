@@ -96,6 +96,7 @@ export const healthCheck = onRequest(async (req, res) => {
 });
 
 export { createUser };
+export { resolveUsername } from "./auth/resolveUsername";
 export { assignRole };
 export { assignTeacher };
 export { processAttendance };

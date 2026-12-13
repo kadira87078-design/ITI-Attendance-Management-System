@@ -20,6 +20,13 @@ export interface UpdateStudentRequest {
   rollNumber?: string;
   status?: string;
   deviceUserId?: string;
+  username?: string;
+  phone?: string;
+  address?: string;
+  dateOfBirth?: string;
+  admissionDate?: string;
+  parentGuardianName?: string;
+  parentGuardianPhone?: string;
 }
 
 export interface UpdateStudentResponse {
@@ -28,7 +35,25 @@ export interface UpdateStudentResponse {
   tradeId: string;
   batchId: string;
   status: string;
+  username?: string;
   notice: string;
+}
+
+const USERNAME_REGEX = /^[a-z0-9._-]{3,32}$/;
+
+function validateDateField(value: unknown, label: string): string {
+  if (value === undefined || value === null || String(value).trim() === "") return "";
+  const v = String(value).trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
+  if (!match) {
+    throw new HttpsError("invalid-argument", `${label} must be a valid date (YYYY-MM-DD).`);
+  }
+  const [, y, m, d] = match.map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) {
+    throw new HttpsError("invalid-argument", `${label} must be a valid date (YYYY-MM-DD).`);
+  }
+  return v;
 }
 
 export const updateStudent = onCall<UpdateStudentRequest>(
@@ -43,7 +68,21 @@ export const updateStudent = onCall<UpdateStudentRequest>(
     }
     requirePrincipal(caller);
 
-    const { studentUid, tradeId, batchId, rollNumber, status, deviceUserId } = request.data;
+    const {
+      studentUid,
+      tradeId,
+      batchId,
+      rollNumber,
+      status,
+      deviceUserId,
+      username,
+      phone,
+      address,
+      dateOfBirth,
+      admissionDate,
+      parentGuardianName,
+      parentGuardianPhone,
+    } = request.data;
 
     if (!studentUid || typeof studentUid !== "string" || studentUid.trim().length === 0) {
       throw new HttpsError("invalid-argument", "Student UID is required.");
@@ -131,7 +170,58 @@ export const updateStudent = onCall<UpdateStudentRequest>(
       updateData.deviceUserId = deviceUserId;
     }
 
-    await studentRef.update(updateData);
+    const usersSync: Record<string, unknown> = {};
+    if (username !== undefined && username !== null && String(username).trim() !== "") {
+      const normalizedUsername = String(username).trim().toLowerCase();
+      if (!USERNAME_REGEX.test(normalizedUsername)) {
+        throw new HttpsError(
+          "invalid-argument",
+          "Username must be 3-32 characters using lowercase letters, numbers, dot, underscore or hyphen.",
+        );
+      }
+      const usernameSnapshot = await adminDb
+        .collection("users")
+        .where("username", "==", normalizedUsername)
+        .limit(5)
+        .get();
+      if (usernameSnapshot.docs.some((d) => d.id !== studentUid.trim())) {
+        throw new HttpsError("already-exists", `Username "${normalizedUsername}" is already taken.`);
+      }
+      updateData.username = normalizedUsername;
+      usersSync.username = normalizedUsername;
+    }
+    const dateOfBirthValue = validateDateField(dateOfBirth, "Date of birth");
+    if (dateOfBirthValue) updateData.dateOfBirth = dateOfBirthValue;
+    const admissionDateValue = validateDateField(admissionDate, "Admission date");
+    if (admissionDateValue) updateData.admissionDate = admissionDateValue;
+    for (const [field, value] of [
+      ["phone", phone],
+      ["address", address],
+      ["parentGuardianName", parentGuardianName],
+      ["parentGuardianPhone", parentGuardianPhone],
+    ] as const) {
+      if (value !== undefined && value !== null) {
+        if (typeof value !== "string") {
+          throw new HttpsError("invalid-argument", `${field} must be a string.`);
+        }
+        if (value.trim()) {
+          updateData[field] = value.trim();
+          if (field === "phone" || field === "address") usersSync[field] = value.trim();
+        }
+      }
+    }
+
+    if (Object.keys(usersSync).length > 0) {
+      const batch = adminDb.batch();
+      batch.update(studentRef, updateData);
+      batch.update(adminDb.collection("users").doc(studentUid.trim()), {
+        ...usersSync,
+        updatedAt: updateData.updatedAt,
+      });
+      await batch.commit();
+    } else {
+      await studentRef.update(updateData);
+    }
 
     const updatedSnapshot = await studentRef.get();
     const updatedData = updatedSnapshot.data() as {
@@ -140,6 +230,7 @@ export const updateStudent = onCall<UpdateStudentRequest>(
       batchId: string;
       status: string;
       deviceUserId?: string;
+      username?: string;
     };
 
     await logAudit({
@@ -163,6 +254,7 @@ export const updateStudent = onCall<UpdateStudentRequest>(
       tradeId: updatedData.tradeId ?? studentDoc.data()?.tradeId ?? "",
       batchId: updatedData.batchId ?? studentDoc.data()?.batchId ?? "",
       status: updatedData.status,
+      username: updatedData.username ?? studentDoc.data()?.username ?? "",
       notice: "Student updated successfully.",
     };
   },

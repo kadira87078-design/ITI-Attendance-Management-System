@@ -58,6 +58,7 @@ const HEADER_ALIASES = {
   tradeId: ['tradeid', 'trade', 'tradecode'],
   batchId: ['batchid', 'batch', 'batchname'],
   status: ['status'],
+  username: ['username', 'userid', 'loginid'],
   email: ['email', 'emailaddress', 'studentemail'],
   deviceUserId: ['deviceuserid', 'deviceid']
 };
@@ -108,6 +109,7 @@ export const buildImportPreview = (rows, { trades = [], batches = [] } = {}) => 
 
   const entries = [];
   const seenRolls = new Map();
+  const seenUsernames = new Map();
 
   rows.slice(1).forEach((row, offset) => {
     const rowNumber = offset + 2; // header is spreadsheet row 1
@@ -119,6 +121,8 @@ export const buildImportPreview = (rows, { trades = [], batches = [] } = {}) => 
     const batchRaw = cell(row, 'batchId');
     const statusRaw = cell(row, 'status');
     const emailRaw = cell(row, 'email');
+    const usernameRaw = cell(row, 'username');
+    const normalizedUsername = usernameRaw.toLowerCase();
     const deviceUserId = cell(row, 'deviceUserId');
 
     const reasons = [];
@@ -190,6 +194,12 @@ export const buildImportPreview = (rows, { trades = [], batches = [] } = {}) => 
       reasons.push('Invalid email address.');
     }
 
+    if (usernameRaw && !/^[a-z0-9._-]{3,32}$/.test(normalizedUsername)) {
+      reasons.push(
+        'Invalid username. Use 3-32 lowercase letters, numbers, dot, underscore or hyphen.'
+      );
+    }
+
     let previewStatus = 'ready';
     let reason = '';
     if (reasons.length > 0) {
@@ -198,9 +208,15 @@ export const buildImportPreview = (rows, { trades = [], batches = [] } = {}) => 
     } else if (seenRolls.has(rollNumber)) {
       previewStatus = 'duplicate';
       reason = `Duplicate roll number within file (first seen on row ${seenRolls.get(rollNumber)}).`;
+    } else if (normalizedUsername && seenUsernames.has(normalizedUsername)) {
+      previewStatus = 'duplicate';
+      reason = `Duplicate username within file (first seen on row ${seenUsernames.get(normalizedUsername)}).`;
     }
     if (rollNumber && !seenRolls.has(rollNumber)) {
       seenRolls.set(rollNumber, rowNumber);
+    }
+    if (normalizedUsername && !seenUsernames.has(normalizedUsername)) {
+      seenUsernames.set(normalizedUsername, rowNumber);
     }
 
     const student =
@@ -211,6 +227,7 @@ export const buildImportPreview = (rows, { trades = [], batches = [] } = {}) => 
             tradeId: trade.code,
             batchId: batch.id,
             status: backendStatus,
+            ...(normalizedUsername ? { username: normalizedUsername } : {}),
             ...(emailRaw ? { email: emailRaw } : {}),
             ...(deviceUserId ? { deviceUserId } : {})
           }
@@ -223,6 +240,7 @@ export const buildImportPreview = (rows, { trades = [], batches = [] } = {}) => 
       tradeId: trade ? trade.code : tradeRaw,
       batchId: batch ? batch.id : batchRaw,
       email: emailRaw,
+      username: normalizedUsername,
       previewStatus,
       reason,
       student

@@ -22,8 +22,21 @@ export const ProfilePage = () => {
   const [nameSaving, setNameSaving] = useState(false);
   const [nameMessage, setNameMessage] = useState('');
   const [nameError, setNameError] = useState('');
+  const [phone, setPhone] = useState('');
+  const [address, setAddress] = useState('');
+  const [dateOfBirth, setDateOfBirth] = useState('');
+  const [parentGuardianPhone, setParentGuardianPhone] = useState('');
+  const [contactSaving, setContactSaving] = useState(false);
+  const [contactError, setContactError] = useState('');
+  const [contactMessage, setContactMessage] = useState('');
 
-  useEffect(() => { setDisplayName(user?.name || ''); }, [user]);
+  useEffect(() => {
+    setDisplayName(user?.name || '');
+    setPhone(user?.phone || '');
+    setAddress(user?.address || '');
+    setDateOfBirth(user?.dateOfBirth || '');
+    setParentGuardianPhone(user?.parentGuardianPhone || '');
+  }, [user]);
 
   if (!user) return null;
 
@@ -67,6 +80,24 @@ export const ProfilePage = () => {
       setNameError(err.message || 'Could not update your display name.');
     } finally {
       setNameSaving(false);
+    }
+  };
+
+  const saveContact = async () => {
+    setContactError('');
+    setContactMessage('');
+    setContactSaving(true);
+    try {
+      await authService.updateOwnProfileFields(
+        { phone, address, dateOfBirth, parentGuardianPhone },
+        user.role
+      );
+      await refreshUser();
+      setContactMessage('Contact details updated.');
+    } catch (err) {
+      setContactError(err.message || 'Could not update your contact details.');
+    } finally {
+      setContactSaving(false);
     }
   };
 
@@ -115,10 +146,39 @@ export const ProfilePage = () => {
         </div>
       </div>
 
+      <div className="card" style={{ padding: '24px 26px', marginBottom: 16 }}>
+        <h3 className="section-title">Contact details</h3>
+        <p className="section-sub">You can update your own contact information. Role, trade, batch and account status are managed by the Principal.</p>
+        <div style={{ marginTop: 14, maxWidth: 640, display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div className="form-row">
+            <Input label="Phone" name="phone" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Phone number" />
+            <Input label="Address" name="address" value={address} onChange={(e) => setAddress(e.target.value)} placeholder="Home address" />
+          </div>
+          {isStudent && (
+            <div className="form-row">
+              <Input label="Date of birth" name="dateOfBirth" type="date" value={dateOfBirth} onChange={(e) => setDateOfBirth(e.target.value)} />
+              <Input label="Parent/Guardian phone" name="parentGuardianPhone" value={parentGuardianPhone} onChange={(e) => setParentGuardianPhone(e.target.value)} placeholder="Guardian phone" />
+            </div>
+          )}
+          <div>
+            <Button onClick={saveContact} disabled={contactSaving}>
+              {contactSaving ? 'Saving…' : 'Save contact details'}
+            </Button>
+          </div>
+          {contactError && <div className="error-banner" role="alert">{contactError}</div>}
+          {contactMessage && (
+            <div className="error-banner" role="status" style={{ background: '#e6f7ef', borderColor: '#bfe6d2', color: '#138454' }}>
+              {contactMessage}
+            </div>
+          )}
+        </div>
+      </div>
+
       <div className="card" style={{ padding: '22px 24px' }}>
         <h3 className="section-title"><UserRound size={16} style={{ verticalAlign: -2 }} /> Account details</h3>
         <div className="kv-grid" style={{ marginTop: 14 }}>
           <div className="kv"><div className="k">Email</div><div className="v">{user.email || '—'}</div></div>
+          <div className="kv"><div className="k">Username</div><div className="v">{user.username || '—'}</div></div>
           <div className="kv"><div className="k">Role</div><div className="v" style={{ textTransform: 'capitalize' }}>{user.role}</div></div>
           <div className="kv"><div className="k">Account status</div><div className="v">{user.status || 'Active'}</div></div>
           {isStudent && (

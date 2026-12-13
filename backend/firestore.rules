@@ -90,7 +90,7 @@ service cloud.firestore {
     // Fields a student may change on their own documents. Everything else
     // (trade, batch, roll number, status, role, identifiers) is admin-only.
     function studentSelfEditableFields() {
-      return ['name', 'phone', 'address', 'updatedAt'];
+      return ['name', 'phone', 'address', 'dateOfBirth', 'parentGuardianPhone', 'updatedAt'];
     }
 
     // NOTE: there is intentionally no global catch-all rule. Any collection

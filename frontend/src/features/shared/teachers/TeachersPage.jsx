@@ -13,7 +13,17 @@ import { Button } from '../../../components/common/Button';
 import { Input, Select } from '../../../components/common/Input';
 import { Loader } from '../../../components/common/Loader';
 
-const emptyForm = { name: '', tradeId: '', batchId: '', status: 'Active' };
+const emptyForm = {
+  name: '',
+  tradeId: '',
+  batchId: '',
+  status: 'Active',
+  username: '',
+  phone: '',
+  address: '',
+  joiningDate: '',
+  designation: ''
+};
 
 export const TeachersPage = () => {
   const { can } = useAuth();
@@ -65,7 +75,7 @@ export const TeachersPage = () => {
     const q = search.trim().toLowerCase();
     if (!q) return teachers;
     return teachers.filter((teacher) =>
-      `${teacher.name} ${teacher.email} ${teacher.tradeId} ${teacher.batchId}`
+      `${teacher.name} ${teacher.email} ${teacher.username || ''} ${teacher.tradeId} ${teacher.batchId}`
         .toLowerCase()
         .includes(q)
     );
@@ -92,7 +102,12 @@ export const TeachersPage = () => {
       name: teacher.name,
       tradeId: teacher.tradeId,
       batchId: teacher.batchId,
-      status: teacher.status || 'Active'
+      status: teacher.status || 'Active',
+      username: teacher.username && teacher.username !== teacher.email ? teacher.username : '',
+      phone: teacher.phone || '',
+      address: teacher.address || '',
+      joiningDate: teacher.joiningDate || '',
+      designation: teacher.designation || ''
     });
     setError('');
     setShowForm(true);
@@ -320,6 +335,45 @@ export const TeachersPage = () => {
           <option>Inactive</option>
           <option>Suspended</option>
         </Select>
+        <div className="form-row">
+          <Input
+            label="Username (optional)"
+            name="username"
+            value={form.username}
+            onChange={(e) => setForm({ ...form, username: e.target.value.toLowerCase() })}
+            placeholder="e.g. alice.teacher (derived from email if blank)"
+          />
+          <Input
+            label="Phone (optional)"
+            name="phone"
+            value={form.phone}
+            onChange={(e) => setForm({ ...form, phone: e.target.value })}
+            placeholder="Phone number"
+          />
+        </div>
+        <div className="form-row">
+          <Input
+            label="Joining date (optional)"
+            name="joiningDate"
+            type="date"
+            value={form.joiningDate}
+            onChange={(e) => setForm({ ...form, joiningDate: e.target.value })}
+          />
+          <Input
+            label="Designation (optional)"
+            name="designation"
+            value={form.designation}
+            onChange={(e) => setForm({ ...form, designation: e.target.value })}
+            placeholder="e.g. Senior Instructor"
+          />
+        </div>
+        <Input
+          label="Address (optional)"
+          name="address"
+          value={form.address}
+          onChange={(e) => setForm({ ...form, address: e.target.value })}
+          placeholder="Home address"
+        />
         {editing ? (
           <p style={{ color: 'var(--muted)', fontSize: 12.5, margin: 0 }}>
             The backend update API supports trade, batch and status. Use the Assignments page to

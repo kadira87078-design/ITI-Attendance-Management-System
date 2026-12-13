@@ -25,14 +25,37 @@ export interface CreateTeacherRequest {
   tradeId?: string; // Initial trade assignment (optional)
   batchId?: string; // Initial batch assignment (optional)
   status?: string;
+  username?: string;
+  phone?: string;
+  address?: string;
+  joiningDate?: string;
+  designation?: string;
 }
 
 export interface CreateTeacherResponse {
   uid: string;
   email: string;
+  username: string;
   name: string;
   status: string;
   notice: string;
+}
+
+const USERNAME_REGEX = /^[a-z0-9._-]{3,32}$/;
+
+function validateDateField(value: unknown, label: string): string {
+  if (value === undefined || value === null || String(value).trim() === "") return "";
+  const v = String(value).trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
+  if (!match) {
+    throw new HttpsError("invalid-argument", `${label} must be a valid date (YYYY-MM-DD).`);
+  }
+  const [, y, m, d] = match.map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) {
+    throw new HttpsError("invalid-argument", `${label} must be a valid date (YYYY-MM-DD).`);
+  }
+  return v;
 }
 
 const DEFAULT_TEMP_PASSWORD_LENGTH = 12;
@@ -57,7 +80,8 @@ export const createTeacher = onCall<CreateTeacherRequest>(
     const caller = await getCallerUser(request.auth.uid);
     requirePrincipal(caller);
 
-    const { name, tradeId, batchId, status } = request.data;
+    const { name, tradeId, batchId, status, username, phone, address, joiningDate, designation } =
+      request.data;
 
     if (!name || typeof name !== "string" || name.trim().length === 0) {
       throw new HttpsError("invalid-argument", "Name is required.");
@@ -79,6 +103,40 @@ export const createTeacher = onCall<CreateTeacherRequest>(
 
     // Generate a unique email for the teacher
     const normalizedEmail = `teacher-${normalizedName.toLowerCase().replace(/\s+/g, ".")}@iti.edu`;
+
+    const normalizedUsername =
+      username !== undefined && username !== null && String(username).trim() !== ""
+        ? String(username).trim().toLowerCase()
+        : normalizedEmail.split("@")[0];
+    if (!USERNAME_REGEX.test(normalizedUsername)) {
+      throw new HttpsError(
+        "invalid-argument",
+        "Username must be 3-32 characters using lowercase letters, numbers, dot, underscore or hyphen.",
+      );
+    }
+    const usernameSnapshot = await adminDb
+      .collection("users")
+      .where("username", "==", normalizedUsername)
+      .limit(5)
+      .get();
+    if (!usernameSnapshot.empty) {
+      throw new HttpsError("already-exists", `Username "${normalizedUsername}" is already taken.`);
+    }
+    const optionalFields: Record<string, string> = {};
+    const joiningDateValue = validateDateField(joiningDate, "Joining date");
+    if (joiningDateValue) optionalFields.joiningDate = joiningDateValue;
+    for (const [field, value] of [
+      ["phone", phone],
+      ["address", address],
+      ["designation", designation],
+    ] as const) {
+      if (value !== undefined && value !== null) {
+        if (typeof value !== "string") {
+          throw new HttpsError("invalid-argument", `${field} must be a string.`);
+        }
+        if (value.trim()) optionalFields[field] = value.trim();
+      }
+    }
 
     let userRecord: admin.auth.UserRecord;
     try {
@@ -124,10 +182,12 @@ export const createTeacher = onCall<CreateTeacherRequest>(
       batch.create(adminDb.collection("teachers").doc(teacherId), {
         uid: teacherId,
         name: normalizedName,
+        username: normalizedUsername,
         email: normalizedEmail,
         tradeId: tradeId ? tradeId.trim() : "",
         batchId: batchId ? batchId.trim() : "",
         status: userStatus,
+        ...optionalFields,
         createdAt: now,
         updatedAt: now,
       });
@@ -135,9 +195,12 @@ export const createTeacher = onCall<CreateTeacherRequest>(
       batch.create(adminDb.collection("users").doc(teacherId), {
         uid: teacherId,
         name: normalizedName,
+        username: normalizedUsername,
         email: normalizedEmail,
         role: "TEACHER",
         status: userStatus,
+        ...(optionalFields.phone ? { phone: optionalFields.phone } : {}),
+        ...(optionalFields.address ? { address: optionalFields.address } : {}),
         createdAt: now,
         updatedAt: now,
       });
@@ -183,6 +246,7 @@ export const createTeacher = onCall<CreateTeacherRequest>(
     return {
       uid: teacherId,
       email: normalizedEmail,
+      username: normalizedUsername,
       name: normalizedName,
       status: userStatus,
       notice:

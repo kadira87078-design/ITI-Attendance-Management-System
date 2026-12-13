@@ -156,6 +156,18 @@ function mockPrincipalCaller() {
             }),
           ),
         })),
+        where: (field: string, _op: string, value: any) => {
+          const query: any = {
+            limit: () => query,
+            get: jest.fn(async () => {
+              const docs = Array.from(stores.users.entries())
+                .filter(([, data]) => (data as any)[field] === value)
+                .map(([id, data]) => snapshotFor(id, data));
+              return { docs, empty: docs.length === 0, size: docs.length };
+            }),
+          };
+          return query;
+        },
       };
     }
     return {

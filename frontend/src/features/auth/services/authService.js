@@ -13,7 +13,8 @@ import {
   getDoc,
   serverTimestamp,
   setDoc,
-  updateDoc
+  updateDoc,
+  writeBatch
 } from 'firebase/firestore';
 import { auth, db } from '../../../firebase/client';
 import { normalizeRole } from '../../../constants/roles';
@@ -79,7 +80,9 @@ const readUserProfile = async (firebaseUser) => {
     id: firebaseUser.uid,
     uid: firebaseUser.uid,
     email: data.email || firebaseUser.email || '',
-    username: data.email || firebaseUser.email || '',
+    username: data.username || '',
+    phone: data.phone || '',
+    address: data.address || '',
     name: data.name || firebaseUser.displayName || 'User',
     role,
     backendRole: data.role,
@@ -105,6 +108,12 @@ const readUserProfile = async (firebaseUser) => {
     profile.rollNumber = student.rollNumber || '';
     profile.tradeId = student.tradeId || '';
     profile.batchId = student.batchId || '';
+    profile.phone = student.phone || profile.phone;
+    profile.address = student.address || profile.address;
+    profile.dateOfBirth = student.dateOfBirth || '';
+    profile.admissionDate = student.admissionDate || '';
+    profile.parentGuardianName = student.parentGuardianName || '';
+    profile.parentGuardianPhone = student.parentGuardianPhone || '';
   }
 
   if (role === 'teacher') {
@@ -118,6 +127,10 @@ const readUserProfile = async (firebaseUser) => {
     profile.username = teacher.email || profile.username;
     profile.tradeId = teacher.tradeId || '';
     profile.batchId = teacher.batchId || '';
+    profile.phone = teacher.phone || profile.phone;
+    profile.address = teacher.address || profile.address;
+    profile.joiningDate = teacher.joiningDate || '';
+    profile.designation = teacher.designation || '';
     profile.trades = profile.tradeId ? [profile.tradeId] : [];
   }
 
@@ -199,6 +212,44 @@ export const authService = {
       if (err?.code?.startsWith('auth/')) throw friendlyAuthError(err);
       throw new Error(err?.message || 'Could not update your display name.');
     }
+  },
+
+  /**
+   * Self-service contact/profile fields. Firestore rules restrict which
+   * fields each role may write on its own documents (students: phone,
+   * address, dateOfBirth, parentGuardianPhone; teachers: phone, address;
+   * users doc mirror: phone/address subset allowed by users rules).
+   * Only non-empty provided fields are written.
+   */
+  async updateOwnProfileFields(fields = {}, role = null) {
+    const user = auth.currentUser;
+    if (!user) throw new Error('You are not signed in.');
+    const allowed = ['phone', 'address', 'dateOfBirth', 'parentGuardianPhone'];
+    const updates = {};
+    for (const key of allowed) {
+      if (typeof fields[key] === 'string' && fields[key].trim()) {
+        updates[key] = fields[key].trim();
+      }
+    }
+    if (!Object.keys(updates).length) return;
+    const now = serverTimestamp();
+    const batch = writeBatch(db);
+    // users/{uid} owner rules only permit phone (not address) self-edits;
+    // address lives on the role profile document only.
+    const usersUpdates = { updatedAt: now };
+    if (updates.phone) usersUpdates.phone = updates.phone;
+    batch.update(doc(db, 'users', user.uid), usersUpdates);
+    if (role === 'student') {
+      batch.update(doc(db, 'students', user.uid), { ...updates, updatedAt: now });
+    } else if (role === 'teacher') {
+      const teacherUpdates = {};
+      if (updates.phone) teacherUpdates.phone = updates.phone;
+      if (updates.address) teacherUpdates.address = updates.address;
+      if (Object.keys(teacherUpdates).length) {
+        batch.update(doc(db, 'teachers', user.uid), { ...teacherUpdates, updatedAt: now });
+      }
+    }
+    await batch.commit();
   },
 
   /**

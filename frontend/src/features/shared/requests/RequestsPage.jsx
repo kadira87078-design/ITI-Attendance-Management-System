@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Check, X } from 'lucide-react';
 import { useAuth } from '../../../app/providers/AuthProvider';
 import { useHolidays } from '../../../contexts/HolidayContext';
@@ -13,6 +13,11 @@ import { EmptyState } from '../../../components/common/Loader';
 import { TRADES } from '../../../constants/trades';
 import { REQUEST_STATUSES } from '../../../constants/statuses';
 import { fmtDate, fmtShort, todayKey, rangeKeys } from '../../../utils/dateUtils';
+import { studentService } from '../../../services/studentService';
+import { teacherService } from '../../../services/teacherService';
+import { tradeService } from '../../../services/tradeService';
+import { batchService } from '../../../services/batchService';
+import { BACKEND_API_URL } from '../../../firebase/config';
 
 export const RequestsPage = () => {
   const { user, can } = useAuth();
@@ -34,6 +39,96 @@ export const RequestsPage = () => {
 
   const [filterStatus, setFilterStatus] = useState('');
   const [filterTeacher, setFilterTeacher] = useState('');
+  const [sarList, setSarList] = useState([]);
+  const [sarError, setSarError] = useState('');
+  const [sarSuccess, setSarSuccess] = useState('');
+  const [sarBusy, setSarBusy] = useState(false);
+  const [sarTrades, setSarTrades] = useState([]);
+  const [sarBatches, setSarBatches] = useState([]);
+  const [sarTeachers, setSarTeachers] = useState([]);
+  const [sarForm, setSarForm] = useState({
+    studentName: '',
+    studentRollNumber: '',
+    tradeId: '',
+    batchId: '',
+    username: '',
+    teacherUid: ''
+  });
+
+  const loadStudentRequests = useCallback(async () => {
+    if (!BACKEND_API_URL) return;
+    try {
+      const list = await studentService.listStudentAdditionRequests();
+      setSarList(list);
+    } catch (err) {
+      setSarError(err.message || 'Could not load student addition requests.');
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!BACKEND_API_URL) return;
+    loadStudentRequests();
+    (async () => {
+      try {
+        const [tradeList, batchList] = await Promise.all([
+          tradeService.getTrades(),
+          batchService.getBatches()
+        ]);
+        setSarTrades(tradeList);
+        setSarBatches(batchList);
+        if (isPrincipal) {
+          const teacherList = await teacherService.getTeachers();
+          setSarTeachers(teacherList);
+        }
+      } catch {
+        // Selects stay empty; submission validation will surface the issue.
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [BACKEND_API_URL]);
+
+  const submitStudentRequest = async (e) => {
+    e.preventDefault();
+    setSarError('');
+    setSarSuccess('');
+    if (!sarForm.studentName.trim()) return setSarError('Student name is required.');
+    if (!sarForm.studentRollNumber.trim()) return setSarError('Roll number is required.');
+    if (!sarForm.tradeId) return setSarError('Select a trade.');
+    if (!sarForm.batchId) return setSarError('Select a batch.');
+    if (isPrincipal && !sarForm.teacherUid) return setSarError('Select the teacher submitting this request.');
+    setSarBusy(true);
+    try {
+      const result = await studentService.submitStudentAdditionRequest(sarForm);
+      setSarSuccess(`Student addition request submitted (${result.requestId}). Awaiting Principal approval.`);
+      setSarForm({ studentName: '', studentRollNumber: '', tradeId: '', batchId: '', username: '', teacherUid: '' });
+      await loadStudentRequests();
+    } catch (err) {
+      setSarError(err.message || 'Could not submit the student addition request.');
+    } finally {
+      setSarBusy(false);
+    }
+  };
+
+  const decideStudentRequest = async (requestId, decision) => {
+    setSarError('');
+    setSarSuccess('');
+    setSarBusy(true);
+    try {
+      if (decision === 'APPROVED') {
+        const result = await studentService.approveStudentAdditionRequest(requestId);
+        setSarSuccess(`Student approved. Login email: ${result.email}.`);
+      } else {
+        await studentService.rejectStudentAdditionRequest(requestId, '');
+        setSarSuccess('Student addition request rejected.');
+      }
+      await loadStudentRequests();
+    } catch (err) {
+      setSarError(err.message || 'Could not update the student addition request.');
+    } finally {
+      setSarBusy(false);
+    }
+  };
+
   const [deciding, setDeciding] = useState(null);
   const [decision, setDecision] = useState(REQUEST_STATUSES.APPROVED);
   const [remark, setRemark] = useState('');
@@ -222,6 +317,164 @@ export const RequestsPage = () => {
           </form>
         </div>
       )}
+
+      <div className="card" style={{ padding: '20px 22px', marginBottom: 16 }}>
+        <h3 className="section-title">Student addition requests</h3>
+        <p className="section-sub">
+          Teachers submit a proposed student; submitting never creates an account. Only a
+          Principal approval provisions the student login.
+        </p>
+        {!BACKEND_API_URL ? (
+          <p style={{ color: 'var(--muted)' }}>
+            Student requests are handled by the trusted backend service, which is not configured
+            in this environment.
+          </p>
+        ) : (
+          <>
+            {sarError && (
+              <div className="error-banner" role="alert" style={{ marginTop: 12 }}>
+                {sarError}
+              </div>
+            )}
+            {sarSuccess && (
+              <div
+                className="error-banner"
+                role="status"
+                style={{ marginTop: 12, background: '#e6f7ef', borderColor: '#bfe6d2', color: '#138454' }}
+              >
+                {sarSuccess}
+              </div>
+            )}
+            {(isTeacher || isPrincipal) && (
+              <form onSubmit={submitStudentRequest} style={{ marginTop: 12 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(180px,1fr))', gap: 12 }}>
+                  <Input
+                    label="Student name *"
+                    name="sarName"
+                    value={sarForm.studentName}
+                    onChange={(e) => setSarForm({ ...sarForm, studentName: e.target.value })}
+                    placeholder="Full name"
+                  />
+                  <Input
+                    label="Roll number *"
+                    name="sarRoll"
+                    value={sarForm.studentRollNumber}
+                    onChange={(e) =>
+                      setSarForm({ ...sarForm, studentRollNumber: e.target.value.toUpperCase() })
+                    }
+                    placeholder="e.g. S9601"
+                  />
+                  <Input
+                    label="Username (optional)"
+                    name="sarUsername"
+                    value={sarForm.username}
+                    onChange={(e) => setSarForm({ ...sarForm, username: e.target.value.toLowerCase() })}
+                    placeholder="Derived from roll if blank"
+                  />
+                  <Select
+                    label="Trade *"
+                    name="sarTrade"
+                    value={sarForm.tradeId}
+                    onChange={(e) => setSarForm({ ...sarForm, tradeId: e.target.value, batchId: '' })}
+                  >
+                    <option value="">Select trade</option>
+                    {sarTrades.map((t) => (
+                      <option key={t.code} value={t.code}>
+                        {t.code} — {t.name}
+                      </option>
+                    ))}
+                  </Select>
+                  <Select
+                    label="Batch *"
+                    name="sarBatch"
+                    value={sarForm.batchId}
+                    onChange={(e) => setSarForm({ ...sarForm, batchId: e.target.value })}
+                  >
+                    <option value="">Select batch</option>
+                    {sarBatches
+                      .filter((b) => !sarForm.tradeId || !b.tradeId || b.tradeId === sarForm.tradeId)
+                      .map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name}
+                        </option>
+                      ))}
+                  </Select>
+                  {isPrincipal && (
+                    <Select
+                      label="Submitting teacher *"
+                      name="sarTeacher"
+                      value={sarForm.teacherUid}
+                      onChange={(e) => setSarForm({ ...sarForm, teacherUid: e.target.value })}
+                    >
+                      <option value="">Select teacher</option>
+                      {sarTeachers.map((t) => (
+                        <option key={t.uid} value={t.uid}>
+                          {t.name} ({t.email})
+                        </option>
+                      ))}
+                    </Select>
+                  )}
+                </div>
+                <Button type="submit" variant="primary" style={{ marginTop: 14 }} disabled={sarBusy}>
+                  {sarBusy ? 'Submitting…' : 'Submit student request'}
+                </Button>
+              </form>
+            )}
+            <div style={{ marginTop: 16 }}>
+              {sarList.length === 0 ? (
+                <EmptyState message="No student addition requests yet." />
+              ) : (
+                <table style={{ width: '100%', fontSize: 13, borderCollapse: 'collapse' }}>
+                  <thead>
+                    <tr>
+                      <th style={{ textAlign: 'left', padding: '4px 6px' }}>Student</th>
+                      <th style={{ textAlign: 'left', padding: '4px 6px' }}>Roll</th>
+                      <th style={{ textAlign: 'left', padding: '4px 6px' }}>Trade / Batch</th>
+                      <th style={{ textAlign: 'left', padding: '4px 6px' }}>Status</th>
+                      {isPrincipal && <th style={{ textAlign: 'left', padding: '4px 6px' }}>Action</th>}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {sarList.map((r) => (
+                      <tr key={r.requestId}>
+                        <td style={{ padding: '4px 6px' }}>
+                          {r.studentName}
+                          {r.username ? ` (@${r.username})` : ''}
+                        </td>
+                        <td style={{ padding: '4px 6px' }}>{r.studentRollNumber}</td>
+                        <td style={{ padding: '4px 6px' }}>
+                          {r.tradeId} / {r.batchId}
+                        </td>
+                        <td style={{ padding: '4px 6px' }}>
+                          <StatusPill status={r.status === 'PENDING' ? 'Pending' : r.status === 'APPROVED' ? 'Active' : 'Inactive'} />
+                        </td>
+                        {isPrincipal && (
+                          <td style={{ padding: '4px 6px' }}>
+                            {r.status === 'PENDING' ? (
+                              <span className="row-actions">
+                                <Button size="sm" variant="primary" disabled={sarBusy} onClick={() => decideStudentRequest(r.requestId, 'APPROVED')}>
+                                  <Check size={13} /> Approve
+                                </Button>
+                                <Button size="sm" variant="danger" disabled={sarBusy} onClick={() => decideStudentRequest(r.requestId, 'REJECTED')}>
+                                  <X size={13} /> Reject
+                                </Button>
+                              </span>
+                            ) : (
+                              <span style={{ color: 'var(--muted)', fontSize: 12.5 }}>
+                                by {r.decidedBy || '—'}
+                              </span>
+                            )}
+                          </td>
+                        )}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </>
+        )}
+      </div>
 
       <div className="filters">
         <div className="f-item">

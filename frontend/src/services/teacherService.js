@@ -6,7 +6,11 @@ export const mapTeacher = (teacher) => ({
   uid: teacher.uid,
   name: teacher.name || '',
   email: teacher.email || '',
-  username: teacher.email || '',
+  username: teacher.username || teacher.email || '',
+  phone: teacher.phone || '',
+  address: teacher.address || '',
+  joiningDate: teacher.joiningDate || '',
+  designation: teacher.designation || '',
   tradeId: teacher.tradeId || '',
   batchId: teacher.batchId || '',
   trades: teacher.tradeId ? [teacher.tradeId] : [],
@@ -53,7 +57,11 @@ export const teacherService = {
   async getTeacherByUsername(username) {
     const target = clean(username).toLowerCase();
     const teachers = await this.getTeachers();
-    return teachers.find((t) => t.email.toLowerCase() === target) || null;
+    return (
+      teachers.find((t) => (t.username || '').toLowerCase() === target) ||
+      teachers.find((t) => t.email.toLowerCase() === target) ||
+      null
+    );
   },
 
   async createTeacher(data) {
@@ -63,6 +71,12 @@ export const teacherService = {
     };
     if (data.tradeId) payload.tradeId = clean(data.tradeId);
     if (data.batchId) payload.batchId = clean(data.batchId);
+    for (const field of ['username', 'phone', 'address', 'joiningDate', 'designation']) {
+      if (data[field]) {
+        payload[field] =
+          field === 'username' ? clean(data[field]).toLowerCase() : clean(data[field]);
+      }
+    }
 
     const result = await callFunction('createTeacher', payload);
 
@@ -100,6 +114,12 @@ export const teacherService = {
     if (data.tradeId) payload.tradeId = clean(data.tradeId);
     if (data.batchId) payload.batchId = clean(data.batchId);
     if (data.status) payload.status = toBackendStatus(data.status);
+    for (const field of ['username', 'phone', 'address', 'joiningDate', 'designation']) {
+      if (data[field]) {
+        payload[field] =
+          field === 'username' ? clean(data[field]).toLowerCase() : clean(data[field]);
+      }
+    }
 
     const result = await callFunction('updateTeacher', payload);
 

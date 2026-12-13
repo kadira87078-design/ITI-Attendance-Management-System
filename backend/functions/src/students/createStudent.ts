@@ -41,17 +41,42 @@ export interface CreateStudentRequest {
   rollNumber: string;
   deviceUserId?: string; // eTimeTrackLite user ID for future integration
   status?: string;
+  username?: string;
+  phone?: string;
+  address?: string;
+  dateOfBirth?: string;
+  admissionDate?: string;
+  parentGuardianName?: string;
+  parentGuardianPhone?: string;
 }
 
 export interface CreateStudentResponse {
   uid: string;
   email: string;
+  username: string;
   name: string;
   rollNumber: string;
   tradeId: string;
   batchId: string;
   status: string;
   notice: string;
+}
+
+const USERNAME_REGEX = /^[a-z0-9._-]{3,32}$/;
+
+function validateDateField(value: unknown, label: string): string {
+  if (value === undefined || value === null || String(value).trim() === "") return "";
+  const v = String(value).trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
+  if (!match) {
+    throw new HttpsError("invalid-argument", `${label} must be a valid date (YYYY-MM-DD).`);
+  }
+  const [, y, m, d] = match.map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) {
+    throw new HttpsError("invalid-argument", `${label} must be a valid date (YYYY-MM-DD).`);
+  }
+  return v;
 }
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -86,8 +111,21 @@ export const createStudent = onCall<CreateStudentRequest>(
     // ------------------------------------------------------------------
     // 2. Validate input.
     // ------------------------------------------------------------------
-    const { name, tradeId, batchId, rollNumber, deviceUserId, status } =
-      request.data;
+    const {
+      name,
+      tradeId,
+      batchId,
+      rollNumber,
+      deviceUserId,
+      status,
+      username,
+      phone,
+      address,
+      dateOfBirth,
+      admissionDate,
+      parentGuardianName,
+      parentGuardianPhone,
+    } = request.data;
 
     if (!name || typeof name !== "string" || name.trim().length === 0) {
       throw new HttpsError("invalid-argument", "Name is required.");
@@ -149,6 +187,42 @@ export const createStudent = onCall<CreateStudentRequest>(
     const emailRoll =
       normalizedRollNumber.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") ||
       "student";
+    const normalizedUsername =
+      username !== undefined && username !== null && String(username).trim() !== ""
+        ? String(username).trim().toLowerCase()
+        : emailRoll;
+    if (!USERNAME_REGEX.test(normalizedUsername)) {
+      throw new HttpsError(
+        "invalid-argument",
+        "Username must be 3-32 characters using lowercase letters, numbers, dot, underscore or hyphen.",
+      );
+    }
+    const usernameSnapshot = await adminDb
+      .collection("users")
+      .where("username", "==", normalizedUsername)
+      .limit(5)
+      .get();
+    if (!usernameSnapshot.empty) {
+      throw new HttpsError("already-exists", `Username "${normalizedUsername}" is already taken.`);
+    }
+    const optionalFields: Record<string, string> = {};
+    const dateOfBirthValue = validateDateField(dateOfBirth, "Date of birth");
+    if (dateOfBirthValue) optionalFields.dateOfBirth = dateOfBirthValue;
+    const admissionDateValue = validateDateField(admissionDate, "Admission date");
+    if (admissionDateValue) optionalFields.admissionDate = admissionDateValue;
+    for (const [field, value] of [
+      ["phone", phone],
+      ["address", address],
+      ["parentGuardianName", parentGuardianName],
+      ["parentGuardianPhone", parentGuardianPhone],
+    ] as const) {
+      if (value !== undefined && value !== null) {
+        if (typeof value !== "string") {
+          throw new HttpsError("invalid-argument", `${field} must be a string.`);
+        }
+        if (value.trim()) optionalFields[field] = value.trim();
+      }
+    }
     const normalizedEmail = `student-${emailRoll}@iti.edu`;
     const tempPassword = generateTempPassword();
 
@@ -194,12 +268,14 @@ export const createStudent = onCall<CreateStudentRequest>(
       batch.create(adminDb.collection("students").doc(userRecord.uid), {
         uid: userRecord.uid,
         name: normalizedName,
+        username: normalizedUsername,
         email: normalizedEmail,
         rollNumber: normalizedRollNumber,
         tradeId: tradeId.trim(),
         batchId: batchId.trim(),
         status: userStatus,
         deviceUserId: deviceUserId ?? null,
+        ...optionalFields,
         createdAt: now,
         updatedAt: now,
       });
@@ -207,9 +283,12 @@ export const createStudent = onCall<CreateStudentRequest>(
       batch.create(adminDb.collection("users").doc(userRecord.uid), {
         uid: userRecord.uid,
         name: normalizedName,
+        username: normalizedUsername,
         email: normalizedEmail,
         role: "STUDENT",
         status: userStatus,
+        ...(optionalFields.phone ? { phone: optionalFields.phone } : {}),
+        ...(optionalFields.address ? { address: optionalFields.address } : {}),
         createdAt: now,
         updatedAt: now,
       });
@@ -254,6 +333,7 @@ export const createStudent = onCall<CreateStudentRequest>(
     return {
       uid: userRecord.uid,
       email: normalizedEmail,
+      username: normalizedUsername,
       name: normalizedName,
       rollNumber: normalizedRollNumber,
       tradeId: tradeId.trim(),

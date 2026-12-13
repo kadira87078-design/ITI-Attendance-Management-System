@@ -184,6 +184,48 @@ export const StudentDetailPage = () => {
             <div className="k">Device user ID</div>
             <div className="v">{student.deviceUserId || '—'}</div>
           </div>
+          {student.username && (
+            <div className="kv">
+              <div className="k">Username</div>
+              <div className="v">{student.username}</div>
+            </div>
+          )}
+          {student.phone && (
+            <div className="kv">
+              <div className="k">Phone</div>
+              <div className="v">{student.phone}</div>
+            </div>
+          )}
+          {student.dateOfBirth && (
+            <div className="kv">
+              <div className="k">Date of birth</div>
+              <div className="v">{student.dateOfBirth}</div>
+            </div>
+          )}
+          {student.admissionDate && (
+            <div className="kv">
+              <div className="k">Admission date</div>
+              <div className="v">{student.admissionDate}</div>
+            </div>
+          )}
+          {student.address && (
+            <div className="kv">
+              <div className="k">Address</div>
+              <div className="v">{student.address}</div>
+            </div>
+          )}
+          {student.parentGuardianName && (
+            <div className="kv">
+              <div className="k">Parent/Guardian name</div>
+              <div className="v">{student.parentGuardianName}</div>
+            </div>
+          )}
+          {student.parentGuardianPhone && (
+            <div className="kv">
+              <div className="k">Parent/Guardian phone</div>
+              <div className="v">{student.parentGuardianPhone}</div>
+            </div>
+          )}
           <div className="kv">
             <div className="k">Status</div>
             <div className="v"><StatusPill status={student.status || 'Active'} /></div>

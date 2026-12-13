@@ -78,14 +78,18 @@ function installDb(): void {
 
     return {
       doc: (id: string) => docRef(name, id),
-      where: (field: string, _op: string, value: unknown) => ({
-        get: async () => {
-          const docs = [...store.entries()]
-            .filter(([, data]) => data[field] === value)
-            .map(([id, data]) => ({ id, data: () => data }));
-          return { empty: docs.length === 0, size: docs.length, docs };
-        },
-      }),
+      where: (field: string, _op: string, value: unknown) => {
+        const query: any = {
+          limit: () => query,
+          get: async () => {
+            const docs = [...store.entries()]
+              .filter(([, data]) => data[field] === value)
+              .map(([id, data]) => ({ id, data: () => data }));
+            return { empty: docs.length === 0, size: docs.length, docs };
+          },
+        };
+        return query;
+      },
       add: async (data: DocData) => {
         const id = `audit-${store.size + 1}`;
         store.set(id, data);
@@ -242,6 +246,7 @@ describe("createStudent provisioning", () => {
       [
         "uid",
         "email",
+        "username",
         "name",
         "rollNumber",
         "tradeId",
@@ -429,7 +434,7 @@ describe("createTeacher provisioning", () => {
     );
 
     expect(Object.keys(result).sort()).toEqual(
-      ["uid", "email", "name", "status", "notice"].sort()
+      ["uid", "email", "username", "name", "status", "notice"].sort()
     );
     expect(result).toMatchObject({
       uid: "teacher-uid-1",

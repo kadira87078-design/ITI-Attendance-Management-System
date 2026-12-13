@@ -52,6 +52,63 @@ function trimString(value) {
   return String(value).trim();
 }
 
+const USERNAME_REGEX = /^[a-z0-9._-]{3,32}$/;
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function normalizeUsername(value) {
+  return typeof value === "string" ? value.trim().toLowerCase() : "";
+}
+
+function validateUsernameFormat(username) {
+  if (!USERNAME_REGEX.test(username)) {
+    throw new HttpError(
+      "invalid-argument",
+      "Username must be 3-32 characters using lowercase letters, numbers, dot, underscore or hyphen.",
+    );
+  }
+}
+
+function validateDateField(value, label) {
+  if (value === undefined || value === null || String(value).trim() === "") return "";
+  const v = String(value).trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
+  if (!match) {
+    throw new HttpError("invalid-argument", `${label} must be a valid date (YYYY-MM-DD).`);
+  }
+  const [, y, m, d] = match.map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) {
+    throw new HttpError("invalid-argument", `${label} must be a valid date (YYYY-MM-DD).`);
+  }
+  return v;
+}
+
+async function assertUsernameAvailable(username, excludeUid) {
+  const snap = await adminDb.collection("users").where("username", "==", username).limit(5).get();
+  if (snap.docs.some((doc) => doc.id !== excludeUid)) {
+    throw new HttpError("already-exists", `Username "${username}" is already taken.`);
+  }
+}
+
+function optionalProfileFields(row, dateFields) {
+  const out = {};
+  const stringFields = ["phone", "address", "parentGuardianName", "parentGuardianPhone", "joiningDate", "designation"];
+  for (const field of stringFields) {
+    if (row && row[field] !== undefined && row[field] !== null) {
+      if (typeof row[field] !== "string") {
+        throw new HttpError("invalid-argument", `${field} must be a string.`);
+      }
+      const v = row[field].trim();
+      if (v) out[field] = v;
+    }
+  }
+  for (const [field, label] of Object.entries(dateFields || {})) {
+    const v = validateDateField(row ? row[field] : undefined, label);
+    if (v) out[field] = v;
+  }
+  return out;
+}
+
 function invalidStatusError() {
   return new HttpError(
     "invalid-argument",
@@ -258,7 +315,21 @@ async function applyAccountStatus(targetUid, status, options = {}) {
 
 async function provisionStudent(caller, row, options = {}) {
   const checkTradeBatchExists = Boolean(options && options.checkTradeBatchExists);
-  const { name, tradeId, batchId, rollNumber, deviceUserId, status } = row || {};
+  const {
+    name,
+    tradeId,
+    batchId,
+    rollNumber,
+    deviceUserId,
+    status,
+    username,
+    phone,
+    address,
+    dateOfBirth,
+    admissionDate,
+    parentGuardianName,
+    parentGuardianPhone,
+  } = row || {};
 
   if (!name || typeof name !== "string" || name.trim().length === 0) {
     throw new HttpError("invalid-argument", "Name is required.");
@@ -290,6 +361,23 @@ async function provisionStudent(caller, row, options = {}) {
   } else {
     throw invalidStatusError();
   }
+
+  // Username: supplied value normalized, otherwise derived from the
+  // sanitized roll (unique because rolls are unique). Availability is
+  // checked BEFORE any Auth user is created.
+  const sanitizedRollForUsername =
+    normalizedRollNumber.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") ||
+    "student";
+  const normalizedUsername =
+    username !== undefined && username !== null && String(username).trim() !== ""
+      ? normalizeUsername(username)
+      : sanitizedRollForUsername;
+  validateUsernameFormat(normalizedUsername);
+  await assertUsernameAvailable(normalizedUsername, null);
+  const studentOptionalFields = optionalProfileFields(row, {
+    dateOfBirth: "Date of birth",
+    admissionDate: "Admission date",
+  });
 
   if (checkTradeBatchExists) {
     const tradeDoc = await adminDb
@@ -354,12 +442,14 @@ async function provisionStudent(caller, row, options = {}) {
     batch.create(adminDb.collection("students").doc(userRecord.uid), {
       uid: userRecord.uid,
       name: normalizedName,
+      username: normalizedUsername,
       email: normalizedEmail,
       rollNumber: normalizedRollNumber,
       tradeId: tradeId.trim(),
       batchId: batchId.trim(),
       status: userStatus,
       deviceUserId: deviceUserId || null,
+      ...studentOptionalFields,
       createdAt: now,
       updatedAt: now,
     });
@@ -367,9 +457,12 @@ async function provisionStudent(caller, row, options = {}) {
     batch.create(adminDb.collection("users").doc(userRecord.uid), {
       uid: userRecord.uid,
       name: normalizedName,
+      username: normalizedUsername,
       email: normalizedEmail,
       role: "STUDENT",
       status: userStatus,
+      ...(studentOptionalFields.phone ? { phone: studentOptionalFields.phone } : {}),
+      ...(studentOptionalFields.address ? { address: studentOptionalFields.address } : {}),
       createdAt: now,
       updatedAt: now,
     });
@@ -410,6 +503,7 @@ async function provisionStudent(caller, row, options = {}) {
   return {
     uid: userRecord.uid,
     email: normalizedEmail,
+    username: normalizedUsername,
     name: normalizedName,
     rollNumber: normalizedRollNumber,
     tradeId: tradeId.trim(),
@@ -421,7 +515,8 @@ async function provisionStudent(caller, row, options = {}) {
 }
 
 async function provisionTeacher(caller, row) {
-  const { name, tradeId, batchId, status } = row || {};
+  const { name, tradeId, batchId, status, username, phone, address, joiningDate, designation } =
+    row || {};
 
   if (!name || typeof name !== "string" || name.trim().length === 0) {
     throw new HttpError("invalid-argument", "Name is required.");
@@ -438,6 +533,16 @@ async function provisionTeacher(caller, row) {
   }
 
   const normalizedEmail = `teacher-${normalizedName.toLowerCase().replace(/\s+/g, ".")}@iti.edu`;
+
+  // Username defaults to the derived email local part; availability is
+  // checked before any Auth user is created.
+  const normalizedUsername =
+    username !== undefined && username !== null && String(username).trim() !== ""
+      ? normalizeUsername(username)
+      : normalizedEmail.split("@")[0];
+  validateUsernameFormat(normalizedUsername);
+  await assertUsernameAvailable(normalizedUsername, null);
+  const teacherOptionalFields = optionalProfileFields(row, { joiningDate: "Joining date" });
 
   let userRecord;
   try {
@@ -469,10 +574,12 @@ async function provisionTeacher(caller, row) {
     batch.create(adminDb.collection("teachers").doc(teacherId), {
       uid: teacherId,
       name: normalizedName,
+      username: normalizedUsername,
       email: normalizedEmail,
       tradeId: tradeId ? trimString(tradeId) : "",
-      batchId: batchId ? trimString(batchId) : "",
+      batchId: batchId ? batchId.trim() : "",
       status: userStatus,
+      ...teacherOptionalFields,
       createdAt: now,
       updatedAt: now,
     });
@@ -480,9 +587,12 @@ async function provisionTeacher(caller, row) {
     batch.create(adminDb.collection("users").doc(teacherId), {
       uid: teacherId,
       name: normalizedName,
+      username: normalizedUsername,
       email: normalizedEmail,
       role: "TEACHER",
       status: userStatus,
+      ...(teacherOptionalFields.phone ? { phone: teacherOptionalFields.phone } : {}),
+      ...(teacherOptionalFields.address ? { address: teacherOptionalFields.address } : {}),
       createdAt: now,
       updatedAt: now,
     });
@@ -524,6 +634,7 @@ async function provisionTeacher(caller, row) {
   return {
     uid: teacherId,
     email: normalizedEmail,
+    username: normalizedUsername,
     name: normalizedName,
     status: userStatus,
     notice:
@@ -1326,6 +1437,7 @@ const bulkImportStudents = async (ctx) => {
   const results = [];
   const summary = { total: students.length, created: 0, duplicate: 0, invalid: 0, failed: 0 };
   const seenRolls = new Set();
+  const seenUsernames = new Set();
 
   const push = (entry) => {
     results.push(entry);
@@ -1417,6 +1529,15 @@ const bulkImportStudents = async (ctx) => {
       continue;
     }
     seenRolls.add(normalizedRoll);
+
+    const rowUsername = normalizeUsername(row.username);
+    if (rowUsername) {
+      if (seenUsernames.has(rowUsername)) {
+        push({ index, rollNumber: echoRoll, status: "duplicate", reason: "Duplicate username within file." });
+        continue;
+      }
+      seenUsernames.add(rowUsername);
+    }
 
     try {
       const created = await provisionStudent(caller, row, { checkTradeBatchExists: true });
@@ -2285,6 +2406,13 @@ async function studentAdditionRequest(ctx) {
     deviceUserId,
     validFrom,
     validUntil,
+    username,
+    phone,
+    address,
+    dateOfBirth,
+    admissionDate,
+    parentGuardianName,
+    parentGuardianPhone,
   } = ctx.data || {};
 
   // FIX: a TEACHER always submits as themselves; a PRINCIPAL may specify the
@@ -2359,6 +2487,13 @@ async function studentAdditionRequest(ctx) {
     );
   }
 
+  const normalizedUsername = username ? normalizeUsername(username) : "";
+  if (normalizedUsername) validateUsernameFormat(normalizedUsername);
+  const additionOptionals = optionalProfileFields(ctx.data || {}, {
+    dateOfBirth: "Date of birth",
+    admissionDate: "Admission date",
+  });
+
   const now = new Date();
   const requestId = `req-add-student-${Date.now()}-${Math.random()
     .toString(36)
@@ -2386,7 +2521,9 @@ async function studentAdditionRequest(ctx) {
       tradeId: tradeId ? trimString(tradeId) : "",
       batchId: batchId ? trimString(batchId) : "",
       email: normalizedEmail,
+      username: normalizedUsername || "",
       deviceUserId: deviceUserId || null,
+      ...additionOptionals,
       validFrom: typeof validFrom === "string" ? validFrom.trim() : "",
       validUntil: typeof validUntil === "string" ? validUntil.trim() : "",
       status: "PENDING",
@@ -2420,6 +2557,147 @@ async function studentAdditionRequest(ctx) {
     }
     throw new HttpError("internal", "Failed to create student addition request.");
   }
+}
+
+// ---------------------------------------------------------------------------
+// Username resolution (public, anti-enumeration) and student-addition approval
+// ---------------------------------------------------------------------------
+
+async function resolveUsername(ctx) {
+  const generic = () => {
+    throw new HttpError("unauthenticated", "Invalid username or password.");
+  };
+  const raw = normalizeUsername(
+    (ctx.data && (ctx.data.username ?? ctx.data.identifier)) || "",
+  );
+  if (!raw) generic();
+  if (raw.includes("@")) {
+    if (!EMAIL_REGEX.test(raw)) generic();
+    return { email: raw };
+  }
+  if (!USERNAME_REGEX.test(raw)) generic();
+  const snap = await adminDb.collection("users").where("username", "==", raw).limit(1).get();
+  if (snap.empty) generic();
+  const email = snap.docs[0].data()?.email;
+  if (!email || typeof email !== "string" || email.trim() === "") generic();
+  return { email: email.trim().toLowerCase() };
+}
+
+async function listStudentAdditionRequests(ctx) {
+  const caller = await ctx.requireAnyAuthenticated();
+  if (caller.role === "STUDENT") {
+    throw new HttpError("permission-denied", "Students cannot list student addition requests.");
+  }
+  const statusFilter =
+    ctx.data && typeof ctx.data.status === "string" ? ctx.data.status.trim().toUpperCase() : "";
+  if (statusFilter && !["PENDING", "APPROVED", "REJECTED"].includes(statusFilter)) {
+    throw new HttpError("invalid-argument", "Invalid status. Allowed values: PENDING, APPROVED, REJECTED.");
+  }
+  let query = adminDb.collection("student_addition_requests");
+  if (caller.role === "TEACHER") query = query.where("teacherUid", "==", caller.uid);
+  if (statusFilter) query = query.where("status", "==", statusFilter);
+  const snap = await query.limit(200).get();
+  const requests = snap.docs.map((docSnap) => {
+    const x = docSnap.data() || {};
+    return {
+      requestId: x.requestId || docSnap.id,
+      teacherUid: x.teacherUid || "",
+      studentName: x.studentName || "",
+      studentRollNumber: x.studentRollNumber || "",
+      tradeId: x.tradeId || "",
+      batchId: x.batchId || "",
+      email: x.email || "",
+      username: x.username || "",
+      deviceUserId: x.deviceUserId || null,
+      status: x.status || "PENDING",
+      provisionedUid: x.provisionedUid || null,
+      decidedBy: x.decidedBy || null,
+      createdAt: x.createdAt && x.createdAt.toDate ? x.createdAt.toDate().toISOString() : null,
+    };
+  });
+  requests.sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+  return { requests };
+}
+
+async function approveStudentAdditionRequest(ctx) {
+  const caller = await ctx.requirePrincipal();
+  const requestId = trimString(ctx.data && ctx.data.requestId);
+  if (!requestId) throw new HttpError("invalid-argument", "Request ID is required.");
+  const ref = adminDb.collection("student_addition_requests").doc(requestId);
+  const snap = await ref.get();
+  if (!snap.exists) throw new HttpError("not-found", "Student addition request not found.");
+  const req = snap.data() || {};
+  if (req.status !== "PENDING") {
+    throw new HttpError("failed-precondition", "Request is not pending.");
+  }
+  const created = await provisionStudent(
+    caller,
+    {
+      name: req.studentName,
+      rollNumber: req.studentRollNumber,
+      tradeId: req.tradeId,
+      batchId: req.batchId,
+      deviceUserId: req.deviceUserId || undefined,
+      username: req.username || undefined,
+      phone: req.phone || undefined,
+      address: req.address || undefined,
+      dateOfBirth: req.dateOfBirth || undefined,
+      admissionDate: req.admissionDate || undefined,
+      parentGuardianName: req.parentGuardianName || undefined,
+      parentGuardianPhone: req.parentGuardianPhone || undefined,
+    },
+    { checkTradeBatchExists: true },
+  );
+  const now = new Date();
+  await ref.update({
+    status: "APPROVED",
+    provisionedUid: created.uid,
+    decidedBy: caller.uid,
+    decidedAt: now,
+    updatedAt: now,
+  });
+  await logAudit({
+    actorUid: caller.uid,
+    targetUid: created.uid,
+    action: AuditAction.REQUEST_APPROVED,
+    details: { requestId, rollNumber: created.rollNumber, email: created.email },
+  });
+  return {
+    requestId,
+    status: "APPROVED",
+    uid: created.uid,
+    email: created.email,
+    username: created.username || null,
+  };
+}
+
+async function rejectStudentAdditionRequest(ctx) {
+  const caller = await ctx.requirePrincipal();
+  const requestId = trimString(ctx.data && ctx.data.requestId);
+  if (!requestId) throw new HttpError("invalid-argument", "Request ID is required.");
+  const ref = adminDb.collection("student_addition_requests").doc(requestId);
+  const snap = await ref.get();
+  if (!snap.exists) throw new HttpError("not-found", "Student addition request not found.");
+  const req = snap.data() || {};
+  if (req.status !== "PENDING") {
+    throw new HttpError("failed-precondition", "Request is not pending.");
+  }
+  const now = new Date();
+  const remark = trimString(ctx.data && ctx.data.remark).slice(0, 500);
+  await ref.update({
+    status: "REJECTED",
+    decidedBy: caller.uid,
+    decidedAt: now,
+    decisionRemark: remark || null,
+    updatedAt: now,
+  });
+  await logAudit({
+    actorUid: caller.uid,
+    targetUid: requestId,
+    action: AuditAction.REQUEST_REJECTED,
+    details: { requestId, studentRollNumber: req.studentRollNumber || "" },
+  });
+  return { requestId, status: "REJECTED" };
 }
 
 // ---------------------------------------------------------------------------
@@ -3059,7 +3337,21 @@ async function healthCheck() {
 
 async function updateStudent(ctx) {
   const caller = await ctx.requirePrincipal();
-  const { studentUid, tradeId, batchId, rollNumber, status, deviceUserId } = ctx.data;
+  const {
+    studentUid,
+    tradeId,
+    batchId,
+    rollNumber,
+    status,
+    deviceUserId,
+    username,
+    phone,
+    address,
+    dateOfBirth,
+    admissionDate,
+    parentGuardianName,
+    parentGuardianPhone,
+  } = ctx.data;
   if (!isNonEmptyString(studentUid)) {
     throw new HttpError("invalid-argument", "Student UID is required.");
   }
@@ -3103,7 +3395,34 @@ async function updateStudent(ctx) {
     updateData.deviceUserId = deviceUserId;
   }
 
-  await studentRef.update(updateData);
+  const usersSync = {};
+  if (username !== undefined && username !== null && String(username).trim() !== "") {
+    const normalizedUsername = normalizeUsername(username);
+    validateUsernameFormat(normalizedUsername);
+    await assertUsernameAvailable(normalizedUsername, uid);
+    updateData.username = normalizedUsername;
+    usersSync.username = normalizedUsername;
+  }
+  const studentOptionals = optionalProfileFields(ctx.data, {
+    dateOfBirth: "Date of birth",
+    admissionDate: "Admission date",
+  });
+  for (const [field, value] of Object.entries(studentOptionals)) {
+    updateData[field] = value;
+    if (field === "phone" || field === "address") usersSync[field] = value;
+  }
+
+  if (Object.keys(usersSync).length > 0) {
+    const batch = adminDb.batch();
+    batch.update(studentRef, updateData);
+    batch.update(adminDb.collection("users").doc(uid), {
+      ...usersSync,
+      updatedAt: updateData.updatedAt,
+    });
+    await batch.commit();
+  } else {
+    await studentRef.update(updateData);
+  }
   const updated = (await studentRef.get()).data() || {};
   await logAudit({
     actorUid: caller.uid,
@@ -3132,7 +3451,8 @@ async function updateStudent(ctx) {
 
 async function updateTeacher(ctx) {
   const caller = await ctx.requirePrincipal();
-  const { teacherUid, tradeId, batchId, status } = ctx.data;
+  const { teacherUid, tradeId, batchId, status, username, phone, address, joiningDate, designation } =
+    ctx.data;
   if (!isNonEmptyString(teacherUid)) {
     throw new HttpError("invalid-argument", "Teacher UID is required.");
   }
@@ -3159,7 +3479,31 @@ async function updateTeacher(ctx) {
     updateData.status = status;
   }
 
-  await teacherRef.update(updateData);
+  const usersSync = {};
+  if (username !== undefined && username !== null && String(username).trim() !== "") {
+    const normalizedUsername = normalizeUsername(username);
+    validateUsernameFormat(normalizedUsername);
+    await assertUsernameAvailable(normalizedUsername, uid);
+    updateData.username = normalizedUsername;
+    usersSync.username = normalizedUsername;
+  }
+  const teacherOptionals = optionalProfileFields(ctx.data, { joiningDate: "Joining date" });
+  for (const [field, value] of Object.entries(teacherOptionals)) {
+    updateData[field] = value;
+    if (field === "phone" || field === "address") usersSync[field] = value;
+  }
+
+  if (Object.keys(usersSync).length > 0) {
+    const batch = adminDb.batch();
+    batch.update(teacherRef, updateData);
+    batch.update(adminDb.collection("users").doc(uid), {
+      ...usersSync,
+      updatedAt: updateData.updatedAt,
+    });
+    await batch.commit();
+  } else {
+    await teacherRef.update(updateData);
+  }
   const updated = (await teacherRef.get()).data() || {};
   await logAudit({
     actorUid: caller.uid,
@@ -3216,6 +3560,10 @@ module.exports = {
   processAttendance,
   attendancePermissionRequest,
   studentAdditionRequest,
+  resolveUsername,
+  listStudentAdditionRequests,
+  approveStudentAdditionRequest,
+  rejectStudentAdditionRequest,
   authenticateDevice,
   receiveRfidEvent,
   processMachineAttendance,
@@ -3251,6 +3599,10 @@ module.exports.handlers = {
   processAttendance,
   attendancePermissionRequest,
   studentAdditionRequest,
+  resolveUsername,
+  listStudentAdditionRequests,
+  approveStudentAdditionRequest,
+  rejectStudentAdditionRequest,
   authenticateDevice,
   receiveRfidEvent,
   processMachineAttendance,

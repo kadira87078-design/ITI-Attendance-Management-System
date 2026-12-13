@@ -116,6 +116,17 @@ function installDb() {
         doc: (id: string) => ({
           get: jest.fn(async () => ({ id, exists: true, data: () => usersData })),
         }),
+        where: (field: string, _op: string, value: any) => {
+          const docs =
+            usersData && (usersData as any)[field] === value
+              ? [{ id: usersData.uid, data: () => usersData }]
+              : [];
+          const query: any = {
+            limit: () => query,
+            get: jest.fn(async () => makeQuerySnapshot(docs)),
+          };
+          return query;
+        },
       };
     }
     if (path === "students") {
