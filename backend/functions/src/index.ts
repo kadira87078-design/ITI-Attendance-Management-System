@@ -109,6 +109,7 @@ export { monthlyReport };
 
 // Phase 2 - Student Management
 export { createStudent } from "./students/createStudent";
+export { bulkImportStudents, importStudents } from "./students/bulkImportStudents";
 export { getStudent } from "./students/getStudent";
 export { listStudents } from "./students/listStudents";
 export { updateStudent } from "./students/updateStudent";

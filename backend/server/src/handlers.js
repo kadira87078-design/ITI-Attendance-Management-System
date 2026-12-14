@@ -90,18 +90,36 @@ async function assertUsernameAvailable(username, excludeUid) {
   }
 }
 
+// Loose phone validation shared by create/import: digits, +, spaces,
+// dashes and parentheses, with 7-15 digits in total.
+function assertLoosePhone(v, label) {
+  if (!/^\+?[0-9\s\-()]+$/.test(v)) {
+    throw new HttpError("invalid-argument", `${label} must contain digits, +, spaces or dashes (7-15 digits).`);
+  }
+  const digits = v.replace(/\D/g, "");
+  if (digits.length < 7 || digits.length > 15) {
+    throw new HttpError("invalid-argument", `${label} must contain 7-15 digits.`);
+  }
+}
+
 function optionalProfileFields(row, dateFields) {
   const out = {};
   const stringFields = ["phone", "address", "parentGuardianName", "parentGuardianPhone", "joiningDate", "designation"];
+  const maxLengths = { phone: 32, parentGuardianPhone: 32, address: 500, parentGuardianName: 120 };
   for (const field of stringFields) {
     if (row && row[field] !== undefined && row[field] !== null) {
       if (typeof row[field] !== "string") {
         throw new HttpError("invalid-argument", `${field} must be a string.`);
       }
       const v = row[field].trim();
+      if (maxLengths[field] && v.length > maxLengths[field]) {
+        throw new HttpError("invalid-argument", `${field} must be at most ${maxLengths[field]} characters.`);
+      }
       if (v) out[field] = v;
     }
   }
+  if (out.phone) assertLoosePhone(out.phone, "Phone");
+  if (out.parentGuardianPhone) assertLoosePhone(out.parentGuardianPhone, "Parent/guardian phone");
   for (const [field, label] of Object.entries(dateFields || {})) {
     const v = validateDateField(row ? row[field] : undefined, label);
     if (v) out[field] = v;
@@ -313,8 +331,111 @@ async function applyAccountStatus(targetUid, status, options = {}) {
 // Provisioning (shared by createStudent/createTeacher and bulk import)
 // ---------------------------------------------------------------------------
 
+// Upsert path for bulk import: the roll number already exists, so update
+// only the non-empty fields supplied in the row. Roll number, uid and the
+// login email are never changed; empty values never erase stored data.
+async function updateExistingStudent(caller, existingDoc, row, normalizedRollNumber, options = {}) {
+  const checkTradeBatchExists = Boolean(options && options.checkTradeBatchExists);
+  const existing = existingDoc.data() || {};
+  const uid = existingDoc.id;
+  const updates = {};
+
+  const assignString = (field, value) => {
+    if (value !== undefined && value !== null && String(value).trim() !== "") {
+      updates[field] = String(value).trim();
+    }
+  };
+
+  if (row.name !== undefined && row.name !== null && String(row.name).trim() !== "") {
+    updates.name = String(row.name).trim();
+  }
+  assignString("tradeId", row.tradeId);
+  assignString("batchId", row.batchId);
+  if (row.deviceUserId !== undefined && row.deviceUserId !== null) {
+    if (typeof row.deviceUserId !== "string") {
+      throw new HttpError("invalid-argument", "Device user ID must be a string.");
+    }
+    if (row.deviceUserId.trim() !== "") updates.deviceUserId = row.deviceUserId.trim();
+  }
+  if (row.status !== undefined && row.status !== null && String(row.status).trim() !== "") {
+    if (!isValidStatus(row.status)) throw invalidStatusError();
+    updates.status = row.status;
+  }
+  if (row.username !== undefined && row.username !== null && String(row.username).trim() !== "") {
+    const normalizedUsername = normalizeUsername(row.username);
+    validateUsernameFormat(normalizedUsername);
+    await assertUsernameAvailable(normalizedUsername, uid);
+    updates.username = normalizedUsername;
+  }
+
+  const profileFields = optionalProfileFields(row, {
+    dateOfBirth: "Date of birth",
+    admissionDate: "Admission date",
+  });
+  Object.assign(updates, profileFields);
+
+  if (checkTradeBatchExists) {
+    if (updates.tradeId) {
+      const tradeDoc = await adminDb.collection("trades").doc(updates.tradeId.toUpperCase()).get();
+      if (!tradeDoc.exists) {
+        throw new HttpError("not-found", "Specified trade does not exist.");
+      }
+    }
+    if (updates.batchId) {
+      const batchDoc = await adminDb.collection("batches").doc(updates.batchId).get();
+      if (!batchDoc.exists) {
+        throw new HttpError("not-found", "Specified batch does not exist.");
+      }
+    }
+  }
+
+  const now = new Date();
+  const batch = adminDb.batch();
+  batch.update(adminDb.collection("students").doc(uid), { ...updates, updatedAt: now });
+
+  const userUpdates = {};
+  if (updates.name) userUpdates.name = updates.name;
+  if (updates.username) userUpdates.username = updates.username;
+  if (updates.status) userUpdates.status = updates.status;
+  if (updates.phone) userUpdates.phone = updates.phone;
+  if (updates.address) userUpdates.address = updates.address;
+  if (Object.keys(userUpdates).length > 0) {
+    batch.update(adminDb.collection("users").doc(uid), { ...userUpdates, updatedAt: now });
+  }
+  await batch.commit();
+
+  try {
+    await logAudit({
+      actorUid: caller.uid,
+      targetUid: uid,
+      action: AuditAction.USER_UPDATED,
+      details: {
+        rollNumber: normalizedRollNumber,
+        fields: Object.keys(updates),
+        mode: "upsert",
+        createdBy: caller.uid,
+      },
+    });
+  } catch (err) {
+    console.error("Failed to write audit log for student upsert.", err);
+  }
+
+  return {
+    uid,
+    email: existing.email || null,
+    username: updates.username || existing.username || null,
+    name: updates.name || existing.name || null,
+    rollNumber: normalizedRollNumber,
+    tradeId: updates.tradeId || existing.tradeId || null,
+    batchId: updates.batchId || existing.batchId || null,
+    status: updates.status || existing.status || null,
+    updated: true,
+  };
+}
+
 async function provisionStudent(caller, row, options = {}) {
   const checkTradeBatchExists = Boolean(options && options.checkTradeBatchExists);
+  const mode = options && options.mode === "upsert" ? "upsert" : "create";
   const {
     name,
     tradeId,
@@ -373,7 +494,12 @@ async function provisionStudent(caller, row, options = {}) {
       ? normalizeUsername(username)
       : sanitizedRollForUsername;
   validateUsernameFormat(normalizedUsername);
-  await assertUsernameAvailable(normalizedUsername, null);
+  // In upsert mode the username may belong to the existing student being
+  // updated; availability (excluding that student) is checked on the
+  // update path, or here only when a brand-new student will be created.
+  if (mode !== "upsert") {
+    await assertUsernameAvailable(normalizedUsername, null);
+  }
   const studentOptionalFields = optionalProfileFields(row, {
     dateOfBirth: "Date of birth",
     admissionDate: "Admission date",
@@ -399,10 +525,25 @@ async function provisionStudent(caller, row, options = {}) {
     .get();
 
   if (!rollNumberSnapshot.empty) {
+    if (mode === "upsert") {
+      return updateExistingStudent(
+        caller,
+        rollNumberSnapshot.docs[0],
+        row,
+        normalizedRollNumber,
+        { checkTradeBatchExists },
+      );
+    }
     throw new HttpError(
       "already-exists",
       `A student with roll number ${normalizedRollNumber} already exists.`,
     );
+  }
+
+  if (mode === "upsert") {
+    // No existing student with this roll: fall through to creation, but
+    // the username still has to be free.
+    await assertUsernameAvailable(normalizedUsername, null);
   }
 
   // Sanitize the derived email local part: real Firebase Auth rejects
@@ -1426,7 +1567,11 @@ const createTeacher = async (ctx) => {
 const bulkImportStudents = async (ctx) => {
   const caller = await ctx.requirePrincipal();
   const students = ctx.data ? ctx.data.students : undefined;
+  const mode = ctx.data && ctx.data.mode !== undefined ? ctx.data.mode : "create";
 
+  if (mode !== "create" && mode !== "upsert") {
+    throw new HttpError("invalid-argument", 'Mode must be "create" or "upsert".');
+  }
   if (!Array.isArray(students) || students.length === 0) {
     throw new HttpError("invalid-argument", "At least one student is required.");
   }
@@ -1435,7 +1580,7 @@ const bulkImportStudents = async (ctx) => {
   }
 
   const results = [];
-  const summary = { total: students.length, created: 0, duplicate: 0, invalid: 0, failed: 0 };
+  const summary = { total: students.length, created: 0, updated: 0, duplicate: 0, invalid: 0, failed: 0 };
   const seenRolls = new Set();
   const seenUsernames = new Set();
 
@@ -1540,13 +1685,17 @@ const bulkImportStudents = async (ctx) => {
     }
 
     try {
-      const created = await provisionStudent(caller, row, { checkTradeBatchExists: true });
+      const provisioned = await provisionStudent(caller, row, {
+        checkTradeBatchExists: true,
+        mode,
+      });
       push({
         index,
-        rollNumber: created.rollNumber,
-        status: "created",
-        uid: created.uid,
-        email: created.email,
+        rollNumber: provisioned.rollNumber,
+        status: provisioned.updated ? "updated" : "created",
+        uid: provisioned.uid,
+        email: provisioned.email,
+        username: provisioned.username,
       });
     } catch (err) {
       const code = (err && err.code) || "unknown";
