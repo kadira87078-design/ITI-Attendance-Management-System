@@ -199,6 +199,58 @@ function generateTempPassword(length = DEFAULT_TEMP_PASSWORD_LENGTH) {
   return password;
 }
 
+// Resolves the Firebase Auth credentials for a student account.
+//
+// Direct creation (createStudent) uses the Principal-entered email and
+// manually entered password so the confirmation dialog hands out working
+// credentials. Bulk import has no credential contract and keeps the
+// generated email plus a temporary password (reset required before sign-in).
+function resolveStudentCredentials({
+  email,
+  password,
+  confirmPassword,
+  normalizedRollNumber,
+  useProvidedCredentials,
+}) {
+  if (!useProvidedCredentials) {
+    // Sanitize the derived email local part: real Firebase Auth rejects
+    // rolls containing characters such as "/" or spaces, which would fail
+    // every such row at createUser. Normal rolls are unaffected.
+    const emailRoll =
+      normalizedRollNumber
+        .toLowerCase()
+        .replace(/[^a-z0-9._-]+/g, "-")
+        .replace(/^-+|-+$/g, "") || "student";
+    return {
+      normalizedEmail: `student-${emailRoll}@iti.edu`,
+      passwordForAuth: generateTempPassword(),
+      credentialNotice:
+        "Account created. Credential delivery is not configured; the user cannot sign in until a password reset is issued.",
+    };
+  }
+
+  if (!email || typeof email !== "string" || !EMAIL_REGEX.test(email.trim())) {
+    throw new HttpError("invalid-argument", "A valid email is required.");
+  }
+  if (!password || typeof password !== "string") {
+    throw new HttpError("invalid-argument", "Password is required.");
+  }
+  if (password.length < 6) {
+    throw new HttpError("invalid-argument", "Password must be at least 6 characters.");
+  }
+  if (confirmPassword !== password) {
+    throw new HttpError(
+      "invalid-argument",
+      "Password and confirm password must match.",
+    );
+  }
+  return {
+    normalizedEmail: email.trim().toLowerCase(),
+    passwordForAuth: password,
+    credentialNotice: null,
+  };
+}
+
 function attendanceDocId(studentUid, date, subjectId) {
   return `${studentUid}_${date}_${subjectId || "GENERAL"}`;
 }
@@ -315,6 +367,10 @@ async function applyAccountStatus(targetUid, status, options = {}) {
 
 async function provisionStudent(caller, row, options = {}) {
   const checkTradeBatchExists = Boolean(options && options.checkTradeBatchExists);
+  // Direct account creation (createStudent) uses the email and manually
+  // entered password from the Principal. Bulk import omits credentials and
+  // keeps the generated email/temporary-password behaviour.
+  const useProvidedCredentials = Boolean(options && options.useProvidedCredentials);
   const {
     name,
     tradeId,
@@ -323,6 +379,9 @@ async function provisionStudent(caller, row, options = {}) {
     deviceUserId,
     status,
     username,
+    email,
+    password,
+    confirmPassword,
     phone,
     address,
     dateOfBirth,
@@ -405,14 +464,14 @@ async function provisionStudent(caller, row, options = {}) {
     );
   }
 
-  // Sanitize the derived email local part: real Firebase Auth rejects
-  // rolls containing characters such as "/" or spaces, which would fail
-  // every such row at createUser. Normal rolls are unaffected.
-  const emailRoll =
-    normalizedRollNumber.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") ||
-    "student";
-  const normalizedEmail = `student-${emailRoll}@iti.edu`;
-  const tempPassword = generateTempPassword();
+  const { normalizedEmail, passwordForAuth, credentialNotice } =
+    resolveStudentCredentials({
+      email,
+      password,
+      confirmPassword,
+      normalizedRollNumber,
+      useProvidedCredentials,
+    });
 
   let userRecord;
   try {
@@ -420,7 +479,7 @@ async function provisionStudent(caller, row, options = {}) {
       email: normalizedEmail,
       emailVerified: false,
       displayName: normalizedName,
-      password: tempPassword,
+      password: passwordForAuth,
       disabled: false,
     });
   } catch (err) {
@@ -509,8 +568,7 @@ async function provisionStudent(caller, row, options = {}) {
     tradeId: tradeId.trim(),
     batchId: batchId.trim(),
     status: userStatus,
-    notice:
-      "Account created. Credential delivery is not configured; the user cannot sign in until a password reset is issued.",
+    notice: credentialNotice || "Account created.",
   };
 }
 
@@ -1411,7 +1469,10 @@ const createStudent = async (ctx) => {
   if (!caller || caller.role !== "PRINCIPAL") {
     throw new HttpError("permission-denied", "Only PRINCIPAL may create students.");
   }
-  return provisionStudent(caller, ctx.data || {}, { checkTradeBatchExists: false });
+  return provisionStudent(caller, ctx.data || {}, {
+    checkTradeBatchExists: false,
+    useProvidedCredentials: true,
+  });
 };
 
 const createTeacher = async (ctx) => {
@@ -3534,6 +3595,7 @@ module.exports = {
   provisionStudent,
   provisionTeacher,
   applyAccountStatus,
+  resolveStudentCredentials,
   healthCheck,
   createTrade,
   updateTrade,

@@ -31,6 +31,8 @@ const mockedDb = adminDb as unknown as { collection: jest.Mock };
 const auditLogAddMock = jest.fn(async () => ({ id: "audit-1" }));
 const usersDocSetMock = jest.fn(async () => undefined);
 
+let usernameTaken = false;
+
 function mockCallerPrincipal() {
   mockedAuth.getUser.mockResolvedValue({
     uid: "principal-1",
@@ -40,6 +42,27 @@ function mockCallerPrincipal() {
   mockedDb.collection.mockImplementation((path: string) => {
     if (path === "audit_logs") {
       return { add: auditLogAddMock };
+    }
+    if (path === "users") {
+      return {
+        where: (field: string, _op: string, value: any) => ({
+          limit: () => ({
+            get: jest.fn(async () => {
+              if (usernameTaken) {
+                return { empty: false, size: 1, docs: [], forEach: () => {} };
+              }
+              return { empty: true, size: 0, docs: [], forEach: () => {} };
+            }),
+          }),
+        }),
+        doc: jest.fn((id: string) => ({
+          get: jest.fn(async () => ({
+            exists: true,
+            data: () => ({ role: "PRINCIPAL", status: "ACTIVE", email: "principal@iti.edu" }),
+          })),
+          set: usersDocSetMock,
+        })),
+      };
     }
     return {
       doc: jest.fn((id: string) => ({
@@ -62,6 +85,7 @@ describe("createUser", () => {
     jest.clearAllMocks();
     auditLogAddMock.mockClear();
     usersDocSetMock.mockClear();
+    usernameTaken = false;
     mockCallerPrincipal();
     // Default: no account exists with any email.
     mockedAuth.getUserByEmail.mockImplementation(() =>
@@ -159,6 +183,7 @@ describe("createUser", () => {
         uid: "new-user-1",
         name: "Jane Doe",
         email: "teacher@iti.edu",
+        username: "teacher",
         role: "TEACHER",
         status: "ACTIVE",
       }),
@@ -174,15 +199,74 @@ describe("createUser", () => {
 
     expect(result.uid).toBe("new-user-1");
     expect(result.email).toBe("teacher@iti.edu");
+    expect(result.username).toBe("teacher");
     expect(result.role).toBe("TEACHER");
     expect(result.password).toBeUndefined();
+  });
+
+  it("defaults username to the email local part", async () => {
+    const result = await createUser.run(
+      requestWith({
+        email: "Jane@Example.com",
+        name: "Jane",
+        role: "TEACHER",
+      }),
+    );
+
+    expect(result.username).toBe("jane");
+    expect(usersDocSetMock).toHaveBeenCalledWith(
+      expect.objectContaining({ username: "jane" }),
+    );
+  });
+
+  it("uses the provided username", async () => {
+    const result = await createUser.run(
+      requestWith({
+        email: "jane@example.com",
+        name: "Jane",
+        role: "TEACHER",
+        username: "jane.doe",
+      }),
+    );
+
+    expect(result.username).toBe("jane.doe");
+    expect(usersDocSetMock).toHaveBeenCalledWith(
+      expect.objectContaining({ username: "jane.doe" }),
+    );
+  });
+
+  it("rejects invalid username", async () => {
+    await expect(
+      createUser.run(
+        requestWith({
+          email: "jane@example.com",
+          name: "Jane",
+          role: "TEACHER",
+          username: "IN",
+        }),
+      ),
+    ).rejects.toThrow("Username must be 3-32 characters");
+  });
+
+  it("rejects duplicate username", async () => {
+    usernameTaken = true;
+    await expect(
+      createUser.run(
+        requestWith({
+          email: "jane@example.com",
+          name: "Jane",
+          role: "TEACHER",
+          username: "taken",
+        }),
+      ),
+    ).rejects.toThrow('Username "taken" is already taken');
   });
 
   it("rolls back the Auth user when Firestore write fails", async () => {
     usersDocSetMock.mockRejectedValueOnce(new Error("firestore write failed"));
 
     await expect(
-      createUser.run(requestWith({ email: "a@b.com", name: "A", role: "STUDENT" })),
+      createUser.run(requestWith({ email: "abc@example.com", name: "A", role: "STUDENT" })),
     ).rejects.toThrow();
     expect(mockedAuth.deleteUser).toHaveBeenCalledWith("new-user-1");
   });

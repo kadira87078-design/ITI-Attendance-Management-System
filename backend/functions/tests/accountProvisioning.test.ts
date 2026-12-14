@@ -16,6 +16,7 @@ jest.mock("../src/utils/admin", () => ({
     deleteUser: jest.fn(),
     setCustomUserClaims: jest.fn(),
     updateUser: jest.fn(),
+    getUserByEmail: jest.fn(),
   },
   adminDb: {
     collection: jest.fn(),
@@ -209,6 +210,10 @@ beforeEach(() => {
   mockedAuth = loaded.adminModule.adminAuth;
   mockedDb = loaded.adminModule.adminDb;
 
+  mockedAuth.getUserByEmail.mockImplementation(() =>
+    Promise.reject(Object.assign(new Error("not found"), { code: "auth/user-not-found" })),
+  );
+
   installDb();
 
   authz = loaded.authzModule;
@@ -239,6 +244,10 @@ describe("createStudent provisioning", () => {
         tradeId: "TRADE1",
         batchId: "BATCH1",
         rollNumber: "s1234",
+        email: "student-s1234@iti.edu",
+        username: "s1234",
+        password: "Sup3rSecret!",
+        confirmPassword: "Sup3rSecret!",
       })
     );
 
@@ -273,6 +282,7 @@ describe("createStudent provisioning", () => {
       uid: "student-uid-1",
       name: "Alice Student",
       email: "student-s1234@iti.edu",
+      username: "s1234",
       role: "STUDENT",
       status: "ACTIVE",
     });
@@ -302,6 +312,32 @@ describe("createStudent provisioning", () => {
     expect(result).not.toHaveProperty("generatedPassword");
   });
 
+  it("resolves the created username to the email used for login", async () => {
+    mockedAuth.createUser.mockResolvedValue({
+      uid: "student-uid-login",
+      email: "alice@iti.edu",
+    } as any);
+
+    await createStudent.run(
+      requestWith({
+        name: "Alice Login",
+        tradeId: "TRADE1",
+        batchId: "BATCH1",
+        rollNumber: "S9001",
+        email: "alice@iti.edu",
+        username: "alice",
+        password: "Sup3rSecret!",
+        confirmPassword: "Sup3rSecret!",
+      })
+    );
+
+    // Username login first resolves the identifier to the registered email.
+    const { resolveUsername } = require("../src/auth/resolveUsername");
+    await expect(
+      resolveUsername.run({ data: { username: "alice" } })
+    ).resolves.toEqual({ email: "alice@iti.edu" });
+  });
+
   it("propagates a non-default status to both documents", async () => {
     mockedAuth.createUser.mockResolvedValue({
       uid: "student-uid-2",
@@ -315,6 +351,10 @@ describe("createStudent provisioning", () => {
         batchId: "BATCH1",
         rollNumber: "S2222",
         status: "SUSPENDED",
+        email: "student-s2222@iti.edu",
+        username: "s2222",
+        password: "Sup3rSecret!",
+        confirmPassword: "Sup3rSecret!",
       })
     );
 
@@ -336,6 +376,10 @@ describe("createStudent provisioning", () => {
           tradeId: "TRADE1",
           batchId: "BATCH1",
           rollNumber: "S1234",
+          email: "duplicate@example.edu",
+          username: "duplicate",
+          password: "Sup3rSecret!",
+          confirmPassword: "Sup3rSecret!",
         })
       )
     ).rejects.toThrow("A student with roll number S1234 already exists.");
@@ -357,6 +401,10 @@ describe("createStudent provisioning", () => {
           tradeId: "TRADE1",
           batchId: "BATCH1",
           rollNumber: "S1234",
+          email: "student-s1234@iti.edu",
+          username: "s1234",
+          password: "Sup3rSecret!",
+          confirmPassword: "Sup3rSecret!",
         })
       )
     ).rejects.toThrow("already exists");
@@ -378,6 +426,10 @@ describe("createStudent provisioning", () => {
           tradeId: "TRADE1",
           batchId: "BATCH1",
           rollNumber: "S3333",
+          email: "student-s3333@iti.edu",
+          username: "s3333",
+          password: "Sup3rSecret!",
+          confirmPassword: "Sup3rSecret!",
         })
       )
     ).rejects.toThrow("Failed to complete student provisioning");
@@ -406,6 +458,10 @@ describe("createStudent provisioning", () => {
           tradeId: "TRADE1",
           batchId: "BATCH1",
           rollNumber: "S4444",
+          email: "student-s4444@iti.edu",
+          username: "s4444",
+          password: "Sup3rSecret!",
+          confirmPassword: "Sup3rSecret!",
         })
       )
     ).rejects.toThrow("Failed to complete student provisioning");

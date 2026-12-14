@@ -164,7 +164,7 @@ export const DashboardPage = () => {
   return (
     <div>
       <div className="page-head">
-        <h1>Dashboard</h1>
+        <h1>{isStudent ? 'Student Dashboard' : 'Dashboard'}</h1>
         <p>
           {isStudent ? 'Your attendance overview' : 'Institute overview'} · {fmtDate(selected)}
         </p>
