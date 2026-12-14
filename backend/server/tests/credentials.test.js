@@ -15,7 +15,10 @@ process.env.FIRESTORE_EMULATOR_HOST =
 
 const { describe, it } = require("node:test");
 const assert = require("node:assert/strict");
-const { resolveStudentCredentials } = require("../src/handlers");
+const {
+  resolveStudentCredentials,
+  studentUsesProvidedCredentials,
+} = require("../src/handlers");
 
 describe("resolveStudentCredentials", () => {
   it("uses the manually entered email and password for direct creation", () => {
@@ -100,5 +103,38 @@ describe("resolveStudentCredentials", () => {
     assert.equal(typeof result.passwordForAuth, "string");
     assert.ok(result.passwordForAuth.length >= 12);
     assert.match(result.credentialNotice, /password reset/i);
+  });
+});
+
+describe("studentUsesProvidedCredentials", () => {
+  it("uses provided credentials when the current form sends them", () => {
+    assert.equal(
+      studentUsesProvidedCredentials({
+        email: "student@iti.edu",
+        password: "Sup3rSecret!",
+        confirmPassword: "Sup3rSecret!",
+      }),
+      true,
+    );
+  });
+
+  it("falls back for the previously deployed form (no credential fields)", () => {
+    assert.equal(
+      studentUsesProvidedCredentials({
+        name: "Legacy Student",
+        tradeId: "TRADE1",
+        batchId: "BATCH1",
+        rollNumber: "S1234",
+        username: "legacy",
+        status: "ACTIVE",
+      }),
+      false,
+    );
+  });
+
+  it("tolerates empty input", () => {
+    assert.equal(studentUsesProvidedCredentials(null), false);
+    assert.equal(studentUsesProvidedCredentials(undefined), false);
+    assert.equal(studentUsesProvidedCredentials({}), false);
   });
 });

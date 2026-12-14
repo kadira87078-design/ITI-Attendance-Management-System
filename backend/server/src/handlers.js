@@ -251,6 +251,16 @@ function resolveStudentCredentials({
   };
 }
 
+// Detects whether a createStudent request carries manually entered
+// credentials. The hosted frontend can briefly lag behind the backend after a
+// deploy, so requests from the previous form (which sends no credential
+// fields) fall back to the generated email/temporary password instead of
+// failing. The current form always sends email, password and confirmation.
+function studentUsesProvidedCredentials(row) {
+  if (!row || typeof row !== "object") return false;
+  return Boolean(row.email || row.password || row.confirmPassword);
+}
+
 function attendanceDocId(studentUid, date, subjectId) {
   return `${studentUid}_${date}_${subjectId || "GENERAL"}`;
 }
@@ -1469,9 +1479,10 @@ const createStudent = async (ctx) => {
   if (!caller || caller.role !== "PRINCIPAL") {
     throw new HttpError("permission-denied", "Only PRINCIPAL may create students.");
   }
-  return provisionStudent(caller, ctx.data || {}, {
+  const data = ctx.data || {};
+  return provisionStudent(caller, data, {
     checkTradeBatchExists: false,
-    useProvidedCredentials: true,
+    useProvidedCredentials: studentUsesProvidedCredentials(data),
   });
 };
 
@@ -3596,6 +3607,7 @@ module.exports = {
   provisionTeacher,
   applyAccountStatus,
   resolveStudentCredentials,
+  studentUsesProvidedCredentials,
   healthCheck,
   createTrade,
   updateTrade,
