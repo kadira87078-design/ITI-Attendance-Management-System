@@ -1,52 +1,7 @@
-# Root .gitignore — ITI Attendance System
-# Nested frontend/.gitignore, backend/.gitignore and backend/server/.gitignore
-# remain in force as well; this file closes the repo-wide gaps.
-
-# --- Real environment files (examples stay trackable) ---
+# Local runtime state and secrets for the sync program.
 .env
-.env.*
-!.env.example
-!.env.production.example
-
-# --- Firebase / GCP credentials (never commit) ---
-*service-account*.json
-*adminsdk*.json
-*.key
-*.pem
-
-# --- Dependencies & build output ---
-node_modules/
-dist/
-lib/
-coverage/
-
-# --- Caches & emulator data ---
-.firebase/
-.vite/
-.cache/
-
-# --- Logs ---
-*.log
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-
-# --- Backup artifacts ---
-*.orig
-
-# --- Stale generated hosting build (rebuild from frontend/dist) ---
-backend/hosting-public/
-
-# --- Generated test-output dumps (specific patterns, not all .txt) ---
-backend/functions/*output*.txt
-backend/functions/final-*.txt
-backend/functions/*-standalone.txt
-backend/functions/actual-test-err.txt
-backend/functions/test-results.txt
-
-# --- Known root scratch/audit output files ---
-/audit-report.txt
-/filelist.txt
-/frontend_filelist.txt
-/testoutput.txt
-/verification-results.json
+sync_state.json
+sync_state.json.tmp
+logs/
+__pycache__/
+*.pyc
