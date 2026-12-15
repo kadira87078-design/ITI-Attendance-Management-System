@@ -23,6 +23,7 @@ import { adminDb } from "../utils/admin";
 import { getCallerUser, requireTeacherOrAbove } from "../utils/authz";
 import { isValidStatus, USER_STATUSES } from "../utils/permissions";
 import { logAudit, AuditAction } from "../utils/auditLogger";
+import { DEFAULT_SUBJECT_ID } from "./validateAttendance";
 
 export interface AttendancePermissionRequestRequest {
   teacherUid: string;
@@ -30,7 +31,7 @@ export interface AttendancePermissionRequestRequest {
   batchId?: string; // Optional: batch this permission applies to
   studentUids: string[]; // Students the teacher wants to mark attendance for
   date: string; // YYYY-MM-DD attendance date
-  subjectId?: string; // Optional: subject for the attendance
+  subjectId?: string; // Optional: defaults to DEFAULT_SUBJECT_ID
   validFrom: string; // YYYY-MM-DD inclusive start of validity window
   validUntil: string; // YYYY-MM-DD inclusive end of validity window
   reason?: string; // Optional reason for the marking
@@ -203,7 +204,7 @@ export const attendancePermissionRequest = onCall<
         batchId: batchId ? batchId.trim() : "",
         studentUids: studentUids.map((uid) => uid.trim()),
         date: trimmedDate,
-        subjectId: subjectId ? subjectId.trim() : "",
+        subjectId: subjectId ? subjectId.trim() : DEFAULT_SUBJECT_ID,
         validFrom: validFrom.trim(),
         validUntil: validUntil.trim(),
         reason: reason || "",

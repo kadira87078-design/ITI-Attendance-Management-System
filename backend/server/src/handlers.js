@@ -90,18 +90,36 @@ async function assertUsernameAvailable(username, excludeUid) {
   }
 }
 
+// Loose phone validation shared by create/import: digits, +, spaces,
+// dashes and parentheses, with 7-15 digits in total.
+function assertLoosePhone(v, label) {
+  if (!/^\+?[0-9\s\-()]+$/.test(v)) {
+    throw new HttpError("invalid-argument", `${label} must contain digits, +, spaces or dashes (7-15 digits).`);
+  }
+  const digits = v.replace(/\D/g, "");
+  if (digits.length < 7 || digits.length > 15) {
+    throw new HttpError("invalid-argument", `${label} must contain 7-15 digits.`);
+  }
+}
+
 function optionalProfileFields(row, dateFields) {
   const out = {};
   const stringFields = ["phone", "address", "parentGuardianName", "parentGuardianPhone", "joiningDate", "designation"];
+  const maxLengths = { phone: 32, parentGuardianPhone: 32, address: 500, parentGuardianName: 120 };
   for (const field of stringFields) {
     if (row && row[field] !== undefined && row[field] !== null) {
       if (typeof row[field] !== "string") {
         throw new HttpError("invalid-argument", `${field} must be a string.`);
       }
       const v = row[field].trim();
+      if (maxLengths[field] && v.length > maxLengths[field]) {
+        throw new HttpError("invalid-argument", `${field} must be at most ${maxLengths[field]} characters.`);
+      }
       if (v) out[field] = v;
     }
   }
+  if (out.phone) assertLoosePhone(out.phone, "Phone");
+  if (out.parentGuardianPhone) assertLoosePhone(out.parentGuardianPhone, "Parent/guardian phone");
   for (const [field, label] of Object.entries(dateFields || {})) {
     const v = validateDateField(row ? row[field] : undefined, label);
     if (v) out[field] = v;
@@ -262,7 +280,7 @@ function studentUsesProvidedCredentials(row) {
 }
 
 function attendanceDocId(studentUid, date, subjectId) {
-  return `${studentUid}_${date}_${subjectId || "GENERAL"}`;
+  return `${studentUid}_${date}_${subjectId || DEFAULT_SUBJECT_ID}`;
 }
 
 // Replica of findDuplicateAttendance() in attendance/preventDuplicates.ts.
@@ -375,6 +393,108 @@ async function applyAccountStatus(targetUid, status, options = {}) {
 // Provisioning (shared by createStudent/createTeacher and bulk import)
 // ---------------------------------------------------------------------------
 
+// Upsert path for bulk import: the roll number already exists, so update
+// only the non-empty fields supplied in the row. Roll number, uid and the
+// login email are never changed; empty values never erase stored data.
+async function updateExistingStudent(caller, existingDoc, row, normalizedRollNumber, options = {}) {
+  const checkTradeBatchExists = Boolean(options && options.checkTradeBatchExists);
+  const existing = existingDoc.data() || {};
+  const uid = existingDoc.id;
+  const updates = {};
+
+  const assignString = (field, value) => {
+    if (value !== undefined && value !== null && String(value).trim() !== "") {
+      updates[field] = String(value).trim();
+    }
+  };
+
+  if (row.name !== undefined && row.name !== null && String(row.name).trim() !== "") {
+    updates.name = String(row.name).trim();
+  }
+  assignString("tradeId", row.tradeId);
+  assignString("batchId", row.batchId);
+  if (row.deviceUserId !== undefined && row.deviceUserId !== null) {
+    if (typeof row.deviceUserId !== "string") {
+      throw new HttpError("invalid-argument", "Device user ID must be a string.");
+    }
+    if (row.deviceUserId.trim() !== "") updates.deviceUserId = row.deviceUserId.trim();
+  }
+  if (row.status !== undefined && row.status !== null && String(row.status).trim() !== "") {
+    if (!isValidStatus(row.status)) throw invalidStatusError();
+    updates.status = row.status;
+  }
+  if (row.username !== undefined && row.username !== null && String(row.username).trim() !== "") {
+    const normalizedUsername = normalizeUsername(row.username);
+    validateUsernameFormat(normalizedUsername);
+    await assertUsernameAvailable(normalizedUsername, uid);
+    updates.username = normalizedUsername;
+  }
+
+  const profileFields = optionalProfileFields(row, {
+    dateOfBirth: "Date of birth",
+    admissionDate: "Admission date",
+  });
+  Object.assign(updates, profileFields);
+
+  if (checkTradeBatchExists) {
+    if (updates.tradeId) {
+      const tradeDoc = await adminDb.collection("trades").doc(updates.tradeId.toUpperCase()).get();
+      if (!tradeDoc.exists) {
+        throw new HttpError("not-found", "Specified trade does not exist.");
+      }
+    }
+    if (updates.batchId) {
+      const batchDoc = await adminDb.collection("batches").doc(updates.batchId).get();
+      if (!batchDoc.exists) {
+        throw new HttpError("not-found", "Specified batch does not exist.");
+      }
+    }
+  }
+
+  const now = new Date();
+  const batch = adminDb.batch();
+  batch.update(adminDb.collection("students").doc(uid), { ...updates, updatedAt: now });
+
+  const userUpdates = {};
+  if (updates.name) userUpdates.name = updates.name;
+  if (updates.username) userUpdates.username = updates.username;
+  if (updates.status) userUpdates.status = updates.status;
+  if (updates.phone) userUpdates.phone = updates.phone;
+  if (updates.address) userUpdates.address = updates.address;
+  if (Object.keys(userUpdates).length > 0) {
+    batch.update(adminDb.collection("users").doc(uid), { ...userUpdates, updatedAt: now });
+  }
+  await batch.commit();
+
+  try {
+    await logAudit({
+      actorUid: caller.uid,
+      targetUid: uid,
+      action: AuditAction.USER_UPDATED,
+      details: {
+        rollNumber: normalizedRollNumber,
+        fields: Object.keys(updates),
+        mode: "upsert",
+        createdBy: caller.uid,
+      },
+    });
+  } catch (err) {
+    console.error("Failed to write audit log for student upsert.", err);
+  }
+
+  return {
+    uid,
+    email: existing.email || null,
+    username: updates.username || existing.username || null,
+    name: updates.name || existing.name || null,
+    rollNumber: normalizedRollNumber,
+    tradeId: updates.tradeId || existing.tradeId || null,
+    batchId: updates.batchId || existing.batchId || null,
+    status: updates.status || existing.status || null,
+    updated: true,
+  };
+}
+
 async function provisionStudent(caller, row, options = {}) {
   const checkTradeBatchExists = Boolean(options && options.checkTradeBatchExists);
   // Direct account creation (createStudent) uses the email and manually
@@ -442,7 +562,12 @@ async function provisionStudent(caller, row, options = {}) {
       ? normalizeUsername(username)
       : sanitizedRollForUsername;
   validateUsernameFormat(normalizedUsername);
-  await assertUsernameAvailable(normalizedUsername, null);
+  // In upsert mode the username may belong to the existing student being
+  // updated; availability (excluding that student) is checked on the
+  // update path, or here only when a brand-new student will be created.
+  if (mode !== "upsert") {
+    await assertUsernameAvailable(normalizedUsername, null);
+  }
   const studentOptionalFields = optionalProfileFields(row, {
     dateOfBirth: "Date of birth",
     admissionDate: "Admission date",
@@ -468,6 +593,15 @@ async function provisionStudent(caller, row, options = {}) {
     .get();
 
   if (!rollNumberSnapshot.empty) {
+    if (mode === "upsert") {
+      return updateExistingStudent(
+        caller,
+        rollNumberSnapshot.docs[0],
+        row,
+        normalizedRollNumber,
+        { checkTradeBatchExists },
+      );
+    }
     throw new HttpError(
       "already-exists",
       `A student with roll number ${normalizedRollNumber} already exists.`,
@@ -1033,191 +1167,6 @@ async function updateBatch(ctx) {
 }
 
 // ---------------------------------------------------------------------------
-// Subjects
-// ---------------------------------------------------------------------------
-
-async function createSubject(ctx) {
-  const caller = await ctx.requirePrincipal();
-  const { code, name, tradeId, classBatchId, level, status } = ctx.data || {};
-
-  if (!code || typeof code !== "string" || code.trim().length === 0) {
-    throw new HttpError("invalid-argument", "Subject code is required.");
-  }
-  const normalizedCode = code.trim().toUpperCase();
-
-  if (!name || typeof name !== "string" || name.trim().length === 0) {
-    throw new HttpError("invalid-argument", "Subject name is required.");
-  }
-  const normalizedName = name.trim();
-
-  const subjectSnapshot = await adminDb
-    .collection("subjects")
-    .where("code", "==", normalizedCode)
-    .get();
-  if (!subjectSnapshot.empty) {
-    throw new HttpError(
-      "already-exists",
-      `A subject with code ${normalizedCode} already exists.`,
-    );
-  }
-
-  // The original first looked up trades/{normalizedCode} (unused) and then
-  // trades/{tradeId}; only the tradeId lookup has an effect, so it is the
-  // one ported. A missing tradeId simply fails that existence check.
-  if (!tradeId || typeof tradeId !== "string" || tradeId.trim().length === 0) {
-    throw new HttpError("not-found", "Specified trade does not exist.");
-  }
-  const tradeCheck = await adminDb.collection("trades").doc(tradeId.trim()).get();
-  if (!tradeCheck.exists) {
-    throw new HttpError("not-found", "Specified trade does not exist.");
-  }
-
-  const subjectLevel = level ? trimString(level) : "General";
-  const subjectStatus = status ? trimString(status) : "ACTIVE";
-  const subjectId = normalizedCode;
-  const now = new Date();
-
-  await adminDb.collection("subjects").doc(subjectId).set({
-    code: normalizedCode,
-    name: normalizedName,
-    tradeId: tradeId.trim(),
-    classBatchId: classBatchId ? trimString(classBatchId) : "",
-    level: subjectLevel,
-    status: subjectStatus,
-    createdAt: now,
-    updatedAt: now,
-  });
-
-  await logAudit({
-    actorUid: caller.uid,
-    targetUid: subjectId,
-    action: AuditAction.USER_CREATED,
-    details: {
-      subjectCode: normalizedCode,
-      subjectName: normalizedName,
-      tradeId: tradeId.trim(),
-      classBatchId: classBatchId || "",
-      createdBy: caller.uid,
-    },
-  });
-
-  return {
-    id: subjectId,
-    code: normalizedCode,
-    name: normalizedName,
-    tradeId: tradeId.trim(),
-    classBatchId: classBatchId || "",
-    level: subjectLevel,
-    status: subjectStatus,
-    notice: "Subject created successfully.",
-  };
-}
-
-async function updateSubject(ctx) {
-  const caller = await ctx.requirePrincipal();
-  const { subjectId, name, classBatchId, level, status } = ctx.data || {};
-
-  if (!subjectId || typeof subjectId !== "string" || subjectId.trim().length === 0) {
-    throw new HttpError("invalid-argument", "Subject ID is required.");
-  }
-  const normalizedSubjectId = subjectId.trim().toUpperCase();
-
-  const subjectRef = adminDb.collection("subjects").doc(normalizedSubjectId);
-  const subjectDoc = await subjectRef.get();
-  if (!subjectDoc.exists) {
-    throw new HttpError("not-found", "Subject not found.");
-  }
-
-  const updateData = { updatedAt: new Date() };
-
-  if (name !== undefined && typeof name === "string" && name.trim().length > 0) {
-    updateData.name = name.trim();
-  }
-  if (classBatchId !== undefined && typeof classBatchId === "string" && classBatchId.trim().length > 0) {
-    updateData.classBatchId = classBatchId.trim();
-  }
-  if (level !== undefined && typeof level === "string" && level.trim().length > 0) {
-    updateData.level = level.trim();
-  }
-  if (status !== undefined) {
-    if (!isValidStatus(status)) {
-      throw invalidStatusError();
-    }
-    updateData.status = status;
-  }
-
-  await subjectRef.update(updateData);
-
-  const updatedSnapshot = await subjectRef.get();
-  const updatedData = updatedSnapshot.data() || {};
-
-  await logAudit({
-    actorUid: caller.uid,
-    targetUid: normalizedSubjectId,
-    action: AuditAction.USER_STATUS_CHANGED,
-    details: {
-      subjectId: normalizedSubjectId,
-      updatedFields: Object.keys(ctx.data || {}),
-      statusChanged: status !== undefined,
-      updatedBy: caller.uid,
-    },
-  });
-
-  return {
-    id: normalizedSubjectId,
-    code: updatedData.code,
-    name: updatedData.name,
-    tradeId: updatedData.tradeId,
-    classBatchId: updatedData.classBatchId,
-    level: updatedData.level,
-    status: updatedData.status,
-    notice: "Subject updated successfully.",
-  };
-}
-
-async function deactivateSubject(ctx) {
-  const caller = await ctx.requirePrincipal();
-  const { subjectId } = ctx.data || {};
-
-  if (!subjectId || typeof subjectId !== "string" || subjectId.trim().length === 0) {
-    throw new HttpError("invalid-argument", "Subject ID is required.");
-  }
-  const normalizedSubjectId = subjectId.trim().toUpperCase();
-
-  const subjectRef = adminDb.collection("subjects").doc(normalizedSubjectId);
-  const subjectDoc = await subjectRef.get();
-  if (!subjectDoc.exists) {
-    throw new HttpError("not-found", "Subject not found.");
-  }
-
-  await subjectRef.update({
-    status: "INACTIVE",
-    updatedAt: new Date(),
-  });
-
-  await logAudit({
-    actorUid: caller.uid,
-    targetUid: normalizedSubjectId,
-    action: AuditAction.USER_STATUS_CHANGED,
-    details: {
-      subjectId: normalizedSubjectId,
-      previousStatus: "ACTIVE",
-      newStatus: "INACTIVE",
-      deactivatedBy: caller.uid,
-    },
-  });
-
-  const dataBefore = subjectDoc.data() || {};
-  return {
-    id: normalizedSubjectId,
-    code: dataBefore.code,
-    name: dataBefore.name,
-    status: "INACTIVE",
-    notice: "Subject deactivated successfully.",
-  };
-}
-
-// ---------------------------------------------------------------------------
 // Teacher assignments (atomic: assignment + teacher profile in one batch)
 // ---------------------------------------------------------------------------
 
@@ -1498,7 +1447,11 @@ const createTeacher = async (ctx) => {
 const bulkImportStudents = async (ctx) => {
   const caller = await ctx.requirePrincipal();
   const students = ctx.data ? ctx.data.students : undefined;
+  const mode = ctx.data && ctx.data.mode !== undefined ? ctx.data.mode : "create";
 
+  if (mode !== "create" && mode !== "upsert") {
+    throw new HttpError("invalid-argument", 'Mode must be "create" or "upsert".');
+  }
   if (!Array.isArray(students) || students.length === 0) {
     throw new HttpError("invalid-argument", "At least one student is required.");
   }
@@ -1507,7 +1460,7 @@ const bulkImportStudents = async (ctx) => {
   }
 
   const results = [];
-  const summary = { total: students.length, created: 0, duplicate: 0, invalid: 0, failed: 0 };
+  const summary = { total: students.length, created: 0, updated: 0, duplicate: 0, invalid: 0, failed: 0 };
   const seenRolls = new Set();
   const seenUsernames = new Set();
 
@@ -1612,13 +1565,17 @@ const bulkImportStudents = async (ctx) => {
     }
 
     try {
-      const created = await provisionStudent(caller, row, { checkTradeBatchExists: true });
+      const provisioned = await provisionStudent(caller, row, {
+        checkTradeBatchExists: true,
+        mode,
+      });
       push({
         index,
-        rollNumber: created.rollNumber,
-        status: "created",
-        uid: created.uid,
-        email: created.email,
+        rollNumber: provisioned.rollNumber,
+        status: provisioned.updated ? "updated" : "created",
+        uid: provisioned.uid,
+        email: provisioned.email,
+        username: provisioned.username,
       });
     } catch (err) {
       const code = (err && err.code) || "unknown";
@@ -1816,6 +1773,76 @@ async function softDeleteStudent(ctx) {
     uid: trimmedUid,
     status: "INACTIVE",
     notice: "Student soft-deleted successfully. Account disabled.",
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Hard delete (FIX: completely removes student + auth + attendance records)
+// ---------------------------------------------------------------------------
+
+async function deleteStudent(ctx) {
+  const caller = await ctx.requirePrincipal();
+  const { studentUid } = ctx.data || {};
+
+  if (!studentUid || typeof studentUid !== "string" || studentUid.trim().length === 0) {
+    throw new HttpError("invalid-argument", "Student UID is required.");
+  }
+  const trimmedUid = studentUid.trim();
+
+  const studentRef = adminDb.collection("students").doc(trimmedUid);
+  const studentDoc = await studentRef.get();
+  if (!studentDoc.exists) {
+    throw new HttpError("not-found", "Student not found.");
+  }
+
+  // Delete every document keyed to this student (Firestore batches are
+  // capped at 500 writes, so commit in chunks).
+  const deleteByStudentUid = async (collection) => {
+    const snapshot = await adminDb
+      .collection(collection)
+      .where("studentUid", "==", trimmedUid)
+      .get();
+    for (let i = 0; i < snapshot.docs.length; i += 450) {
+      const batch = adminDb.batch();
+      snapshot.docs.slice(i, i + 450).forEach((doc) => batch.delete(doc.ref));
+      await batch.commit();
+    }
+  };
+
+  await deleteByStudentUid("attendance_records");
+  await deleteByStudentUid("device_registrations");
+  await deleteByStudentUid("device_sessions");
+
+  // Delete student document
+  await studentRef.delete();
+
+  // Delete user document
+  const userRef = adminDb.collection("users").doc(trimmedUid);
+  await userRef.delete();
+
+  // Delete the authentication account
+  try {
+    await adminAuth.deleteUser(trimmedUid);
+  } catch (err) {
+    // If the auth account was already deleted, continue
+    if (err.code !== "auth/user-not-found") {
+      throw err;
+    }
+  }
+
+  await logAudit({
+    actorUid: caller.uid,
+    targetUid: trimmedUid,
+    action: AuditAction.USER_DELETED,
+    details: {
+      studentUid: trimmedUid,
+      deletedBy: caller.uid,
+    },
+  });
+
+  return {
+    uid: trimmedUid,
+    notice: "Student permanently deleted. All associated data removed.",
   };
 }
 
@@ -2106,18 +2133,18 @@ function validateAttendanceInput(input) {
     errors.push({ field: "date", message: "Date must be a valid YYYY-MM-DD date." });
   }
 
-  // FIX: subjectId is optional (empty/missing canonicalizes to GENERAL, which
-  // is also the deterministic-document-ID component). The original required it.
+  // subjectId is optional (empty/missing canonicalizes to DEFAULT_SUBJECT_ID,
+  // which is also the deterministic-document-ID component).
   let subjectId = "";
   if (record.subjectId !== undefined && record.subjectId !== null && record.subjectId !== "") {
     if (typeof record.subjectId !== "string") {
-      errors.push({ field: "subjectId", message: "Subject ID is required." });
+      errors.push({ field: "subjectId", message: "Attendance key must be a string." });
     } else {
       subjectId = record.subjectId.trim();
     }
   }
   if (!subjectId) {
-    subjectId = "GENERAL";
+    subjectId = DEFAULT_SUBJECT_ID;
   }
 
   if (!record.status || !ATTENDANCE_STATUSES.includes(record.status)) {
@@ -2223,7 +2250,7 @@ async function processAttendance(ctx) {
         studentUid: record.studentUid,
         date: record.date,
         subjectId: record.subjectId,
-        reason: "Attendance record already exists for this student, date and subject.",
+        reason: "Attendance record already exists for this student and date.",
       });
       continue;
     }
@@ -2281,7 +2308,7 @@ async function processAttendance(ctx) {
               date: pending.processedEntry.date,
               subjectId: pending.processedEntry.subjectId,
               reason:
-                "Attendance record already exists for this student, date and subject.",
+                "Attendance record already exists for this student and date.",
             });
           } else {
             throw createErr;
@@ -2426,7 +2453,7 @@ async function attendancePermissionRequest(ctx) {
       batchId: batchId ? trimString(batchId) : "",
       studentUids: studentUids.map((uid) => trimString(uid)),
       date: trimmedDate,
-      subjectId: subjectId ? trimString(subjectId) : "",
+      subjectId: subjectId ? trimString(subjectId) : DEFAULT_SUBJECT_ID,
       validFrom: trimString(validFrom),
       validUntil: trimString(validUntil),
       reason: reason || "",
@@ -2950,6 +2977,7 @@ async function receiveRfidEvent(ctx) {
   const duplicate = await hasDuplicateAttendance({
     studentUid: studentDoc.id,
     date: eventDate,
+    subjectId: DEFAULT_SUBJECT_ID,
   });
 
   if (duplicate) {
@@ -2964,13 +2992,13 @@ async function receiveRfidEvent(ctx) {
 
   // FIX: deterministic document ID with create() semantics. An already-exists
   // race is reported as the duplicate outcome instead of failing the scan.
-  const docId = attendanceDocId(studentDoc.id, eventDate, null);
+  const docId = attendanceDocId(studentDoc.id, eventDate, DEFAULT_SUBJECT_ID);
   const attendanceRef = adminDb.collection("attendance_records").doc(docId);
   try {
     await attendanceRef.create({
       studentUid: studentDoc.id,
       date: eventDate,
-      subjectId: null,
+      subjectId: DEFAULT_SUBJECT_ID,
       status: "PRESENT",
       markedBy: `device:${trimmedDeviceId}`,
       source: "RFID",
@@ -3089,7 +3117,7 @@ function validateMachineAttendanceInput(input) {
     subjectId:
       record.subjectId !== undefined && record.subjectId !== null && record.subjectId !== ""
         ? String(record.subjectId)
-        : null,
+        : DEFAULT_SUBJECT_ID,
     status: String(record.status || "PRESENT"),
     markedBy: String(record.markedBy || ""),
     checkInTime:
@@ -3280,7 +3308,7 @@ async function processMachineAttendance(ctx) {
   const dupResult = await findDuplicateAttendance({
     studentUid: validated.studentUid,
     date: validated.date,
-    subjectId: validated.subjectId || undefined,
+    subjectId: validated.subjectId || DEFAULT_SUBJECT_ID,
   });
 
   if (dupResult) {
@@ -3312,7 +3340,7 @@ async function processMachineAttendance(ctx) {
     await attendanceRef.create({
       studentUid: validated.studentUid,
       date: validated.date,
-      subjectId: validated.subjectId || null,
+      subjectId: validated.subjectId || DEFAULT_SUBJECT_ID,
       status: validated.status,
       markedBy: validated.markedBy,
       classGroupId: validated.classGroupId,
@@ -3368,7 +3396,7 @@ async function processMachineAttendance(ctx) {
       studentUid: validated.studentUid,
       date: validated.date,
       status: validated.status,
-      subjectId: validated.subjectId || null,
+      subjectId: validated.subjectId || DEFAULT_SUBJECT_ID,
     },
   });
 
@@ -3613,9 +3641,6 @@ module.exports = {
   updateTrade,
   createBatch,
   updateBatch,
-  createSubject,
-  updateSubject,
-  deactivateSubject,
   assignTeacherToBatch,
   assignTeacherToTrade,
   removeTeacherAssignment,
@@ -3625,6 +3650,7 @@ module.exports = {
   assignRole,
   enableDisableUser,
   softDeleteStudent,
+  deleteStudent,
   softDeleteTeacher,
   updateStudent,
   updateTeacher,
@@ -3651,9 +3677,6 @@ module.exports.handlers = {
   updateTrade,
   createBatch,
   updateBatch,
-  createSubject,
-  updateSubject,
-  deactivateSubject,
   assignTeacherToBatch,
   assignTeacherToTrade,
   removeTeacherAssignment,
@@ -3664,6 +3687,7 @@ module.exports.handlers = {
   assignRole,
   enableDisableUser,
   softDeleteStudent,
+  deleteStudent,
   softDeleteTeacher,
   updateStudent,
   updateTeacher,

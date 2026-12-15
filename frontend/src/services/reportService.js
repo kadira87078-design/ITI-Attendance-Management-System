@@ -146,11 +146,13 @@ export const reportService = {
         let present = 0;
         let absent = 0;
         let late = 0;
+        let leave = 0;
         tradeStudents.forEach((student) => {
           const status = rowsByUid.get(student.uid)?.status;
           if (status === 'Present') present += 1;
           else if (status === 'Absent') absent += 1;
           else if (status === 'Late') late += 1;
+          else if (status === 'Leave') leave += 1;
         });
         return {
           ...trade,
@@ -158,7 +160,7 @@ export const reportService = {
           present,
           absent,
           late,
-          leave: 0,
+          leave,
           percent: tradeStudents.length ? round1((present / tradeStudents.length) * 100) : 0
         };
       });

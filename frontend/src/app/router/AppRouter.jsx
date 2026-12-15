@@ -12,7 +12,6 @@ import { TradeDetailPage } from '../../features/shared/trades/TradeDetailPage';
 import { HolidaysPage } from '../../features/shared/holidays/HolidaysPage';
 import { TeachersPage } from '../../features/shared/teachers/TeachersPage';
 import { BatchesPage } from '../../features/shared/batches/BatchesPage';
-import { SubjectsPage } from '../../features/shared/subjects/SubjectsPage';
 import { AssignmentsPage } from '../../features/shared/assignments/AssignmentsPage';
 import { RequestsPage } from '../../features/shared/requests/RequestsPage';
 import { ProfilePage } from '../../features/shared/profile/ProfilePage';
@@ -39,7 +38,7 @@ export const AppRouter = () => (
       <Route path="holidays" element={<HolidaysPage />} />
       <Route path="teachers" element={<RoleRoute roles={['admin', 'principal']}><TeachersPage /></RoleRoute>} />
       <Route path="batches" element={<RoleRoute roles={['admin', 'principal', 'teacher']}><BatchesPage /></RoleRoute>} />
-      <Route path="subjects" element={<RoleRoute roles={['admin', 'principal', 'teacher']}><SubjectsPage /></RoleRoute>} />
+      <Route path="subjects" element={<Navigate to="/dashboard" replace />} />
       <Route path="assignments" element={<RoleRoute roles={['admin', 'principal']}><AssignmentsPage /></RoleRoute>} />
       <Route path="requests" element={<RoleRoute roles={['admin', 'principal', 'teacher']}><RequestsPage /></RoleRoute>} />
       <Route path="profile" element={<ProfilePage />} />

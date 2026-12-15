@@ -5,6 +5,8 @@
  * Machine attendance adds source, check-in/out timestamps, and HALF_DAY status.
  */
 
+import { DEFAULT_SUBJECT_ID } from "./validateAttendance";
+
 // Machine-attendance–specific statuses.
 export type AttendanceMachineStatus = "PRESENT" | "ABSENT" | "LATE" | "HALF_DAY";
 
@@ -12,7 +14,7 @@ export type AttendanceMachineStatus = "PRESENT" | "ABSENT" | "LATE" | "HALF_DAY"
 export interface AttendanceMachineRecordInput {
   studentUid: string;
   date: string; // YYYY-MM-DD
-  subjectId?: string | null; // Optional: subject for the attendance
+  subjectId?: string | null; // Optional: defaults to DEFAULT_SUBJECT_ID
   status: AttendanceMachineStatus;
   markedBy: string; // UID of the machine/device or principal/teacher
   checkInTime?: string | null; // HH:MM or ISO time; may be null
@@ -161,7 +163,9 @@ export function validateMachineAttendanceInput(
     studentUid: String(record?.studentUid || ""),
     date: String(record?.date || new Date().toISOString().slice(0, 10)),
     subjectId:
-      record?.subjectId !== undefined ? String(record.subjectId) : null,
+      record?.subjectId !== undefined && record?.subjectId !== null && record?.subjectId !== ""
+        ? String(record.subjectId)
+        : DEFAULT_SUBJECT_ID,
     status: String(record?.status || "PRESENT") as AttendanceMachineStatus,
     markedBy: String(record?.markedBy || ""),
     checkInTime:

@@ -1,0 +1,254 @@
+[
+  {
+    "scenario": "normal",
+    "width": 1920,
+    "w": 1920,
+    "cols": [
+      441,
+      1130
+    ],
+    "diff": 689,
+    "hScroll": false,
+    "cards": [
+      {
+        "top": 497,
+        "h": 441
+      },
+      {
+        "top": 497,
+        "h": 1130
+      }
+    ]
+  },
+  {
+    "scenario": "holiday",
+    "width": 1920,
+    "w": 1920,
+    "cols": [
+      482,
+      1130
+    ],
+    "diff": 648,
+    "hScroll": false,
+    "cards": [
+      {
+        "top": 497,
+        "h": 482
+      },
+      {
+        "top": 497,
+        "h": 1130
+      }
+    ]
+  },
+  {
+    "scenario": "empty-month",
+    "width": 1920,
+    "w": 1920,
+    "cols": [
+      492,
+      1012
+    ],
+    "diff": 520,
+    "hScroll": false,
+    "cards": [
+      {
+        "top": 497,
+        "h": 492
+      },
+      {
+        "top": 497,
+        "h": 1012
+      }
+    ]
+  },
+  {
+    "scenario": "normal",
+    "width": 1440,
+    "w": 1440,
+    "cols": [
+      441,
+      1130
+    ],
+    "diff": 689,
+    "hScroll": false,
+    "cards": [
+      {
+        "top": 497,
+        "h": 441
+      },
+      {
+        "top": 497,
+        "h": 1130
+      }
+    ]
+  },
+  {
+    "scenario": "holiday",
+    "width": 1440,
+    "w": 1440,
+    "cols": [
+      482,
+      1130
+    ],
+    "diff": 648,
+    "hScroll": false,
+    "cards": [
+      {
+        "top": 497,
+        "h": 482
+      },
+      {
+        "top": 497,
+        "h": 1130
+      }
+    ]
+  },
+  {
+    "scenario": "empty-month",
+    "width": 1440,
+    "w": 1440,
+    "cols": [
+      492,
+      1012
+    ],
+    "diff": 520,
+    "hScroll": false,
+    "cards": [
+      {
+        "top": 497,
+        "h": 492
+      },
+      {
+        "top": 497,
+        "h": 1012
+      }
+    ]
+  },
+  {
+    "scenario": "normal",
+    "width": 1280,
+    "w": 1280,
+    "cols": [
+      441,
+      1130
+    ],
+    "diff": 689,
+    "hScroll": false,
+    "cards": [
+      {
+        "top": 497,
+        "h": 441
+      },
+      {
+        "top": 497,
+        "h": 1130
+      }
+    ]
+  },
+  {
+    "scenario": "holiday",
+    "width": 1280,
+    "w": 1280,
+    "cols": [
+      482,
+      1130
+    ],
+    "diff": 648,
+    "hScroll": false,
+    "cards": [
+      {
+        "top": 497,
+        "h": 482
+      },
+      {
+        "top": 497,
+        "h": 1130
+      }
+    ]
+  },
+  {
+    "scenario": "empty-month",
+    "width": 1280,
+    "w": 1280,
+    "cols": [
+      492,
+      1012
+    ],
+    "diff": 520,
+    "hScroll": false,
+    "cards": [
+      {
+        "top": 497,
+        "h": 492
+      },
+      {
+        "top": 497,
+        "h": 1012
+      }
+    ]
+  },
+  {
+    "scenario": "normal",
+    "width": 1024,
+    "w": 1024,
+    "cols": [
+      454,
+      1130
+    ],
+    "diff": 676,
+    "hScroll": false,
+    "cards": [
+      {
+        "top": 615,
+        "h": 454
+      },
+      {
+        "top": 615,
+        "h": 1130
+      }
+    ]
+  },
+  {
+    "scenario": "holiday",
+    "width": 1024,
+    "w": 1024,
+    "cols": [
+      454,
+      1130
+    ],
+    "diff": 676,
+    "hScroll": false,
+    "cards": [
+      {
+        "top": 615,
+        "h": 454
+      },
+      {
+        "top": 615,
+        "h": 1130
+      }
+    ]
+  },
+  {
+    "scenario": "empty-month",
+    "width": 1024,
+    "w": 1024,
+    "cols": [
+      457,
+      1012
+    ],
+    "diff": 555,
+    "hScroll": false,
+    "cards": [
+      {
+        "top": 615,
+        "h": 457
+      },
+      {
+        "top": 615,
+        "h": 1012
+      }
+    ]
+  }
+]

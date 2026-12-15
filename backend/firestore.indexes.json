@@ -96,14 +96,6 @@
       ]
     },
     {
-      "collectionGroup": "subjects",
-      "queryScope": "COLLECTION",
-      "fields": [
-        { "fieldPath": "tradeId", "order": "ASCENDING" },
-        { "fieldPath": "status", "order": "ASCENDING" }
-      ]
-    },
-    {
       "collectionGroup": "batches",
       "queryScope": "COLLECTION",
       "fields": [

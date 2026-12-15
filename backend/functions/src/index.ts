@@ -109,10 +109,12 @@ export { monthlyReport };
 
 // Phase 2 - Student Management
 export { createStudent } from "./students/createStudent";
+export { bulkImportStudents, importStudents } from "./students/bulkImportStudents";
 export { getStudent } from "./students/getStudent";
 export { listStudents } from "./students/listStudents";
 export { updateStudent } from "./students/updateStudent";
 export { softDeleteStudent } from "./students/softDeleteStudent";
+export { deleteStudent } from "./students/deleteStudent";
 
 // Phase 2 - Teacher Management
 export { createTeacher } from "./teachers/createTeacher";
@@ -124,12 +126,6 @@ export { softDeleteTeacher } from "./teachers/softDeleteTeacher";
 export { createTrade } from "./trades/createTrade";
 export { listTrades } from "./trades/listTrades";
 export { updateTrade } from "./trades/updateTrade";
-
-// Phase 2 - Subject Management
-export { createSubject } from "./subjects/createSubject";
-export { listSubjects } from "./subjects/listSubjects";
-export { updateSubject } from "./subjects/updateSubject";
-export { deactivateSubject } from "./subjects/deactivateSubject";
 
 // Phase 2 - Batch Management
 export { createBatch } from "./classes/createBatch";

@@ -1,10 +1,11 @@
 import { Pie, PieChart, Cell, ResponsiveContainer, Tooltip } from 'recharts';
 
-export const StudentChart = ({ present, absent, leave }) => {
+export const StudentChart = ({ present, absent, late, leave }) => {
+  const lateOrLeave = late ?? leave;
   const data = [
     { name: 'Present', value: present, color: '#169b62' },
     { name: 'Absent', value: absent, color: '#d94b55' },
-    { name: 'Leave', value: leave, color: '#e8912d' }
+    { name: late != null ? 'Late' : 'Leave', value: lateOrLeave, color: '#e8912d' }
   ].filter((d) => d.value > 0);
 
   if (!data.length) {

@@ -14,7 +14,9 @@ import {
   validateAttendanceInput,
   isValidDateString,
   ATTENDANCE_STATUSES,
+  DEFAULT_SUBJECT_ID,
 } from "../src/attendance/validateAttendance";
+import { validateMachineAttendanceInput } from "../src/attendance/validateMachineAttendance";
 import { hasDuplicateAttendance } from "../src/attendance/preventDuplicates";
 import { adminDb } from "../src/utils/admin";
 
@@ -50,11 +52,12 @@ describe("validateAttendanceInput", () => {
     markedBy: "tch_456",
   };
 
-  it("accepts and normalizes a valid record", () => {
+  it("accepts and normalizes a valid record, keeping a legacy subjectId", () => {
     const result = validateAttendanceInput({ ...valid, notes: "Late bus" });
     expect(result.studentUid).toBe("stu_123");
     expect(result.date).toBe("2024-03-10");
     expect(result.status).toBe("PRESENT");
+    expect(result.subjectId).toBe("sub_math"); // legacy value still accepted
     expect(result.notes).toBe("Late bus");
     expect(result.classGroupId).toBeUndefined();
   });
@@ -75,8 +78,12 @@ describe("validateAttendanceInput", () => {
     expect(() => validateAttendanceInput({ ...valid, date: "2024-13-01" })).toThrow("date");
   });
 
-  it("rejects missing subjectId", () => {
-    expect(() => validateAttendanceInput({ ...valid, subjectId: "" })).toThrow("subjectId");
+  it("defaults subjectId to DAILY when missing or empty", () => {
+    const { subjectId: _, ...validNoSubject } = valid;
+    const result = validateAttendanceInput({ ...validNoSubject, subjectId: "" });
+    expect(result.subjectId).toBe("DAILY");
+    const result2 = validateAttendanceInput({ ...validNoSubject });
+    expect(result2.subjectId).toBe("DAILY");
   });
 
   it("rejects invalid status", () => {
@@ -85,6 +92,27 @@ describe("validateAttendanceInput", () => {
 
   it("rejects missing markedBy", () => {
     expect(() => validateAttendanceInput({ ...valid, markedBy: "" })).toThrow("markedBy");
+  });
+});
+
+describe("validateMachineAttendanceInput attendance key default", () => {
+  const base = {
+    studentUid: "stu_123",
+    date: "2024-03-10",
+    status: "PRESENT",
+    markedBy: "tch_456",
+    source: "TEACHER",
+  };
+
+  it("defaults missing/null/empty subjectId to DAILY", () => {
+    expect(validateMachineAttendanceInput(base).subjectId).toBe(DEFAULT_SUBJECT_ID);
+    expect(validateMachineAttendanceInput({ ...base, subjectId: null }).subjectId).toBe("DAILY");
+    expect(validateMachineAttendanceInput({ ...base, subjectId: "" }).subjectId).toBe("DAILY");
+    expect(DEFAULT_SUBJECT_ID).toBe("DAILY");
+  });
+
+  it("keeps an explicit legacy subjectId", () => {
+    expect(validateMachineAttendanceInput({ ...base, subjectId: "sub_math" }).subjectId).toBe("sub_math");
   });
 });
 
@@ -130,6 +158,24 @@ describe("hasDuplicateAttendance", () => {
         excludeRecordId: "rec-1",
       }),
     ).toBe(false);
+  });
+
+  it("matches a legacy record by its stored subjectId", async () => {
+    mockedDb.collection.mockReturnValue({
+      where: jest.fn().mockReturnThis(),
+      get: jest.fn(async () => ({
+        docs: [
+          { id: "legacy-1", data: () => ({ studentUid: "s1", date: "2024-03-10", subjectId: "sub_math" }) },
+        ],
+      })),
+    });
+    expect(
+      await hasDuplicateAttendance({ studentUid: "s1", date: "2024-03-10", subjectId: "sub_math" }),
+    ).toBe(true);
+    // Without a subject filter the legacy record still matches by student+date.
+    expect(
+      await hasDuplicateAttendance({ studentUid: "s1", date: "2024-03-10" }),
+    ).toBe(true);
   });
 
   it("filters by subjectId when provided", async () => {

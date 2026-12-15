@@ -329,7 +329,7 @@ export const AssignmentsPage = () => {
           </Select>
         </div>
         <p style={{ color: 'var(--muted)', fontSize: 12.5, margin: 0 }}>
-          Assignments control which students and subjects a teacher can see. A teacher can have
+          Assignments control which students a teacher can see. A teacher can have
           multiple trade and batch assignments.
         </p>
       </Modal>

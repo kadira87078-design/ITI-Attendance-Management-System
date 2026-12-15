@@ -150,7 +150,10 @@ export const studentService = {
     });
   },
 
-  async deleteStudent(id) {
+  async deleteStudent(id, hard = false) {
+    if (hard) {
+      return callFunction('deleteStudent', { studentUid: id });
+    }
     return callFunction('softDeleteStudent', { studentUid: id });
   },
 
@@ -158,7 +161,7 @@ export const studentService = {
   // trusted backend (same transport as other privileged operations).
   // `students` rows are pre-validated by the import UI; the backend
   // re-validates everything and returns per-row results.
-  async importStudents(students) {
+  async importStudents(students, mode = 'create') {
     if (!BACKEND_API_URL) {
       const err = new Error(
         'Bulk import requires the trusted backend service. Configure VITE_BACKEND_API_URL.'
@@ -166,7 +169,10 @@ export const studentService = {
       err.code = 'failed-precondition';
       throw err;
     }
-    return callFunction('importStudents', { students });
+    return callFunction('importStudents', {
+      students,
+      ...(mode === 'upsert' ? { mode } : {})
+    });
   },
 
   // Teacher-to-Principal student addition workflow (trusted backend).

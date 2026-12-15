@@ -20,8 +20,10 @@ import { buildCredentialText } from '../../../utils/credentials';
 import {
   buildImportPreview,
   buildImportTemplateRows,
+  buildSingleImportPreview,
   buildStudentExportRows,
-  parseCsvText
+  parseCsvText,
+  parsePastedRow
 } from '../../../utils/studentImport';
 
 const PAGE_SIZE = 25;
@@ -42,6 +44,12 @@ const emptyValues = {
   admissionDate: '',
   parentGuardianName: '',
   parentGuardianPhone: ''
+};
+
+const emptySingleValues = {
+  ...emptyValues,
+  email: '',
+  deviceUserId: ''
 };
 
 export const StudentsPage = () => {
@@ -67,6 +75,7 @@ export const StudentsPage = () => {
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(emptyValues);
   const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleteHard, setDeleteHard] = useState(false);
   const [formError, setFormError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   // Credentials for the immediate post-creation confirmation only. The
@@ -79,6 +88,10 @@ export const StudentsPage = () => {
   const [importResults, setImportResults] = useState(null);
   const [importBusy, setImportBusy] = useState(false);
   const [importError, setImportError] = useState('');
+  const [importTab, setImportTab] = useState('single');
+  const [singleForm, setSingleForm] = useState(emptySingleValues);
+  const [pasteText, setPasteText] = useState('');
+  const [importUpsert, setImportUpsert] = useState(false);
   const importFileRef = useRef(null);
 
   const today = todayKey();
@@ -172,6 +185,66 @@ export const StudentsPage = () => {
       ),
     [batches, form.tradeId]
   );
+
+  const singleBatchOptions = useMemo(
+    () =>
+      batches.filter(
+        (batch) => !singleForm.tradeId || !batch.tradeId || batch.tradeId === singleForm.tradeId
+      ),
+    [batches, singleForm.tradeId]
+  );
+
+  // The single-student tab validates through the same preview pipeline as
+  // a one-row file, so Ready/Invalid/Duplicate behaviour always matches.
+  const singlePreview = useMemo(
+    () => buildSingleImportPreview(singleForm, { trades, batches }),
+    [singleForm, trades, batches]
+  );
+
+  const applyPastedRow = () => {
+    const parsed = parsePastedRow(pasteText);
+    if (!Object.values(parsed).some((value) => String(value).trim() !== '')) {
+      setImportError('Paste one row first: tab-separated values from Excel/Sheets, or a CSV row, in column order Name, Roll Number, Trade, Batch, Status, Username, Email, Device User ID, Phone, Address, Date of Birth, Admission Date, Parent/Guardian Name, Parent/Guardian Phone.');
+      return;
+    }
+    setImportError('');
+    const normKey = (value) => String(value ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+    setSingleForm((current) => {
+      const next = { ...current };
+      for (const [field, value] of Object.entries(parsed)) {
+        if (String(value).trim() === '') continue;
+        if (field === 'tradeId') {
+          const match = trades.find(
+            (trade) =>
+              normKey(trade.code) === normKey(value) ||
+              normKey(trade.tradeName) === normKey(value) ||
+              normKey(trade.name) === normKey(value) ||
+              normKey(trade.fullName) === normKey(value)
+          );
+          next.tradeId = match ? match.code : value;
+        } else if (field === 'batchId') {
+          const match = batches.find(
+            (batch) => normKey(batch.id) === normKey(value) || normKey(batch.name) === normKey(value)
+          );
+          next.batchId = match ? match.id : value;
+        } else if (field === 'status') {
+          const upper = String(value).trim().toUpperCase();
+          next.status = ['ACTIVE', 'INACTIVE', 'SUSPENDED'].includes(upper)
+            ? upper.charAt(0) + upper.slice(1).toLowerCase()
+            : value;
+        } else if (field === 'rollNumber') {
+          next.rollNumber = String(value).toUpperCase();
+        } else if (field === 'username') {
+          next.username = String(value).toLowerCase();
+        } else {
+          next[field] = value;
+        }
+      }
+      // If the pasted batch belongs to another trade, prefer the pasted
+      // trade/batch pair as-is; the preview reports any mismatch.
+      return next;
+    });
+  };
 
   const openCreate = () => {
     const firstTrade = trades[0]?.code || '';
@@ -287,9 +360,14 @@ export const StudentsPage = () => {
     if (!deleteTarget) return;
     setSubmitting(true);
     try {
-      await studentService.deleteStudent(deleteTarget.uid);
+      await studentService.deleteStudent(deleteTarget.uid, deleteHard);
       setDeleteTarget(null);
-      setNotice(`Student ${deleteTarget.name} was soft-deleted and their sign-in account disabled.`);
+      setDeleteHard(false);
+      if (deleteHard) {
+        setNotice(`Student ${deleteTarget.name} was permanently deleted. All associated data removed.`);
+      } else {
+        setNotice(`Student ${deleteTarget.name} was soft-deleted and their sign-in account disabled.`);
+      }
       load();
     } catch (err) {
       setNotice(err.message || 'Could not delete the student.');
@@ -352,6 +430,10 @@ export const StudentsPage = () => {
 
   const openImport = () => {
     setShowImport(true);
+    setImportTab('single');
+    setSingleForm(emptySingleValues);
+    setPasteText('');
+    setImportUpsert(false);
     setImportPreview(null);
     setImportResults(null);
     setImportError('');
@@ -369,8 +451,18 @@ export const StudentsPage = () => {
         const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array' });
         const sheet = workbook.Sheets[workbook.SheetNames[0]];
         rows = XLSX.utils
-          .sheet_to_json(sheet, { header: 1, defval: '' })
-          .map((row) => row.map((value) => String(value ?? '')));
+          .sheet_to_json(sheet, { header: 1, defval: '', raw: true })
+          .map((row) =>
+            row.map((value) => {
+              // Real XLSX date cells arrive as Date objects with raw:true;
+              // format them as YYYY-MM-DD instead of a locale string.
+              if (value instanceof Date && !Number.isNaN(value.getTime())) {
+                const pad = (n) => String(n).padStart(2, '0');
+                return `${value.getUTCFullYear()}-${pad(value.getUTCMonth() + 1)}-${pad(value.getUTCDate())}`;
+              }
+              return String(value ?? '');
+            })
+          );
       } else {
         rows = parseCsvText(await file.text());
       }
@@ -403,12 +495,16 @@ export const StudentsPage = () => {
   };
 
   const confirmImport = async () => {
-    if (!importPreview?.readyStudents.length) return;
+    const activePreview = importTab === 'single' ? singlePreview : importPreview;
+    if (!activePreview?.readyStudents.length) return;
     setImportBusy(true);
     setImportError('');
     try {
-      const students = importPreview.readyStudents.map(({ rowNumber, ...student }) => student);
-      const result = await studentService.importStudents(students);
+      const students = activePreview.readyStudents.map(({ rowNumber, ...student }) => student);
+      const result = await studentService.importStudents(
+        students,
+        importUpsert ? 'upsert' : 'create'
+      );
       setImportResults(result);
       load();
     } catch (err) {
@@ -427,7 +523,7 @@ export const StudentsPage = () => {
       );
     const ready = importPreview?.readyStudents || [];
     (importResults?.results || [])
-      .filter((result) => result.status !== 'created')
+      .filter((result) => result.status !== 'created' && result.status !== 'updated')
       .forEach((result) =>
         rows.push([
           result.rowNumber ?? ready[result.index]?.rowNumber ?? '',
@@ -501,6 +597,7 @@ export const StudentsPage = () => {
                     aria-label={`Delete ${row.name}`}
                     onClick={(e) => {
                       e.stopPropagation();
+                      setDeleteHard(false);
                       setDeleteTarget(row);
                     }}
                   >
@@ -915,46 +1012,256 @@ export const StudentsPage = () => {
               <Button
                 variant="primary"
                 onClick={confirmImport}
-                disabled={importBusy || !importPreview?.readyStudents.length}
+                disabled={
+                  importBusy ||
+                  !(importTab === 'single' ? singlePreview : importPreview)?.readyStudents.length
+                }
               >
                 {importBusy
                   ? 'Importing…'
-                  : `Import ${importPreview?.summary.ready || 0} students`}
+                  : importTab === 'single'
+                    ? importUpsert
+                      ? 'Update student'
+                      : 'Create student'
+                    : `Import ${importPreview?.summary.ready || 0} students`}
               </Button>
             </>
           )
         }
       >
-        <p style={{ color: 'var(--muted)', fontSize: 12.5, marginTop: 0 }}>
-          CSV or XLSX with columns <strong>Name, Roll Number, Trade, Batch</strong> (optional
-          Status, Email, Device User ID). Trade accepts a trade code or name; Batch accepts a
-          batch ID or name. If an Email column is present it must contain valid addresses; the
-          login email itself is generated from the roll number. Accounts are provisioned by the
-          trusted backend; created students must use “Forgot password” before first sign-in.
-        </p>
-        <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
-          <Button onClick={downloadTemplateCsv}>Download CSV template</Button>
-          <Button onClick={downloadTemplateExcel}>Download Excel template</Button>
+        <div style={{ display: 'flex', gap: 8, marginBottom: 12 }} role="tablist" aria-label="Import type">
+          <Button
+            variant={importTab === 'single' ? 'primary' : undefined}
+            onClick={() => { setImportTab('single'); setImportError(''); }}
+            aria-selected={importTab === 'single'}
+          >
+            Single student
+          </Button>
+          <Button
+            variant={importTab === 'file' ? 'primary' : undefined}
+            onClick={() => { setImportTab('file'); setImportError(''); }}
+            aria-selected={importTab === 'file'}
+          >
+            File (bulk)
+          </Button>
         </div>
-        {(!trades.length || !batches.length) && (
-          <div className="error-banner" role="alert" style={{ marginBottom: 12 }}>
-            {!trades.length &&
-              'No trades exist yet. Create trades on the Trades page before importing. '}
-            {!batches.length &&
-              'No batches exist yet. Create batches on the Batches page before importing.'}
+
+        <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', marginBottom: 12, fontSize: 13.5 }}>
+          <input
+            type="checkbox"
+            checked={importUpsert}
+            onChange={(e) => setImportUpsert(e.target.checked)}
+            style={{ marginTop: 2 }}
+          />
+          <span>
+            Update the student if the roll number already exists
+            <span style={{ display: 'block', color: 'var(--muted)', fontSize: 12.5 }}>
+              Warning: with this on, an existing roll number updates the current details
+              (only fields filled in here) instead of being reported as a duplicate. The roll
+              number, student ID and login email are never changed.
+            </span>
+          </span>
+        </label>
+
+        {importTab === 'single' && (
+          <div>
+            <Input
+              label="Full name"
+              name="single-name"
+              value={singleForm.name}
+              onChange={(e) => setSingleForm({ ...singleForm, name: e.target.value })}
+              placeholder="Student name"
+            />
+            <div className="form-row">
+              <Input
+                label="Roll number"
+                name="single-rollNumber"
+                value={singleForm.rollNumber}
+                onChange={(e) => setSingleForm({ ...singleForm, rollNumber: e.target.value.toUpperCase() })}
+                placeholder="e.g. RACS-001"
+              />
+              <Select
+                label="Trade"
+                name="single-tradeId"
+                value={singleForm.tradeId}
+                onChange={(e) => setSingleForm({ ...singleForm, tradeId: e.target.value, batchId: '' })}
+              >
+                <option value="">Select trade</option>
+                {trades.map((trade) => (
+                  <option key={trade.code} value={trade.code}>
+                    {trade.code} — {trade.name}
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <div className="form-row">
+              <Select
+                label="Batch"
+                name="single-batchId"
+                value={singleForm.batchId}
+                onChange={(e) => setSingleForm({ ...singleForm, batchId: e.target.value })}
+              >
+                <option value="">Select batch</option>
+                {singleBatchOptions.map((batch) => (
+                  <option key={batch.id} value={batch.id}>
+                    {batch.name}
+                  </option>
+                ))}
+              </Select>
+              <Select
+                label="Status"
+                name="single-status"
+                value={singleForm.status}
+                onChange={(e) => setSingleForm({ ...singleForm, status: e.target.value })}
+              >
+                <option>Active</option>
+                <option>Inactive</option>
+                <option>Suspended</option>
+              </Select>
+            </div>
+            <div className="form-row">
+              <Input
+                label="Username (optional)"
+                name="single-username"
+                value={singleForm.username}
+                onChange={(e) => setSingleForm({ ...singleForm, username: e.target.value.toLowerCase() })}
+                placeholder="Derived from roll if blank"
+              />
+              <Input
+                label="Email (optional)"
+                name="single-email"
+                type="email"
+                value={singleForm.email}
+                onChange={(e) => setSingleForm({ ...singleForm, email: e.target.value })}
+                placeholder="Optional contact email"
+              />
+            </div>
+            <div className="form-row">
+              <Input
+                label="Device user ID (optional, eTimeTrackLite)"
+                name="single-deviceUserId"
+                value={singleForm.deviceUserId}
+                onChange={(e) => setSingleForm({ ...singleForm, deviceUserId: e.target.value })}
+                placeholder="eTimeTrackLite user ID"
+              />
+              <Input
+                label="Phone (optional)"
+                name="single-phone"
+                value={singleForm.phone}
+                onChange={(e) => setSingleForm({ ...singleForm, phone: e.target.value })}
+                placeholder="Phone number"
+              />
+            </div>
+            <Input
+              label="Address (optional)"
+              name="single-address"
+              value={singleForm.address}
+              onChange={(e) => setSingleForm({ ...singleForm, address: e.target.value })}
+              placeholder="Home address"
+            />
+            <div className="form-row">
+              <Input
+                label="Date of birth (optional)"
+                name="single-dateOfBirth"
+                type="date"
+                value={singleForm.dateOfBirth}
+                onChange={(e) => setSingleForm({ ...singleForm, dateOfBirth: e.target.value })}
+              />
+              <Input
+                label="Admission date (optional)"
+                name="single-admissionDate"
+                type="date"
+                value={singleForm.admissionDate}
+                onChange={(e) => setSingleForm({ ...singleForm, admissionDate: e.target.value })}
+              />
+            </div>
+            <div className="form-row">
+              <Input
+                label="Parent/Guardian name (optional)"
+                name="single-parentGuardianName"
+                value={singleForm.parentGuardianName}
+                onChange={(e) => setSingleForm({ ...singleForm, parentGuardianName: e.target.value })}
+                placeholder="Guardian name"
+              />
+              <Input
+                label="Parent/Guardian phone (optional)"
+                name="single-parentGuardianPhone"
+                value={singleForm.parentGuardianPhone}
+                onChange={(e) => setSingleForm({ ...singleForm, parentGuardianPhone: e.target.value })}
+                placeholder="Guardian phone"
+              />
+            </div>
+
+            <div style={{ marginTop: 12 }}>
+              <label htmlFor="single-paste-row">Paste a row from Excel/Sheets (or CSV)</label>
+              <textarea
+                id="single-paste-row"
+                className="input"
+                rows={2}
+                value={pasteText}
+                onChange={(e) => setPasteText(e.target.value)}
+                placeholder="Name ⇥ Roll Number ⇥ Trade ⇥ Batch ⇥ Status ⇥ Username ⇥ Email ⇥ Device User ID ⇥ Phone ⇥ Address ⇥ Date of Birth ⇥ Admission Date ⇥ Parent/Guardian Name ⇥ Parent/Guardian Phone"
+              />
+              <Button onClick={applyPastedRow} style={{ marginTop: 8 }}>
+                Fill form from pasted row
+              </Button>
+            </div>
+
+            {singlePreview.entries.length > 0 && (
+              <div style={{ marginTop: 14 }}>
+                <p style={{ margin: '0 0 8px' }}>
+                  <strong>Check:</strong>{' '}
+                  {singlePreview.entries[0].previewStatus === 'ready'
+                    ? 'Ready'
+                    : singlePreview.entries[0].reason}
+                </p>
+              </div>
+            )}
+            <p style={{ color: 'var(--muted)', fontSize: 12.5, margin: '8px 0 0' }}>
+              The login email is generated from the roll number by the backend
+              (student-&lt;roll&gt;@iti.edu). The temporary password is not shown; the student
+              must use “Forgot password” before first sign-in.
+            </p>
           </div>
         )}
-        <div>
-          <label htmlFor="student-import-file">Student file (.csv or .xlsx)</label>
-          <input
-            ref={importFileRef}
-            id="student-import-file"
-            type="file"
-            accept=".csv,.xlsx"
-            className="input"
-            onChange={(e) => parseImportFile(e.target.files?.[0])}
-          />
-        </div>
+
+        {importTab === 'file' && (
+          <>
+            <p style={{ color: 'var(--muted)', fontSize: 12.5, marginTop: 0 }}>
+              CSV or XLSX with columns <strong>Name, Roll Number, Trade, Batch</strong> (optional
+              Status, Username, Email, Device User ID, Phone, Address, Date of Birth, Admission
+              Date, Parent/Guardian Name, Parent/Guardian Phone). Trade accepts a trade code or
+              name; Batch accepts a batch ID or name. Dates accept YYYY-MM-DD, DD-MM-YYYY or
+              DD/MM/YYYY. If an Email column is present it must contain valid addresses; the
+              login email itself is generated from the roll number. Accounts are provisioned by
+              the trusted backend; created students must use “Forgot password” before first
+              sign-in.
+            </p>
+            <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
+              <Button onClick={downloadTemplateCsv}>Download CSV template</Button>
+              <Button onClick={downloadTemplateExcel}>Download Excel template</Button>
+            </div>
+            {(!trades.length || !batches.length) && (
+              <div className="error-banner" role="alert" style={{ marginBottom: 12 }}>
+                {!trades.length &&
+                  'No trades exist yet. Create trades on the Trades page before importing. '}
+                {!batches.length &&
+                  'No batches exist yet. Create batches on the Batches page before importing.'}
+              </div>
+            )}
+            <div>
+              <label htmlFor="student-import-file">Student file (.csv or .xlsx)</label>
+              <input
+                ref={importFileRef}
+                id="student-import-file"
+                type="file"
+                accept=".csv,.xlsx"
+                className="input"
+                onChange={(e) => parseImportFile(e.target.files?.[0])}
+              />
+            </div>
+          </>
+        )}
         {importBusy && (
           <p style={{ color: 'var(--muted)', fontSize: 12.5, margin: '8px 0 0' }}>
             Importing… on first use the free backend may take up to a minute to wake up. Please
@@ -1004,10 +1311,38 @@ export const StudentsPage = () => {
             <p style={{ margin: '0 0 8px' }}>
               <strong>Import complete:</strong> {importResults.summary?.total ?? 0} processed ·{' '}
               {importResults.summary?.created ?? 0} created ·{' '}
+              {importResults.summary?.updated ?? 0} updated ·{' '}
               {importResults.summary?.duplicate ?? 0} duplicate ·{' '}
               {importResults.summary?.invalid ?? 0} invalid ·{' '}
               {importResults.summary?.failed ?? 0} failed
             </p>
+            {(importResults.results || [])
+              .filter((result) => result.status === 'created' || result.status === 'updated')
+              .map((result, idx) => (
+                <p key={`ok-${result.index ?? idx}`} style={{ margin: '0 0 6px' }}>
+                  <strong>
+                    {result.status === 'created' ? 'Created' : 'Updated'}:{' '}
+                    {result.rollNumber}
+                  </strong>
+                  {' · Login: '}
+                  {result.email || result.username || '—'}
+                  {(result.uid || result.rollNumber) && (
+                    <>
+                      {' · '}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowImport(false);
+                          navigate(`/students/${result.uid || result.rollNumber}`);
+                        }}
+                        style={{ textDecoration: 'underline' }}
+                      >
+                        View student
+                      </button>
+                    </>
+                  )}
+                </p>
+              ))}
             <div style={{ maxHeight: 260, overflowY: 'auto' }}>
               <table style={{ width: '100%', fontSize: 13, borderCollapse: 'collapse' }}>
                 <thead>
@@ -1047,11 +1382,24 @@ export const StudentsPage = () => {
 
       <Modal
         open={!!deleteTarget}
-        onClose={() => !submitting && setDeleteTarget(null)}
+        onClose={() => {
+          if (!submitting) {
+            setDeleteTarget(null);
+            setDeleteHard(false);
+          }
+        }}
         title="Delete student"
         footer={
           <>
-            <Button onClick={() => setDeleteTarget(null)} disabled={submitting}>Cancel</Button>
+            <Button
+              onClick={() => {
+                setDeleteTarget(null);
+                setDeleteHard(false);
+              }}
+              disabled={submitting}
+            >
+              Cancel
+            </Button>
             <Button variant="danger" onClick={confirmDelete} disabled={submitting}>
               <Trash2 size={14} style={{ verticalAlign: -2 }} /> {submitting ? 'Deleting…' : 'Delete'}
             </Button>
@@ -1059,8 +1407,29 @@ export const StudentsPage = () => {
         }
       >
         <p style={{ margin: 0 }}>
-          Soft-delete <strong>{deleteTarget?.name}</strong> ({deleteTarget?.rollNumber})? The record
-          is kept for audit, marked inactive, and the sign-in account is disabled.
+          <label style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <input
+              type="checkbox"
+              checked={deleteHard}
+              onChange={(e) => setDeleteHard(e.target.checked)}
+              style={{ marginRight: 8 }}
+            />
+            <span>
+              {deleteHard ? (
+                <>
+                  Permanently delete <strong>{deleteTarget?.name}</strong> ({deleteTarget?.rollNumber})?
+                  <br />
+                  <strong style={{ color: 'var(--danger)' }}>This cannot be undone.</strong> All student data,
+                  attendance records, device registrations, and the sign-in account will be removed.
+                </>
+              ) : (
+                <>
+                  Soft-delete <strong>{deleteTarget?.name}</strong> ({deleteTarget?.rollNumber})? The record
+                  is kept for audit, marked inactive, and the sign-in account is disabled.
+                </>
+              )}
+            </span>
+          </label>
         </p>
       </Modal>
     </div>

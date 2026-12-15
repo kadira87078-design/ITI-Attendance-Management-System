@@ -44,7 +44,6 @@ const mapRecord = (record) => ({
   date: recordDate(record),
   status: fromAttendanceStatus(record.status),
   backendStatus: record.status,
-  subjectId: record.subjectId || '',
   markedBy: record.markedBy || '',
   classGroupId: record.classGroupId || null,
   notes: record.notes || ''
@@ -251,16 +250,19 @@ export const attendanceService = {
     const absent = rows.filter((row) => row.status === 'Absent').length;
     const late = rows.filter((row) => row.status === 'Late').length;
     const holiday = rows.filter((row) => row.status === 'Holiday').length;
+    const leave = rows.filter((row) => row.status === 'Leave').length;
+    const unrecorded = rows.filter((row) => row.status === 'No record').length;
     const percent = total === 0 ? 0 : Math.round((present / total) * 1000) / 10;
     return {
       total,
       present,
       absent,
       late,
-      leave: 0,
+      leave,
       holiday,
+      unrecorded,
       percent,
-      hasRecords: present + absent + late > 0
+      hasRecords: present + absent + late + leave > 0
     };
   }
 };
