@@ -8,7 +8,7 @@
 import { onCall } from "firebase-functions/v2/https";
 import { HttpsError } from "firebase-functions/v2/https";
 import { adminDb } from "../utils/admin";
-import { getCallerUser, requireTeacherOrAbove } from "../utils/authz";
+import { getCallerUser, requireRole } from "../utils/authz";
 import { hasPermission } from "../utils/permissions";
 import { logAudit, AuditAction } from "../utils/auditLogger";
 
@@ -34,7 +34,7 @@ export const validateStudentCard = onCall<ValidateStudentCardRequest>(
     }
 
     const caller = await getCallerUser(request.auth.uid);
-    requireTeacherOrAbove(caller);
+    requireRole(caller, ["ADMIN", "PRINCIPAL", "TEACHER"]);
 
     if (!hasPermission(caller.role, "iot:read-devices")) {
       throw new HttpsError("permission-denied", "Insufficient permissions.");

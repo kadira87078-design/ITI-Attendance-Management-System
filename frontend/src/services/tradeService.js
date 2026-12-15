@@ -49,7 +49,7 @@ export const tradeService = {
     try {
       const role = await getSessionRole();
       let tradesQuery = collection(db, 'trades');
-      if (role === 'principal' && status) {
+      if ((role === 'principal' || role === 'admin') && status) {
         tradesQuery = query(tradesQuery, where('status', '==', status));
       }
       const snapshot = await getDocs(tradesQuery);
@@ -74,7 +74,7 @@ export const tradeService = {
           });
         }
       };
-      if (role === 'principal') {
+      if (role === 'principal' || role === 'admin') {
         await countForTrades(listedTradeIds);
       } else if (role === 'teacher') {
         const scope = await getTeacherScopeIds(getSessionUid());

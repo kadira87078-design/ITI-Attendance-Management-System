@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowUpRight, AirVent, Wrench, Zap, CircuitBoard, ArrowUpFromLine, MonitorSmartphone, Plus, Pencil, Power } from 'lucide-react';
+import { ArrowUpRight, AirVent, Wrench, Zap, CircuitBoard, ArrowUpFromLine, MonitorSmartphone, Plus, Pencil, Power, Download } from 'lucide-react';
 import { useAuth } from '../../../app/providers/AuthProvider';
 import { useHolidays } from '../../../contexts/HolidayContext';
 import { reportService } from '../../../services/reportService';
@@ -11,6 +11,7 @@ import { Input, Select } from '../../../components/common/Input';
 import { Loader } from '../../../components/common/Loader';
 import { StatusPill } from '../../../components/common/StatusPill';
 import { todayKey } from '../../../utils/dateUtils';
+import { downloadTradeCredentials } from '../../../services/credentialExport';
 
 const ICONS = {
   RAC: AirVent,
@@ -59,6 +60,42 @@ export const TradesPage = () => {
   const canCreate = can('trade.create');
   const canEdit = can('trade.edit');
   const canDelete = can('trade.delete');
+  const canExportCredentials = can('credentials.export');
+  const [credBusy, setCredBusy] = useState('');
+  const [showTeacherCredModal, setShowTeacherCredModal] = useState(false);
+  const [teacherCredTradeCode, setTeacherCredTradeCode] = useState('');
+
+  const onDownloadCredentials = async (kind, trade, event) => {
+    if (event) event.stopPropagation();
+    setCredBusy(`${trade.code}:${kind}`);
+    try {
+      const count = await downloadTradeCredentials(kind, trade.code);
+      setNotice(
+        `${kind === 'teacher' ? 'Teacher' : 'Student'} credentials downloaded for ${trade.code} (${count} row(s)). The password column shows the configured initial-password policy.`
+      );
+    } catch (err) {
+      setNotice(err.message || 'Could not download credentials.');
+    } finally {
+      setCredBusy('');
+    }
+  };
+
+  // Teacher credentials live in the page header (left of "Add trade"): the
+  // export itself remains per-trade, so the header button opens a trade
+  // picker and then reuses the exact same download path as before.
+  const openTeacherCredModal = () => {
+    setTeacherCredTradeCode((current) =>
+      current && trades.some((t) => t.code === current) ? current : trades[0]?.code || ''
+    );
+    setShowTeacherCredModal(true);
+  };
+
+  const confirmTeacherCredDownload = async () => {
+    const trade = trades.find((t) => t.code === teacherCredTradeCode);
+    if (!trade) return;
+    setShowTeacherCredModal(false);
+    await onDownloadCredentials('teacher', trade);
+  };
   const today = todayKey();
 
   const load = useCallback(async () => {
@@ -174,10 +211,23 @@ export const TradesPage = () => {
             {isTeacher && myTrades.length ? ` · Showing your trade: ${myTrades.join(', ')}` : ''}
           </p>
         </div>
-        {canCreate && (
-          <Button variant="primary" onClick={openCreate}>
-            <Plus size={15} /> Add trade
-          </Button>
+        {(canExportCredentials || canCreate) && (
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            {canExportCredentials && (
+              <Button
+                onClick={openTeacherCredModal}
+                disabled={credBusy === `${teacherCredTradeCode}:teacher`}
+                aria-label="Get Teacher Credentials"
+              >
+                <Download size={15} /> Get Teacher Credentials
+              </Button>
+            )}
+            {canCreate && (
+              <Button variant="primary" onClick={openCreate}>
+                <Plus size={15} /> Add trade
+              </Button>
+            )}
+          </div>
         )}
       </div>
 
@@ -236,8 +286,8 @@ export const TradesPage = () => {
               <div style={{ marginTop: 6 }}>
                 <StatusPill status={trade.status} />
               </div>
-              {(canEdit || canDelete) && (
-                <div style={{ display: 'flex', gap: 6, marginTop: 12 }} onClick={(e) => e.stopPropagation()}>
+              {(canEdit || canDelete || canExportCredentials) && (
+                <div style={{ display: 'flex', gap: 6, marginTop: 12, flexWrap: 'wrap' }} onClick={(e) => e.stopPropagation()}>
                   {canEdit && (
                     <button type="button" className="btn btn-sm" aria-label={`Edit ${trade.code}`} onClick={(e) => openEdit(trade, e)}>
                       <Pencil size={13} /> Edit
@@ -256,12 +306,60 @@ export const TradesPage = () => {
                       <Power size={13} /> Deactivate
                     </button>
                   )}
+                  {canExportCredentials && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      aria-label={`Download student credentials for ${trade.code}`}
+                      disabled={credBusy === `${trade.code}:student`}
+                      onClick={(e) => onDownloadCredentials('student', trade, e)}
+                    >
+                      Student credentials
+                    </button>
+                  )}
                 </div>
               )}
             </div>
           );
         })}
       </div>
+
+      <Modal
+        open={showTeacherCredModal}
+        onClose={() => setShowTeacherCredModal(false)}
+        title="Get Teacher Credentials"
+        footer={
+          <>
+            <Button onClick={() => setShowTeacherCredModal(false)}>Cancel</Button>
+            <Button
+              variant="primary"
+              onClick={confirmTeacherCredDownload}
+              disabled={!teacherCredTradeCode || credBusy === `${teacherCredTradeCode}:teacher`}
+            >
+              <Download size={15} /> Download
+            </Button>
+          </>
+        }
+      >
+        <Select
+          label="Trade"
+          name="teacherCredTrade"
+          value={teacherCredTradeCode}
+          onChange={(e) => setTeacherCredTradeCode(e.target.value)}
+        >
+          <option value="">Select trade</option>
+          {trades.map((trade) => (
+            <option key={trade.code} value={trade.code}>
+              {trade.code} — {trade.name}
+            </option>
+          ))}
+        </Select>
+        {!trades.length && (
+          <p style={{ color: 'var(--muted)', fontSize: 12.5, margin: '8px 0 0' }}>
+            No trades available yet. Add a trade first.
+          </p>
+        )}
+      </Modal>
 
       <Modal
         open={showForm}

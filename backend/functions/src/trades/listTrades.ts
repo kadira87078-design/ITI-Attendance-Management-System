@@ -51,7 +51,7 @@ export const listTrades = onCall<ListTradesRequest>(
     }
 
     let query: FirebaseFirestore.Query = adminDb.collection("trades");
-    if (caller.role === "PRINCIPAL" && status) {
+    if ((caller.role === "PRINCIPAL" || caller.role === "ADMIN") && status) {
       query = query.where("status", "==", status);
     }
 

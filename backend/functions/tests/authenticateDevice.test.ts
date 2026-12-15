@@ -20,7 +20,7 @@ const mockedDb = adminDb as unknown as { collection: jest.Mock };
 
 const auditAddMock = jest.fn(async () => ({ id: "audit-1" }));
 
-function mockCaller(role: "PRINCIPAL" | "TEACHER" | "STUDENT", active = true) {
+function mockCaller(role: "ADMIN" | "PRINCIPAL" | "TEACHER" | "STUDENT", active = true) {
   mockedAuth.getUser.mockResolvedValue({
     uid: "caller-1",
     email: "caller@iti.edu",
@@ -65,7 +65,7 @@ describe("authenticateDevice", () => {
     ).rejects.toThrow("Authentication required.");
   });
 
-  it("rejects non-principal callers", async () => {
+  it("rejects non-admin callers", async () => {
     mockCaller("TEACHER");
     await expect(
       authenticateDevice.run(requestWith({ deviceId: "dev1", deviceKey: "expected-key" })),
@@ -73,7 +73,7 @@ describe("authenticateDevice", () => {
   });
 
   it("rejects unregistered devices", async () => {
-    mockCaller("PRINCIPAL");
+    mockCaller("ADMIN");
     mockedDb.collection.mockImplementation((path: string) => {
       if (path === "device_registrations") {
         return {
@@ -102,14 +102,14 @@ describe("authenticateDevice", () => {
   });
 
   it("rejects deactivated devices", async () => {
-    mockCaller("PRINCIPAL", false);
+    mockCaller("ADMIN", false);
     await expect(
       authenticateDevice.run(requestWith({ deviceId: "dev1", deviceKey: "expected-key" })),
     ).rejects.toThrow("deactivated");
   });
 
   it("rejects invalid device keys and audits the failure", async () => {
-    mockCaller("PRINCIPAL");
+    mockCaller("ADMIN");
     await expect(
       authenticateDevice.run(requestWith({ deviceId: "dev1", deviceKey: "wrong-key" })),
     ).rejects.toThrow("Invalid device key");
@@ -122,7 +122,7 @@ describe("authenticateDevice", () => {
   });
 
   it("returns a session token on success and audits it", async () => {
-    mockCaller("PRINCIPAL");
+    mockCaller("ADMIN");
     const result = await authenticateDevice.run(
       requestWith({ deviceId: "dev1", deviceKey: "expected-key" }),
     );

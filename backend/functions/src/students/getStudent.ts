@@ -9,7 +9,7 @@ import * as admin from "firebase-admin";
 import { onCall } from "firebase-functions/v2/https";
 import { HttpsError } from "firebase-functions/v2/https";
 import { adminDb } from "../utils/admin";
-import { getCallerUser, requirePrincipal, requireTeacherOrAbove } from "../utils/authz";
+import { getCallerUser } from "../utils/authz";
 import { hasPermission } from "../utils/permissions";
 
 export interface StudentRecord {
@@ -49,7 +49,7 @@ export const getStudent = onCall<{ studentUid: string }>(
 
     const data = studentDoc.data() as StudentRecord;
 
-    // Check permissions: PRINCIPAL can read all, STUDENT can read own, TEACHER within scope
+    // Check permissions: ADMIN/PRINCIPAL can read all, STUDENT can read own, TEACHER within scope
     if (caller.role === "STUDENT") {
       if (data.uid !== caller.uid) {
         throw new HttpsError(
@@ -77,7 +77,7 @@ export const getStudent = onCall<{ studentUid: string }>(
         );
       }
     }
-    // PRINCIPAL can read all - no additional check needed
+    // ADMIN/PRINCIPAL can read all - no additional check needed
 
     return data;
   },

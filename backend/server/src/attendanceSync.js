@@ -29,6 +29,9 @@ const MAX_RECORDS_PER_BATCH = 500;
 const MAX_PUNCHES_PER_RECORD = 64;
 const MAX_MAPPING_IDS = 1000;
 const SYNC_PURPOSE = "EXCEL_SYNC";
+const STUDENT_MASTER_SYNC_PURPOSE = "STUDENT_MASTER_SYNC";
+const MAX_STUDENT_MASTER_ROWS = 200;
+const STUDENT_MASTER_STATUSES = ["ACTIVE", "INACTIVE", "SUSPENDED"];
 const SYNC_HEADER_DEVICE_ID = "x-sync-device-id";
 const SYNC_HEADER_KEY = "x-sync-key";
 const PUNCH_DIRECTIONS = new Set(["IN", "OUT"]);
@@ -365,7 +368,7 @@ function headerValue(headers, name) {
  * Throws HttpError("unauthenticated" | "permission-denied") on failure. The
  * error messages do not reveal whether a device id exists.
  */
-async function authenticateSyncDevice(ctx, db, deps = {}) {
+async function authenticateSyncDevice(ctx, db, deps = {}, requiredPurpose = SYNC_PURPOSE) {
   const { HttpError } = deps;
   if (!HttpError) {
     throw new Error("authenticateSyncDevice requires HttpError.");
@@ -392,8 +395,8 @@ async function authenticateSyncDevice(ctx, db, deps = {}) {
 
   const data = doc.data() || {};
   const purpose = String(data.purpose || data.type || "");
-  if (purpose !== SYNC_PURPOSE) {
-    throw new HttpError("permission-denied", "This device is not authorized to sync attendance.");
+  if (purpose !== requiredPurpose) {
+    throw new HttpError("permission-denied", "This device is not authorized for this operation.");
   }
   if (data.isActive !== true) {
     throw new HttpError("permission-denied", "This sync device is deactivated.");
@@ -1085,6 +1088,482 @@ async function previewStudentMapping({ db, machineUserIds }) {
   };
 }
 
+// ---------------------------------------------------------------------------
+// Student Master synchronization (dedicated STUDENT_MASTER_SYNC purpose)
+// ---------------------------------------------------------------------------
+//
+// Two operations share one resolve/validate core:
+//   previewStudentMasterSync — read-only plan (created/updated/unchanged/...)
+//   syncStudentMaster        — applies the same plan (max 200 rows/request)
+//
+// Authorization is dual, mirroring processMachineAttendance: either a
+// registered device whose purpose is STUDENT_MASTER_SYNC (attendance
+// devices are NOT silently accepted), or a PRINCIPAL Bearer caller.
+// Students are matched ONLY by normalized rollNumber (unique); deviceUserId
+// conflicts and UID-guard mismatches are ambiguous. Name is never a key.
+// Attendance records are never read or written here.
+
+const MASTER_OPTIONAL_STRING_FIELDS = [
+  "phone",
+  "address",
+  "parentGuardianName",
+  "parentGuardianPhone",
+];
+const MASTER_OPTIONAL_DATE_FIELDS = ["dateOfBirth", "admissionDate"];
+
+function validateStudentMasterRow(row) {
+  const errors = [];
+  if (!row || typeof row !== "object" || Array.isArray(row)) {
+    return { ok: false, errors: ["Student row must be an object."] };
+  }
+  if ("password" in row || "confirmPassword" in row) {
+    errors.push("Passwords are not accepted in student master rows.");
+  }
+
+  const name = typeof row.name === "string" ? row.name.trim() : "";
+  if (!name) errors.push("Name is required.");
+
+  const rollNumber =
+    typeof row.rollNumber === "string" ? row.rollNumber.trim().toUpperCase() : "";
+  if (!rollNumber) errors.push("Roll number is required.");
+
+  const tradeId = typeof row.tradeId === "string" ? row.tradeId.trim() : "";
+  if (!tradeId) errors.push("Trade ID is required.");
+
+  const batchId = typeof row.batchId === "string" ? row.batchId.trim() : "";
+  if (!batchId) errors.push("Batch ID is required.");
+
+  let status;
+  if (row.status !== undefined && row.status !== null && String(row.status).trim() !== "") {
+    status = String(row.status).trim().toUpperCase();
+    if (!STUDENT_MASTER_STATUSES.includes(status)) {
+      errors.push(`Invalid status. Allowed values: ${STUDENT_MASTER_STATUSES.join(", ")}.`);
+    }
+  }
+
+  // deviceUserId: undefined = keep current, null = clear, string = set.
+  let deviceUserId;
+  if (row.deviceUserId === null) {
+    deviceUserId = null;
+  } else if (row.deviceUserId !== undefined && String(row.deviceUserId).trim() !== "") {
+    if (typeof row.deviceUserId !== "string") {
+      errors.push("Device user ID must be a string.");
+    } else {
+      deviceUserId = row.deviceUserId.trim();
+    }
+  }
+
+  let username;
+  if (row.username !== undefined && row.username !== null && String(row.username).trim() !== "") {
+    username = String(row.username).trim().toLowerCase();
+    if (!/^[a-z0-9._-]{3,32}$/.test(username)) {
+      errors.push("Invalid username. Use 3-32 lowercase letters, numbers, dot, underscore or hyphen.");
+    }
+  }
+
+  let email;
+  if (row.email !== undefined && row.email !== null && String(row.email).trim() !== "") {
+    email = String(row.email).trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      errors.push("Invalid email address.");
+    }
+  }
+
+  const optional = {};
+  for (const field of MASTER_OPTIONAL_STRING_FIELDS) {
+    if (row[field] !== undefined && row[field] !== null) {
+      if (typeof row[field] !== "string") {
+        errors.push(`${field} must be a string.`);
+      } else if (row[field].trim() !== "") {
+        optional[field] = row[field].trim();
+      }
+    }
+  }
+  for (const field of MASTER_OPTIONAL_DATE_FIELDS) {
+    if (row[field] !== undefined && row[field] !== null && String(row[field]).trim() !== "") {
+      const v = String(row[field]).trim();
+      if (!isValidDateString(v)) {
+        errors.push(`${field} must be a valid YYYY-MM-DD date.`);
+      } else {
+        optional[field] = v;
+      }
+    }
+  }
+
+  let studentUidGuard;
+  if (row.studentUid !== undefined && row.studentUid !== null && String(row.studentUid).trim() !== "") {
+    studentUidGuard = String(row.studentUid).trim();
+  }
+
+  if (errors.length > 0) return { ok: false, errors };
+  return {
+    ok: true,
+    value: {
+      name,
+      rollNumber,
+      tradeId,
+      batchId,
+      ...(status !== undefined ? { status } : {}),
+      ...(deviceUserId !== undefined ? { deviceUserId } : {}),
+      ...(username !== undefined ? { username } : {}),
+      ...(email !== undefined ? { email } : {}),
+      ...optional,
+      ...(studentUidGuard !== undefined ? { studentUid: studentUidGuard } : {}),
+    },
+  };
+}
+
+async function resolveStudentMasterRow(db, auth, value) {
+  const rollSnap = await db
+    .collection("students")
+    .where("rollNumber", "==", value.rollNumber)
+    .limit(2)
+    .get();
+  const rollDocs = (rollSnap && rollSnap.docs) || [];
+  if (rollDocs.length > 1) {
+    return { action: "ambiguous", reason: "Multiple students share this roll number." };
+  }
+  const existingDoc = rollDocs.length === 1 ? rollDocs[0] : null;
+  const existingData = existingDoc ? existingDoc.data() || {} : null;
+
+  if (value.studentUid && (!existingDoc || existingDoc.id !== value.studentUid)) {
+    return {
+      action: "ambiguous",
+      reason: "Student UID in the row does not match the student with this roll number.",
+    };
+  }
+
+  if (value.deviceUserId) {
+    const devSnap = await db
+      .collection("students")
+      .where("deviceUserId", "==", value.deviceUserId)
+      .limit(2)
+      .get();
+    const devDocs = (devSnap && devSnap.docs) || [];
+    const others = devDocs.filter((doc) => !existingDoc || doc.id !== existingDoc.id);
+    if (others.length > 0 || devDocs.length > 1) {
+      return {
+        action: "ambiguous",
+        reason: "Device user ID is already assigned to another student.",
+      };
+    }
+  }
+
+  const tradeSnap = await db.collection("trades").doc(value.tradeId.toUpperCase()).get();
+  if (!tradeSnap.exists) {
+    return { action: "invalid", reason: "Specified trade does not exist." };
+  }
+  const canonicalTradeId = tradeSnap.id;
+  const batchSnap = await db.collection("batches").doc(value.batchId).get();
+  if (!batchSnap.exists) {
+    return { action: "invalid", reason: "Specified batch does not exist." };
+  }
+  const batchData = batchSnap.data() || {};
+  if (batchData.tradeId && String(batchData.tradeId).toUpperCase() !== String(canonicalTradeId).toUpperCase()) {
+    return { action: "invalid", reason: "Batch does not belong to the selected trade." };
+  }
+
+  if (value.username) {
+    const userSnap = await db
+      .collection("users")
+      .where("username", "==", value.username)
+      .limit(2)
+      .get();
+    const clash = ((userSnap && userSnap.docs) || []).some(
+      (doc) => !existingDoc || doc.id !== existingDoc.id,
+    );
+    if (clash) {
+      return { action: "duplicate", reason: "Username is already taken by another user." };
+    }
+  }
+
+  if (!existingDoc) {
+    if (value.email && auth && typeof auth.getUserByEmail === "function") {
+      try {
+        await auth.getUserByEmail(value.email);
+        return { action: "duplicate", reason: "An account with this email already exists." };
+      } catch (err) {
+        if (!err || err.code !== "auth/user-not-found") {
+          // Non-not-found lookup failures must not block a create attempt;
+          // provisioning re-checks and maps its own errors.
+        }
+      }
+    }
+    return { action: "create" };
+  }
+
+  if (value.email && existingData.email && value.email !== existingData.email) {
+    return { action: "invalid", reason: "Email changes are not supported by student master sync." };
+  }
+
+  const updates = {};
+  const changedFields = [];
+  const consider = (field, next) => {
+    if (next !== undefined && next !== (existingData[field] ?? undefined)) {
+      updates[field] = next;
+      changedFields.push(field);
+    }
+  };
+  consider("name", value.name);
+  consider("tradeId", canonicalTradeId);
+  consider("batchId", value.batchId);
+  if (value.status !== undefined) consider("status", value.status);
+  if (value.deviceUserId !== undefined) consider("deviceUserId", value.deviceUserId);
+  if (value.username !== undefined) consider("username", value.username);
+  for (const field of [...MASTER_OPTIONAL_STRING_FIELDS, ...MASTER_OPTIONAL_DATE_FIELDS]) {
+    if (value[field] !== undefined) consider(field, value[field]);
+  }
+
+  return {
+    action: changedFields.length > 0 ? "update" : "unchanged",
+    studentUid: existingDoc.id,
+    existingData,
+    updates,
+    changedFields,
+  };
+}
+
+async function processStudentMasterRows({
+  db,
+  auth,
+  provisionStudent,
+  audit,
+  now,
+  actor,
+  rows,
+  preview,
+}) {
+  if (!Array.isArray(rows) || rows.length === 0) {
+    const err = new Error("At least one student row is required.");
+    err.code = "invalid-argument";
+    throw err;
+  }
+  if (rows.length > MAX_STUDENT_MASTER_ROWS) {
+    const err = new Error(`Maximum ${MAX_STUDENT_MASTER_ROWS} students per request.`);
+    err.code = "invalid-argument";
+    throw err;
+  }
+
+  const clock = typeof now === "function" ? now : () => new Date();
+  const auditLog = typeof audit === "function" ? audit : async () => {};
+  const summary = {
+    created: 0,
+    updated: 0,
+    unchanged: 0,
+    duplicate: 0,
+    invalid: 0,
+    ambiguous: 0,
+    failed: 0,
+  };
+  const results = [];
+  const seenRolls = new Set();
+  const seenUsernames = new Set();
+  const seenDevices = new Set();
+
+  for (let index = 0; index < rows.length; index += 1) {
+    const raw = rows[index];
+    const echoRoll =
+      raw && typeof raw.rollNumber === "string"
+        ? raw.rollNumber.trim()
+        : raw && raw.rollNumber !== null && raw.rollNumber !== undefined
+          ? String(raw.rollNumber).trim()
+          : "";
+
+    const validation = validateStudentMasterRow(raw);
+    if (!validation.ok) {
+      summary.invalid += 1;
+      results.push({ index, rollNumber: echoRoll, status: "invalid", reason: validation.errors.join(" ") });
+      continue;
+    }
+    const value = validation.value;
+
+    if (seenRolls.has(value.rollNumber)) {
+      summary.duplicate += 1;
+      results.push({ index, rollNumber: echoRoll, status: "duplicate", reason: "Duplicate roll number within file." });
+      continue;
+    }
+    seenRolls.add(value.rollNumber);
+    if (value.username) {
+      if (seenUsernames.has(value.username)) {
+        summary.duplicate += 1;
+        results.push({ index, rollNumber: echoRoll, status: "duplicate", reason: "Duplicate username within file." });
+        continue;
+      }
+      seenUsernames.add(value.username);
+    }
+    if (value.deviceUserId) {
+      if (seenDevices.has(value.deviceUserId)) {
+        summary.duplicate += 1;
+        results.push({ index, rollNumber: echoRoll, status: "duplicate", reason: "Duplicate device user ID within file." });
+        continue;
+      }
+      seenDevices.add(value.deviceUserId);
+    }
+
+    let resolved;
+    try {
+      resolved = await resolveStudentMasterRow(db, auth, value);
+    } catch (err) {
+      summary.failed += 1;
+      results.push({ index, rollNumber: echoRoll, status: "failed", reason: (err && err.message) || "Failed to resolve student row." });
+      continue;
+    }
+
+    if (resolved.action === "ambiguous" || resolved.action === "duplicate" || resolved.action === "invalid") {
+      summary[resolved.action] += 1;
+      results.push({ index, rollNumber: echoRoll, status: resolved.action, reason: resolved.reason });
+      continue;
+    }
+
+    if (resolved.action === "unchanged") {
+      summary.unchanged += 1;
+      results.push({ index, rollNumber: echoRoll, status: "unchanged", uid: resolved.studentUid });
+      continue;
+    }
+
+    if (resolved.action === "create") {
+      if (preview) {
+        summary.created += 1;
+        results.push({ index, rollNumber: echoRoll, status: "created", planned: true });
+        continue;
+      }
+      try {
+        const created = await provisionStudent(actor.provisionCaller, value, {
+          checkTradeBatchExists: true,
+          useProvidedCredentials: false,
+        });
+        summary.created += 1;
+        results.push({ index, rollNumber: created.rollNumber || echoRoll, status: "created", uid: created.uid });
+      } catch (err) {
+        const code = (err && err.code) || "unknown";
+        const message = (err && err.message) || "Failed to create student.";
+        if (code === "already-exists") {
+          summary.duplicate += 1;
+          results.push({ index, rollNumber: echoRoll, status: "duplicate", reason: message });
+        } else if (code === "invalid-argument" || code === "not-found") {
+          summary.invalid += 1;
+          results.push({ index, rollNumber: echoRoll, status: "invalid", reason: message });
+        } else {
+          summary.failed += 1;
+          results.push({ index, rollNumber: echoRoll, status: "failed", reason: message });
+        }
+      }
+      continue;
+    }
+
+    // action === "update"
+    if (preview) {
+      summary.updated += 1;
+      results.push({
+        index,
+        rollNumber: echoRoll,
+        status: "updated",
+        planned: true,
+        uid: resolved.studentUid,
+        changedFields: resolved.changedFields,
+      });
+      continue;
+    }
+
+    try {
+      const timestamp = clock();
+      const studentRef = db.collection("students").doc(resolved.studentUid);
+      await studentRef.update({ ...resolved.updates, updatedAt: timestamp });
+
+      const userSyncFields = ["name", "username", "phone", "address", "status"].filter(
+        (field) => field in resolved.updates,
+      );
+      if (userSyncFields.length > 0) {
+        try {
+          const userRef = db.collection("users").doc(resolved.studentUid);
+          const userSnap = await userRef.get();
+          if (userSnap.exists) {
+            const userUpdates = { updatedAt: timestamp };
+            for (const field of userSyncFields) userUpdates[field] = resolved.updates[field];
+            await userRef.update(userUpdates);
+          }
+        } catch {
+          // Student doc is authoritative; users mirror is best-effort here
+          // (provisioning/status handlers keep them consistent on create).
+        }
+      }
+
+      if (resolved.updates.status !== undefined && auth && typeof auth.updateUser === "function") {
+        try {
+          await auth.updateUser(resolved.studentUid, { disabled: resolved.updates.status !== "ACTIVE" });
+        } catch {
+          // Best-effort like softDeleteStudent: the stored status governs.
+        }
+      }
+
+      try {
+        await auditLog({
+          actorUid: actor.actorUid,
+          targetUid: resolved.studentUid,
+          action: "STUDENT_MASTER_SYNCED",
+          details: {
+            rollNumber: value.rollNumber,
+            changedFields: resolved.changedFields,
+            deviceId: actor.deviceId || null,
+          },
+        });
+      } catch {
+        // Audit is best effort and must never fail a sync row.
+      }
+
+      summary.updated += 1;
+      results.push({
+        index,
+        rollNumber: echoRoll,
+        status: "updated",
+        uid: resolved.studentUid,
+        changedFields: resolved.changedFields,
+      });
+    } catch (err) {
+      summary.failed += 1;
+      results.push({ index, rollNumber: echoRoll, status: "failed", reason: (err && err.message) || "Failed to update student." });
+    }
+  }
+
+  return {
+    success: true,
+    preview: Boolean(preview),
+    total: rows.length,
+    ...summary,
+    results,
+  };
+}
+
+async function authenticateStudentMaster(ctx, db, deps = {}) {
+  const { HttpError } = deps;
+  if (!HttpError) throw new Error("authenticateStudentMaster requires HttpError.");
+  const headers = ctx && ctx.req ? ctx.req.headers : null;
+  const hasDeviceHeaders =
+    String(headerValue(headers, SYNC_HEADER_DEVICE_ID) || "").trim() !== "" ||
+    String(headerValue(headers, SYNC_HEADER_KEY) || "").trim() !== "";
+  if (hasDeviceHeaders) {
+    const device = await authenticateSyncDevice(ctx, db, { HttpError }, STUDENT_MASTER_SYNC_PURPOSE);
+    return {
+      deviceId: device.deviceId,
+      actorUid: `device:${device.deviceId}`,
+      provisionCaller: { uid: `device:${device.deviceId}`, role: "PRINCIPAL" },
+    };
+  }
+  if (ctx && ctx.hasBearerToken && typeof ctx.requirePrincipal === "function") {
+    const caller = await ctx.requirePrincipal();
+    return { deviceId: null, actorUid: caller.uid, provisionCaller: caller };
+  }
+  throw new HttpError(
+    "unauthenticated",
+    "Student master sync credentials are required (X-Sync-Device-Id and X-Sync-Key, or a PRINCIPAL Bearer token).",
+  );
+}
+
+function studentMasterRowsFrom(ctx) {
+  const data = (ctx && ctx.data) || {};
+  return data.rows !== undefined ? data.rows : data.students;
+}
+
 /**
  * Builds the production handler. handlers.js calls this with the Admin SDK
  * handle; tests call it with an in-memory Firestore fake.
@@ -1112,11 +1591,43 @@ function createPreviewSyncMappingHandler({ db, HttpError }) {
   };
 }
 
+function createStudentMasterSyncHandler({ db, auth, audit, HttpError, now, provisionStudent }) {
+  return async function syncStudentMaster(ctx) {
+    const actor = await authenticateStudentMaster(ctx, db, { HttpError });
+    return processStudentMasterRows({
+      db,
+      auth,
+      provisionStudent,
+      audit,
+      now,
+      actor,
+      rows: studentMasterRowsFrom(ctx),
+      preview: false,
+    });
+  };
+}
+
+function createPreviewStudentMasterSyncHandler({ db, auth, HttpError }) {
+  return async function previewStudentMasterSync(ctx) {
+    const actor = await authenticateStudentMaster(ctx, db, { HttpError });
+    return processStudentMasterRows({
+      db,
+      auth,
+      actor,
+      rows: studentMasterRowsFrom(ctx),
+      preview: true,
+    });
+  };
+}
+
 module.exports = {
   SYNC_STATUSES,
   MAX_RECORDS_PER_BATCH,
   MAX_MAPPING_IDS,
   SYNC_PURPOSE,
+  STUDENT_MASTER_SYNC_PURPOSE,
+  MAX_STUDENT_MASTER_ROWS,
+  STUDENT_MASTER_STATUSES,
   SYNC_HEADER_DEVICE_ID,
   SYNC_HEADER_KEY,
   sha256Hex,
@@ -1132,4 +1643,10 @@ module.exports = {
   processSyncBatch,
   createSyncAttendanceHandler,
   createPreviewSyncMappingHandler,
+  validateStudentMasterRow,
+  resolveStudentMasterRow,
+  processStudentMasterRows,
+  authenticateStudentMaster,
+  createStudentMasterSyncHandler,
+  createPreviewStudentMasterSyncHandler,
 };

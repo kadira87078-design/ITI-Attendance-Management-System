@@ -149,11 +149,11 @@ function makeBatchesQuery(): MockBatchesQuery {
   return query;
 }
 
-function mockPrincipalCaller() {
+function mockAdminCaller() {
   mockedAuth.getUser.mockResolvedValue({
-    uid: "principal-1",
-    email: "principal@iti.edu",
-    customClaims: { role: "PRINCIPAL" },
+    uid: "admin-1",
+    email: "admin@iti.edu",
+    customClaims: { role: "ADMIN" },
   } as any);
   batchStore = new Map([[SEED_BATCH_ID, seedBatchData()]]);
   batchesDocGetMock = jest.fn(async () =>
@@ -226,7 +226,7 @@ function mockPrincipalCaller() {
           get: jest.fn(async () => ({
             exists: true,
             id,
-            data: () => ({ uid: id, role: "PRINCIPAL", status: "ACTIVE" }),
+            data: () => ({ uid: id, role: "ADMIN", status: "ACTIVE" }),
           })),
         })),
       };
@@ -238,13 +238,13 @@ function mockPrincipalCaller() {
   });
 }
 
-function requestWith(data: any, authUid: string | null = "principal-1") {
+function requestWith(data: any, authUid: string | null = "admin-1") {
   return { auth: authUid == null ? null : { uid: authUid }, data } as any;
 }
 
 beforeEach(() => {
   jest.clearAllMocks();
-  mockPrincipalCaller();
+  mockAdminCaller();
   batchesDocRefMock?.set.mockClear();
 });
 
@@ -272,8 +272,8 @@ describe("Batches - Cloud Functions", () => {
       );
     });
 
-    it("creates batch successfully with PRINCIPAL", async () => {
-      mockPrincipalCaller();
+    it("creates batch successfully with ADMIN", async () => {
+      mockAdminCaller();
 
       const result = await createBatch.run(
         requestWith({
@@ -291,7 +291,7 @@ describe("Batches - Cloud Functions", () => {
       expect(result.status).toBe("ACTIVE");
       expect(batchStore.has("BATCH_ONE")).toBe(true);
       expect(auditLogAddMock).toHaveBeenCalledWith(
-        expect.objectContaining({ actorUid: "principal-1" }),
+        expect.objectContaining({ actorUid: "admin-1" }),
       );
     });
 
@@ -359,7 +359,7 @@ describe("Batches - Cloud Functions", () => {
       ).rejects.toThrow("Authentication required.");
     });
 
-    it("allows PRINCIPAL to update batch", async () => {
+    it("allows ADMIN to update batch", async () => {
       const result = await updateBatch.run(
         requestWith({
           batchId: "BATCH1",

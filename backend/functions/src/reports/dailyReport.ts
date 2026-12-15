@@ -14,7 +14,7 @@
 import { onCall } from "firebase-functions/v2/https";
 import { HttpsError } from "firebase-functions/v2/https";
 import { adminDb } from "../utils/admin";
-import { getCallerUser, requireTeacherOrAbove } from "../utils/authz";
+import { getCallerUser, requireRole } from "../utils/authz";
 import { logAudit, AuditAction } from "../utils/auditLogger";
 import { chunk } from "../utils/scopes";
 import { isValidDateString } from "../utils/dates";
@@ -34,6 +34,7 @@ export interface DailyReportResponse {
   present: number;
   absent: number;
   late: number;
+  halfDay: number;
   unmarked: number;
   records: Array<{
     recordId: string;
@@ -86,7 +87,7 @@ export const dailyReport = onCall<DailyReportRequest>(
     }
 
     const caller = await getCallerUser(request.auth.uid);
-    requireTeacherOrAbove(caller);
+    requireRole(caller, ["ADMIN", "PRINCIPAL", "TEACHER"]);
 
     const { date } = request.data ?? ({} as DailyReportRequest);
 
@@ -102,7 +103,7 @@ export const dailyReport = onCall<DailyReportRequest>(
     let records: AttendanceRow[];
     if (scope.studentUids.length > 0) {
       records = await queryForStudents(date, scope.studentUids);
-    } else if (caller.role === "PRINCIPAL" && scope.requestedScopeId) {
+    } else if ((caller.role === "PRINCIPAL" || caller.role === "ADMIN") && scope.requestedScopeId) {
       // Legacy compatibility: records may carry a classGroupId even when the
       // student document cannot be resolved.
       const snapshot = await adminDb
@@ -126,10 +127,12 @@ export const dailyReport = onCall<DailyReportRequest>(
     let present = 0;
     let absent = 0;
     let late = 0;
+    let halfDay = 0;
     for (const record of records) {
       if (record.status === "PRESENT") present += 1;
       else if (record.status === "ABSENT") absent += 1;
       else if (record.status === "LATE") late += 1;
+      else if (record.status === "HALF_DAY") halfDay += 1;
     }
 
     const markedStudents = new Set(records.map((record) => record.studentUid));
@@ -158,6 +161,7 @@ export const dailyReport = onCall<DailyReportRequest>(
       present,
       absent,
       late,
+      halfDay,
       unmarked,
       records,
     };

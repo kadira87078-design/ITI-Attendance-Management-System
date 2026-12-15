@@ -36,7 +36,7 @@ The integration reuses the current attendance model instead of inventing one:
 | Machine source | `source: "MACHINE"`, `markedBy: "device:<id>"` |
 | Student identity | `students/{uid}` with unique `rollNumber` and optional `deviceUserId` |
 | Student account | `users/{uid}` with role `STUDENT` (not used for matching) |
-| Duplicate rule | one record per student/date/subject |
+| Duplicate rule | one record per student/date (deterministic `{studentUid}_{date}` id) |
 | Device auth | `device_registrations` + SHA-256 key hash |
 
 ### Phase 2 schema additions (additive only)
@@ -353,6 +353,108 @@ The punch sample deliberately includes:
 - two punches for `ESSL-1002`,
 - one punch for `ITI2024003` (In `09:00`, no invented Out).
 
+### Student Master export (read-only)
+
+`generate_student_master.py` exports the current roster from the backend
+into a timestamped workbook under `student_master_exports/` (sheets:
+`StudentMaster`, `README`, `Reference_Trades_Batches`). It authenticates as
+a signed-in user — set `ITI_USER_TOKEN`, or `ITI_USER_EMAIL` +
+`ITI_USER_PASSWORD` (PRINCIPAL for the full roster) in `.env`/environment;
+credentials are never printed. It pages through `listStudents` until
+complete and never writes to Firestore:
+
+```powershell
+python generate_student_master.py
+```
+
+### Daily Attendance Excel sync (Excel → Firestore)
+
+`generate_daily_attendance.py` creates a blank daily template from the
+live roster (`daily_attendance_exports/DailyAttendance_<date>_<timestamp>.xlsx`,
+sheets `DailyAttendance` + `README`; one row per student with Date filled,
+In-Time/Out-Time/Status blank). Fill the times/status, then import with
+`daily_attendance_sync.py`, which validates rows, previews student identity
+via `previewStudentMapping` (and Trade/Batch against the roster when
+principal credentials are configured), shows a summary, asks for `YES`
+confirmation, and syncs via the existing `syncAttendance` endpoint:
+
+```powershell
+cd attendance-sync
+python generate_daily_attendance.py --date 2026-12-22
+
+# Dry-run: validate + identity preview only, zero writes, writes a report.
+python daily_attendance_sync.py --excel daily_attendance_exports\DailyAttendance_2026-12-22_YYYY-MM-DD_HHMMSS.xlsx --dry-run
+
+# Live sync (asks for YES; --yes skips the prompt):
+python daily_attendance_sync.py --excel daily_attendance_exports\DailyAttendance_2026-12-22_YYYY-MM-DD_HHMMSS.xlsx
+```
+
+- Attendance is stored once per student per day; rerunning is safe
+  (backend returns `duplicate` for already-synced punch sets).
+- A row with neither times nor Status is invalid; `ABSENT` rows must have
+  no times; blank Status with times derives `PRESENT`.
+- Reports (Summary + RowResults) are written to
+  `daily_attendance_reports/` by default (`--report` to override).
+- Exit codes: `0` clean/cancelled, `1` workbook/config error, `2` transient
+  backend failure, `3` row issues, `4` authentication rejected.
+
+### Individual Student Excel exports (Firestore → Excel, read-only)
+
+`export_student_excels.py` generates one workbook per student under
+`individual_student_exports/` (`Student_<RollNumber>_<StudentName>.xlsx`,
+sheets: `StudentProfile`, `AttendanceHistory` sorted by date, `Summary`),
+plus an `export_summary.xlsx` index. Re-exporting regenerates files from
+fresh Firestore data (no appended/duplicate rows) and never writes to
+Firestore. Attendance percentage = `(Present + 0.5 × Half Day) / Total
+Records × 100`; days with no record are not counted as absent.
+
+```powershell
+cd attendance-sync
+python export_student_excels.py --all                          # active students
+python export_student_excels.py --all --include-inactive       # incl. INACTIVE/SUSPENDED
+python export_student_excels.py --roll ITI2024001              # one student by roll number
+python export_student_excels.py --uid demoStuA0001             # one student by Student UID
+python export_student_excels.py --all --dry-run                # plan only, creates no files
+```
+
+Authentication uses the same signed-in PRINCIPAL user as the Student
+Master export (`ITI_USER_TOKEN`, or `ITI_USER_EMAIL`/`ITI_USER_PASSWORD`);
+the backend `listStudents` + `getStudentAttendanceHistory` callables
+enforce role/trade scope server-side.
+
+### Student Master Excel sync (Excel → Firestore)
+
+`student_master_sync.py` imports a generated StudentMaster workbook back
+into Firestore via the dedicated `STUDENT_MASTER_SYNC` device purpose
+(register a separate device document, e.g. `master-pc-demo`, for this —
+attendance devices are rejected). Attendance records are never touched,
+students missing from the workbook are never deactivated/deleted, and
+rows are matched **only** by Roll Number (never by name).
+
+Workflow — preview first, then confirm, then sync:
+
+```powershell
+cd attendance-sync
+# 1) Dry-run: validate + backend preview only, zero Firestore writes.
+python student_master_sync.py --excel student_master_exports\StudentMaster_YYYY-MM-DD_HHMMSS.xlsx --dry-run --device-id master-pc-demo
+
+# 2) Live sync: shows the preview, then asks you to type YES.
+python student_master_sync.py --excel student_master_exports\StudentMaster_YYYY-MM-DD_HHMMSS.xlsx --device-id master-pc-demo
+
+# Non-interactive equivalent: add --yes instead of typing YES.
+```
+
+- Credentials come from `.env` (`ITI_BACKEND_URL`, `ITI_SYNC_DEVICE_ID`,
+  `ITI_SYNC_KEY`) or `--device-id`/`--key` flags; values are never printed.
+- Records are sent in chunks of at most 200 (backend limit); there are no
+  blind automatic retries — a transport failure stops the run (exit 2) and
+  rerunning is safe because the backend matches by roll number.
+- Every run writes an Excel report to `student_master_reports/` with a
+  `Summary` sheet (created/updated/unchanged/duplicate/invalid/ambiguous/
+  failed) and `RowResults` (row, roll number, name, result, reason, UID).
+- Exit codes: `0` clean or cancelled, `1` workbook/config error,
+  `2` transient backend failure, `3` row issues present, `4` auth rejected.
+
 ---
 
 ## 5. Running
@@ -616,6 +718,40 @@ python sync_attendance.py --excel sample_punches.xlsx   # nothing new
 
 ---
 
+### Attendance reports (Excel, read-only)
+
+`generate_attendance_reports.py` builds timestamped workbooks under
+`attendance_reports/` from Firestore data via the backend
+(`listStudents` roster + `getAttendanceReportData` range endpoint /
+`getStudentAttendanceHistory`). Sign in as a PRINCIPAL for the full
+institute, a TEACHER for only assigned trades/batches, or a STUDENT for
+only their own records (enforced server-side):
+
+```powershell
+cd attendance-sync
+python generate_attendance_reports.py --daily --date 2026-12-22
+python generate_attendance_reports.py --monthly --month 12 --year 2026
+python generate_attendance_reports.py --student-roll ITI2024001
+python generate_attendance_reports.py --student-uid demoStuA0001 --from 2026-12-01 --to 2026-12-31
+python generate_attendance_reports.py --daily --date 2026-12-22 --dry-run
+```
+
+- Daily workbook: `DailyAttendance` (records present that date),
+  `Summary`, `MissingAttendance` (active students with **no** record —
+  never counted as ABSENT), `TradeSummary`, `BatchSummary`, `README`.
+- Monthly workbook: `MonthlySummary`, `StudentWiseSummary` (every roster
+  student, zero-record students included), `TradeSummary`, `BatchSummary`,
+  `README`.
+- Individual workbook: `StudentProfile`, `AttendanceHistory`, `Summary`,
+  `README` (historical snapshots preserved; inactive students included).
+- Attendance Percentage = `(Present + 0.5 × Half Day) / Total Records × 100`
+  over actual records only — missing days are never ABSENT and no
+  working-day calendar is assumed. `--dry-run` fetches and summarizes
+  without creating any files. Report generation performs zero Firestore
+  writes.
+
+---
+
 ## 8. Known limitations
 
 - **No real eSSL workbook has been tested.** All Phase 3 layouts are synthetic.
@@ -638,9 +774,9 @@ python sync_attendance.py --excel sample_punches.xlsx   # nothing new
   group, and a combined date+time cell must agree with any explicit date).
 - There is no automatic `LATE`/`HALF_DAY` policy; an explicit `Status` column
   is used, otherwise `PRESENT`. That policy needs the college's shift timings.
-- One record per student/date/subject. Different subjects split the day into
-  separate records; if the machine exports no subject, the whole day is one
-  record.
+- One record per student per day (subjects are not part of the daily
+  attendance model; any subject column in an export is ignored for
+  identity and storage).
 - Updates only append punches (strict superset). A correction that removes or
   changes an existing punch is ignored and needs an administrator.
 - There is no device-registration UI yet; the sync device document is created

@@ -31,7 +31,7 @@ import {
   Role,
   USER_STATUSES,
 } from "../utils/permissions";
-import { getCallerUser, requirePrincipal } from "../utils/authz";
+import { getCallerUser, requireAdmin } from "../utils/authz";
 import { logAudit, AuditAction } from "../utils/auditLogger";
 
 export interface CreateUserRequest {
@@ -81,7 +81,7 @@ export const createUser = onCall<CreateUserRequest>(
     }
 
     const caller = await getCallerUser(request.auth.uid);
-    requirePrincipal(caller);
+    requireAdmin(caller);
 
     // ------------------------------------------------------------------
     // 2. Validate input. Never trust frontend-supplied roles beyond the

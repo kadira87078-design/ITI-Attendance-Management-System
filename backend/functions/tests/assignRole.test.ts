@@ -25,12 +25,12 @@ const mockedDb = adminDb as unknown as { collection: jest.Mock };
 const auditLogAddMock = jest.fn(async () => ({ id: "audit-1" }));
 const targetDocUpdateMock = jest.fn(async () => undefined);
 
-function mockCallerPrincipal() {
+function mockAdminCaller() {
   mockedAuth.getUser.mockImplementation((uid: string) =>
     Promise.resolve({
       uid,
       email: `${uid}@iti.edu`,
-      customClaims: { role: uid === "principal-1" ? "PRINCIPAL" : "STUDENT" },
+      customClaims: { role: uid === "admin-1" ? "ADMIN" : "STUDENT" },
     } as any),
   );
   mockedDb.collection.mockImplementation((path: string) => {
@@ -42,7 +42,7 @@ function mockCallerPrincipal() {
         get: jest.fn(async () => ({
           exists: true,
           id,
-          data: () => ({ role: id === "principal-1" ? "PRINCIPAL" : "STUDENT", status: "ACTIVE" }),
+          data: () => ({ role: id === "admin-1" ? "ADMIN" : "STUDENT", status: "ACTIVE" }),
           ref: {
             update: targetDocUpdateMock,
           },
@@ -52,7 +52,7 @@ function mockCallerPrincipal() {
   });
 }
 
-function requestWith(data: any, authUid: string | null = "principal-1") {
+function requestWith(data: any, authUid: string | null = "admin-1") {
   return { auth: authUid == null ? null : { uid: authUid }, data } as any;
 }
 
@@ -61,7 +61,7 @@ describe("assignRole", () => {
     jest.clearAllMocks();
     auditLogAddMock.mockClear();
     targetDocUpdateMock.mockClear();
-    mockCallerPrincipal();
+    mockAdminCaller();
   });
 
   it("rejects unauthenticated requests", async () => {
@@ -83,7 +83,7 @@ describe("assignRole", () => {
 
   it("rejects self role modification", async () => {
     await expect(
-      assignRole.run(requestWith({ targetUid: "principal-1", role: "STUDENT" })),
+      assignRole.run(requestWith({ targetUid: "admin-1", role: "STUDENT" })),
     ).rejects.toThrow("your own role");
   });
 
@@ -107,11 +107,11 @@ describe("assignRole", () => {
         );
       }
       // Caller (principal-1) should have PRINCIPAL role
-      if (uid === "principal-1") {
+      if (uid === "admin-1") {
         return Promise.resolve({
           uid,
           email: `${uid}@iti.edu`,
-          customClaims: { role: "PRINCIPAL" },
+          customClaims: { role: "ADMIN" },
         } as any);
       }
       return Promise.resolve({
@@ -136,10 +136,10 @@ describe("assignRole", () => {
         return {
           doc: jest.fn((id: string) => ({
             get: jest.fn(async () => ({
-              exists: id === "principal-1",
+              exists: id === "admin-1",
               id,
               data: () =>
-                id === "principal-1" ? { role: "PRINCIPAL", status: "ACTIVE" } : {},
+                id === "admin-1" ? { role: "ADMIN", status: "ACTIVE" } : {},
             })),
           })),
         };
@@ -168,7 +168,7 @@ describe("assignRole", () => {
     );
     expect(auditLogAddMock).toHaveBeenCalledWith(
       expect.objectContaining({
-        actorUid: "principal-1",
+        actorUid: "admin-1",
         targetUid: "target-1",
         action: "ROLE_ASSIGNED",
       }),

@@ -13,13 +13,15 @@ export const ROLE_LABEL = {
 };
 
 /**
- * The backend stores roles as PRINCIPAL / TEACHER / STUDENT. The frontend uses
- * lower-case route roles. ADMIN is retained only for legacy UI checks; it is
- * never issued by the backend.
+ * The backend stores roles as ADMIN / PRINCIPAL / TEACHER / STUDENT. The
+ * frontend uses lower-case route roles. ADMIN is the highest role;
+ * PRINCIPAL is read-only management (enforced again on the backend).
  */
 export const normalizeRole = (role) => {
   if (!role || typeof role !== 'string') return null;
   switch (role.trim().toUpperCase()) {
+    case 'ADMIN':
+      return 'admin';
     case 'PRINCIPAL':
       return 'principal';
     case 'TEACHER':
@@ -33,6 +35,8 @@ export const normalizeRole = (role) => {
 
 export const toBackendRole = (role) => {
   switch (role) {
+    case 'admin':
+      return 'ADMIN';
     case 'principal':
       return 'PRINCIPAL';
     case 'teacher':

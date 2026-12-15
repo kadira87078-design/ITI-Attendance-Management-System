@@ -92,7 +92,15 @@ export function requirePrincipal(user: AppUser | null): asserts user is AppUser 
 }
 
 export function requirePrincipalOrAbove(user: AppUser | null): asserts user is AppUser {
-  requireRole(user, ["PRINCIPAL"]);
+  requireRole(user, ["ADMIN", "PRINCIPAL"]);
+}
+
+export function requireAdmin(user: AppUser | null): asserts user is AppUser {
+  requireRole(user, ["ADMIN"]);
+}
+
+export function requireAdminOrTeacher(user: AppUser | null): asserts user is AppUser {
+  requireRole(user, ["ADMIN", "TEACHER"]);
 }
 
 export function requireTeacherOrAbove(user: AppUser | null): asserts user is AppUser {
@@ -100,5 +108,5 @@ export function requireTeacherOrAbove(user: AppUser | null): asserts user is App
 }
 
 export function requireAnyAuthenticated(user: AppUser | null): asserts user is AppUser {
-  requireRole(user, ["PRINCIPAL", "TEACHER", "STUDENT"]);
+  requireRole(user, ["ADMIN", "PRINCIPAL", "TEACHER", "STUDENT"]);
 }

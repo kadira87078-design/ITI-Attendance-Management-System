@@ -9,7 +9,7 @@ import * as admin from "firebase-admin";
 import { onCall } from "firebase-functions/v2/https";
 import { HttpsError } from "firebase-functions/v2/https";
 import { adminDb } from "../utils/admin";
-import { getCallerUser, requirePrincipal } from "../utils/authz";
+import { getCallerUser, requireAdmin } from "../utils/authz";
 import { isValidStatus, USER_STATUSES } from "../utils/permissions";
 import { logAudit, AuditAction } from "../utils/auditLogger";
 
@@ -61,7 +61,7 @@ export const updateTeacher = onCall<UpdateTeacherRequest>(
     if (!caller) {
       throw new HttpsError("permission-denied", "Authentication required.");
     }
-    requirePrincipal(caller);
+    requireAdmin(caller);
 
     const { teacherUid, tradeId, batchId, status, username, phone, address, joiningDate, designation } =
       request.data;
@@ -77,13 +77,8 @@ export const updateTeacher = onCall<UpdateTeacherRequest>(
       throw new HttpsError("not-found", "Teacher not found.");
     }
 
-    // Verify caller has permission - PRINCIPAL can update any teacher
-    if (caller.role !== "PRINCIPAL" && caller.uid !== teacherUid) {
-      throw new HttpsError(
-        "permission-denied",
-        "Only PRINCIPAL or the teacher own can update this record.",
-      );
-    }
+    // ADMIN-only update (requireAdmin above, mirroring the server backend);
+    // there is no self-service exception for teachers here.
 
     const updateData: Record<string, unknown> = {
       updatedAt: new Date(),

@@ -33,11 +33,11 @@ const usersDocSetMock = jest.fn(async () => undefined);
 
 let usernameTaken = false;
 
-function mockCallerPrincipal() {
+function mockAdminCaller() {
   mockedAuth.getUser.mockResolvedValue({
-    uid: "principal-1",
-    email: "principal@iti.edu",
-    customClaims: { role: "PRINCIPAL" },
+    uid: "admin-1",
+    email: "admin@iti.edu",
+    customClaims: { role: "ADMIN" },
   } as any);
   mockedDb.collection.mockImplementation((path: string) => {
     if (path === "audit_logs") {
@@ -58,7 +58,7 @@ function mockCallerPrincipal() {
         doc: jest.fn((id: string) => ({
           get: jest.fn(async () => ({
             exists: true,
-            data: () => ({ role: "PRINCIPAL", status: "ACTIVE", email: "principal@iti.edu" }),
+            data: () => ({ role: "ADMIN", status: "ACTIVE", email: "admin@iti.edu" }),
           })),
           set: usersDocSetMock,
         })),
@@ -68,7 +68,7 @@ function mockCallerPrincipal() {
       doc: jest.fn((id: string) => ({
         get: jest.fn(async () => ({
           exists: true,
-          data: () => ({ role: "PRINCIPAL", status: "ACTIVE", email: "principal@iti.edu" }),
+          data: () => ({ role: "ADMIN", status: "ACTIVE", email: "admin@iti.edu" }),
         })),
         set: usersDocSetMock,
       })),
@@ -76,7 +76,7 @@ function mockCallerPrincipal() {
   });
 }
 
-function requestWith(data: any, authUid: string | null = "principal-1") {
+function requestWith(data: any, authUid: string | null = "admin-1") {
   return { auth: authUid == null ? null : { uid: authUid }, data } as any;
 }
 
@@ -86,7 +86,7 @@ describe("createUser", () => {
     auditLogAddMock.mockClear();
     usersDocSetMock.mockClear();
     usernameTaken = false;
-    mockCallerPrincipal();
+    mockAdminCaller();
     // Default: no account exists with any email.
     mockedAuth.getUserByEmail.mockImplementation(() =>
       Promise.reject(
@@ -191,7 +191,7 @@ describe("createUser", () => {
     expect(mockedAuth.deleteUser).not.toHaveBeenCalled();
     expect(auditLogAddMock).toHaveBeenCalledWith(
       expect.objectContaining({
-        actorUid: "principal-1",
+        actorUid: "admin-1",
         targetUid: "new-user-1",
         action: "USER_CREATED",
       }),

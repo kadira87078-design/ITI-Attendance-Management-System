@@ -84,11 +84,11 @@ let tradesDocRefMock: {
 };
 let tradesWhereMock: jest.Mock;
 
-function mockPrincipalCaller() {
+function mockAdminCaller() {
   mockedAuth.getUser.mockResolvedValue({
-    uid: "principal-1",
-    email: "principal@iti.edu",
-    customClaims: { role: "PRINCIPAL" },
+    uid: "admin-1",
+    email: "admin@iti.edu",
+    customClaims: { role: "ADMIN" },
   });
 
   tradesDocData = { ...DEFAULT_TRADE };
@@ -159,7 +159,7 @@ function mockPrincipalCaller() {
       return {
         doc: jest.fn((id: string) => ({
           get: jest.fn(async () =>
-            docSnapshot(id, { uid: id, role: "PRINCIPAL", status: "ACTIVE" }),
+            docSnapshot(id, { uid: id, role: "ADMIN", status: "ACTIVE" }),
           ),
         })),
       };
@@ -168,13 +168,13 @@ function mockPrincipalCaller() {
   });
 }
 
-function requestWith(data: any, authUid: string | null = "principal-1") {
+function requestWith(data: any, authUid: string | null = "admin-1") {
   return { auth: authUid == null ? null : { uid: authUid }, data } as any;
 }
 
 beforeEach(() => {
   jest.clearAllMocks();
-  mockPrincipalCaller();
+  mockAdminCaller();
 });
 
 describe("Trades - Cloud Functions", () => {
@@ -200,7 +200,7 @@ describe("Trades - Cloud Functions", () => {
       );
     });
 
-    it("creates trade successfully with PRINCIPAL", async () => {
+    it("creates trade successfully with ADMIN", async () => {
       const result = await createTrade.run(
         requestWith({
           code: "TRADE1",
@@ -219,7 +219,7 @@ describe("Trades - Cloud Functions", () => {
       expect(tradesDocRefMock.set).toHaveBeenCalledTimes(1);
       expect(auditLogAddMock).toHaveBeenCalledTimes(1);
       expect(auditLogAddMock.mock.calls[0][0]).toMatchObject({
-        actorUid: "principal-1",
+        actorUid: "admin-1",
         targetUid: "TRADE1",
         action: "USER_CREATED",
         details: { tradeCode: "TRADE1", requestedCapacity: 30 },
@@ -335,7 +335,7 @@ describe("Trades - Cloud Functions", () => {
       ).rejects.toThrow("Authentication required.");
     });
 
-    it("allows PRINCIPAL to update trade capacity", async () => {
+    it("allows ADMIN to update trade capacity", async () => {
       const result = await updateTrade.run(
         requestWith({ tradeId: "TRADE1", capacity: 25 }),
       );
@@ -346,7 +346,7 @@ describe("Trades - Cloud Functions", () => {
       );
       expect(auditLogAddMock).toHaveBeenCalledTimes(1);
       expect(auditLogAddMock.mock.calls[0][0]).toMatchObject({
-        actorUid: "principal-1",
+        actorUid: "admin-1",
         targetUid: "TRADE1",
         details: { capacityChanged: true, currentEnrollment: 0 },
       });

@@ -76,7 +76,7 @@ export const RequestsPage = () => {
         ]);
         setSarTrades(tradeList);
         setSarBatches(batchList);
-        if (isPrincipal) {
+        if (isAdmin) {
           const teacherList = await teacherService.getTeachers();
           setSarTeachers(teacherList);
         }
@@ -95,11 +95,11 @@ export const RequestsPage = () => {
     if (!sarForm.studentRollNumber.trim()) return setSarError('Roll number is required.');
     if (!sarForm.tradeId) return setSarError('Select a trade.');
     if (!sarForm.batchId) return setSarError('Select a batch.');
-    if (isPrincipal && !sarForm.teacherUid) return setSarError('Select the teacher submitting this request.');
+    if (isAdmin && !sarForm.teacherUid) return setSarError('Select the teacher submitting this request.');
     setSarBusy(true);
     try {
       const result = await studentService.submitStudentAdditionRequest(sarForm);
-      setSarSuccess(`Student addition request submitted (${result.requestId}). Awaiting Principal approval.`);
+      setSarSuccess(`Student addition request submitted (${result.requestId}). Awaiting Administrator approval.`);
       setSarForm({ studentName: '', studentRollNumber: '', tradeId: '', batchId: '', username: '', teacherUid: '' });
       await loadStudentRequests();
     } catch (err) {
@@ -245,7 +245,7 @@ export const RequestsPage = () => {
       label: 'Remark',
       render: (r) => <span style={{ color: 'var(--muted)' }}>{r.remark || '—'}</span>
     },
-    ...(isPrincipal
+    ...(isAdmin
       ? [
           {
             key: 'actions',
@@ -276,15 +276,15 @@ export const RequestsPage = () => {
         <h1>Holiday Requests</h1>
         <p>
           {isTeacher && 'Apply for a holiday and track your requests'}
-          {isPrincipal && 'Review and decide holiday requests from teachers'}
-          {isAdmin && 'All holiday requests (read-only view)'}
+          {isAdmin && 'Review and decide holiday requests from teachers'}
+          {isPrincipal && 'All holiday requests (read-only view)'}
         </p>
       </div>
 
       {isTeacher && can('request.create') && (
         <div className="card" style={{ padding: '20px 22px', marginBottom: 16 }}>
           <h3 className="section-title">Apply for holiday</h3>
-          <p className="section-sub">The Principal will review your request. Approved dates become institute holidays.</p>
+          <p className="section-sub">The Administrator will review your request. Approved dates become institute holidays.</p>
           {error && (
             <div className="error-banner" role="alert">
               {error}
@@ -345,7 +345,7 @@ export const RequestsPage = () => {
                 {sarSuccess}
               </div>
             )}
-            {(isTeacher || isPrincipal) && (
+            {(isTeacher || isAdmin) && (
               <form onSubmit={submitStudentRequest} style={{ marginTop: 12 }}>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(180px,1fr))', gap: 12 }}>
                   <Input
@@ -399,7 +399,7 @@ export const RequestsPage = () => {
                         </option>
                       ))}
                   </Select>
-                  {isPrincipal && (
+                  {isAdmin && (
                     <Select
                       label="Submitting teacher *"
                       name="sarTeacher"
@@ -431,7 +431,7 @@ export const RequestsPage = () => {
                       <th style={{ textAlign: 'left', padding: '4px 6px' }}>Roll</th>
                       <th style={{ textAlign: 'left', padding: '4px 6px' }}>Trade / Batch</th>
                       <th style={{ textAlign: 'left', padding: '4px 6px' }}>Status</th>
-                      {isPrincipal && <th style={{ textAlign: 'left', padding: '4px 6px' }}>Action</th>}
+                      {isAdmin && <th style={{ textAlign: 'left', padding: '4px 6px' }}>Action</th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -448,7 +448,7 @@ export const RequestsPage = () => {
                         <td style={{ padding: '4px 6px' }}>
                           <StatusPill status={r.status === 'PENDING' ? 'Pending' : r.status === 'APPROVED' ? 'Active' : 'Inactive'} />
                         </td>
-                        {isPrincipal && (
+                        {isAdmin && (
                           <td style={{ padding: '4px 6px' }}>
                             {r.status === 'PENDING' ? (
                               <span className="row-actions">
@@ -506,9 +506,9 @@ export const RequestsPage = () => {
         ) : (
           <DataTable columns={columns} rows={visible} />
         )}
-        {isAdmin && (
+        {isPrincipal && (
           <p style={{ padding: '12px 16px', color: 'var(--muted)', fontSize: 12.5, margin: 0, borderTop: '1px solid var(--line)' }}>
-            Admin view is read-only. Only the Principal can approve or reject requests.
+            Principal view is read-only. Only the Administrator can approve or reject requests.
           </p>
         )}
       </div>

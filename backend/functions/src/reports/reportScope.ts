@@ -54,7 +54,7 @@ export async function resolveReportScope(
       ? requestedScopeId.trim()
       : null;
 
-  if (caller.role === "PRINCIPAL") {
+  if (caller.role === "PRINCIPAL" || caller.role === "ADMIN") {
     const studentUids = requested
       ? await listStudentUidsForTradeOrBatch(requested)
       : await listAllStudentUids();

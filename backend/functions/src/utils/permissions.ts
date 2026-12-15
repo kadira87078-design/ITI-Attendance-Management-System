@@ -6,10 +6,10 @@
  * record (see utils/authz.ts).
  */
 
-export type Role = "PRINCIPAL" | "TEACHER" | "STUDENT";
+export type Role = "ADMIN" | "PRINCIPAL" | "TEACHER" | "STUDENT";
 export type UserStatus = "ACTIVE" | "INACTIVE" | "SUSPENDED";
 
-export const ROLES: Role[] = ["PRINCIPAL", "TEACHER", "STUDENT"];
+export const ROLES: Role[] = ["ADMIN", "PRINCIPAL", "TEACHER", "STUDENT"];
 export const USER_STATUSES: UserStatus[] = ["ACTIVE", "INACTIVE", "SUSPENDED"];
 
 export type Permission =
@@ -33,11 +33,18 @@ export type Permission =
   | "iot:read-devices"
   // Profile
   | "profile:read-own"
-  // Wildcard granted to PRINCIPAL only
+  // Wildcard granted to ADMIN only
   | "*";
 
 export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
-  PRINCIPAL: ["*"],
+  ADMIN: ["*"],
+  // PRINCIPAL is read-only management: explicitly no write permissions.
+  PRINCIPAL: [
+    "users:read",
+    "attendance:read-all",
+    "reports:read",
+    "profile:read-own",
+  ],
   TEACHER: [
     "users:read-assigned",
     "attendance:create",

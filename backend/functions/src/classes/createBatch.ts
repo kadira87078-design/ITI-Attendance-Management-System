@@ -9,7 +9,7 @@
 import { onCall } from "firebase-functions/v2/https";
 import { HttpsError } from "firebase-functions/v2/https";
 import { adminDb } from "../utils/admin";
-import { getCallerUser, requirePrincipal } from "../utils/authz";
+import { getCallerUser, requireAdmin } from "../utils/authz";
 import { isValidStatus, USER_STATUSES } from "../utils/permissions";
 import { logAudit, AuditAction } from "../utils/auditLogger";
 
@@ -40,7 +40,7 @@ export const createBatch = onCall<CreateBatchRequest>(
     }
 
     const caller = await getCallerUser(request.auth.uid);
-    requirePrincipal(caller);
+    requireAdmin(caller);
 
     const { name, tradeId, academicYear, status } = request.data ?? ({} as CreateBatchRequest);
 

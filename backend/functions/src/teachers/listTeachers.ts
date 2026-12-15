@@ -60,7 +60,7 @@ export const listTeachers = onCall<ListTeachersRequest>(
 
     let teachers: TeacherRecord[];
 
-    if (caller.role === "PRINCIPAL") {
+    if (caller.role === "PRINCIPAL" || caller.role === "ADMIN") {
       let query: FirebaseFirestore.Query = adminDb.collection("teachers");
       if (status) {
         query = query.where("status", "==", status);

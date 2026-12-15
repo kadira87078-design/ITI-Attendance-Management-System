@@ -54,7 +54,7 @@ const auditLogAddMock = jest.fn(async (entry: DocData) => {
 function createState(): DbState {
   return {
     users: {
-      "principal-1": { uid: "principal-1", role: "PRINCIPAL", status: "ACTIVE" },
+      "admin-1": { uid: "admin-1", role: "ADMIN", status: "ACTIVE" },
       "teacher-1": { uid: "teacher-1", role: "TEACHER", status: "ACTIVE" },
     },
     trades: {
@@ -237,7 +237,7 @@ function installDbMock() {
   });
 }
 
-function requestWith(data: any, authUid: string | null = "principal-1") {
+function requestWith(data: any, authUid: string | null = "admin-1") {
   return { auth: authUid == null ? null : { uid: authUid }, data } as any;
 }
 
@@ -294,13 +294,13 @@ describe("Teacher Assignments - Cloud Functions", () => {
       expect(auditLogAddMock).toHaveBeenCalledTimes(1);
       expect(state.auditLogs).toHaveLength(1);
       expect(state.auditLogs[0]).toMatchObject({
-        actorUid: "principal-1",
+        actorUid: "admin-1",
         targetUid: "teacher-1-TRADE1",
         action: "ROLE_ASSIGNED",
         details: {
           teacherUid: "teacher-1",
           tradeId: "TRADE1",
-          assignedBy: "principal-1",
+          assignedBy: "admin-1",
         },
       });
     });
@@ -376,13 +376,13 @@ describe("Teacher Assignments - Cloud Functions", () => {
       expect(auditLogAddMock).toHaveBeenCalledTimes(1);
       expect(state.auditLogs).toHaveLength(1);
       expect(state.auditLogs[0]).toMatchObject({
-        actorUid: "principal-1",
+        actorUid: "admin-1",
         targetUid: "teacher-1-BATCH1",
         action: "ROLE_ASSIGNED",
         details: {
           teacherUid: "teacher-1",
           batchId: "BATCH1",
-          assignedBy: "principal-1",
+          assignedBy: "admin-1",
         },
       });
     });
@@ -458,13 +458,13 @@ describe("Teacher Assignments - Cloud Functions", () => {
       expect(auditLogAddMock).toHaveBeenCalledTimes(1);
       expect(state.auditLogs).toHaveLength(1);
       expect(state.auditLogs[0]).toMatchObject({
-        actorUid: "principal-1",
+        actorUid: "admin-1",
         targetUid: "teacher-1-TRADE1",
         action: "ROLE_ASSIGNED",
         details: {
           teacherUid: "teacher-1",
           tradeId: "TRADE1",
-          removedBy: "principal-1",
+          removedBy: "admin-1",
           action: "ASSIGNMENT_REMOVED",
         },
       });
@@ -495,7 +495,7 @@ describe("Teacher Assignments - Cloud Functions", () => {
         details: {
           teacherUid: "teacher-1",
           batchId: "BATCH1",
-          removedBy: "principal-1",
+          removedBy: "admin-1",
           action: "ASSIGNMENT_REMOVED",
         },
       });

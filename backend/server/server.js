@@ -12,6 +12,7 @@
 // CORS is implemented manually (no cors package), per spec.
 
 const express = require("express");
+const { rateLimitMiddleware } = require("./src/rateLimit");
 const { handlers, healthCheck } = require("./src/handlers");
 const {
   HttpError,
@@ -19,6 +20,8 @@ const {
   getCallerUser,
   requireRole,
   requirePrincipal,
+  requireAdmin,
+  requireAdminOrTeacher,
   requireTeacherOrAbove,
   requireAnyAuthenticated,
   httpStatusForCode,
@@ -122,6 +125,14 @@ function createContext(req, data) {
     async requirePrincipal() {
       const caller = await ctx.requireCaller();
       return requirePrincipal(caller);
+    },
+    async requireAdmin() {
+      const caller = await ctx.requireCaller();
+      return requireAdmin(caller);
+    },
+    async requireAdminOrTeacher() {
+      const caller = await ctx.requireCaller();
+      return requireAdminOrTeacher(caller);
     },
     async requireTeacherOrAbove() {
       const caller = await ctx.requireCaller();
@@ -235,8 +246,13 @@ function methodNotAllowed(req, res) {
 // --- App -------------------------------------------------------------------
 const app = express();
 app.disable("x-powered-by");
+// Behind Render's proxy, real client IPs arrive via X-Forwarded-For.
+// Opt in with TRUST_PROXY=1 in production so rate-limit buckets key on
+// real clients instead of the shared proxy address.
+if (process.env.TRUST_PROXY) app.set("trust proxy", 1);
 
 app.use(corsMiddleware);
+app.use(rateLimitMiddleware);
 app.use(express.json({ limit: "2mb" }));
 
 // JSON body parse errors -> 400 invalid-argument (callable envelope).

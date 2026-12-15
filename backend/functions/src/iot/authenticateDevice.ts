@@ -10,7 +10,7 @@
 import { onCall } from "firebase-functions/v2/https";
 import { HttpsError } from "firebase-functions/v2/https";
 import { adminDb } from "../utils/admin";
-import { getCallerUser, requirePrincipal } from "../utils/authz";
+import { getCallerUser, requireAdmin } from "../utils/authz";
 import { hasPermission } from "../utils/permissions";
 import { logAudit, AuditAction } from "../utils/auditLogger";
 import { randomBytes } from "crypto";
@@ -40,14 +40,15 @@ function generateSessionToken(): string {
 export const authenticateDevice = onCall<AuthenticateDeviceRequest>(
   async (request): Promise<AuthenticateDeviceResponse> => {
     // ------------------------------------------------------------------
-    // 1. Caller must be an authenticated principal managing devices.
+    // 1. Caller must be an authenticated ADMIN managing devices
+    //    (PRINCIPAL is read-only in the role hierarchy).
     // ------------------------------------------------------------------
     if (!request.auth) {
       throw new HttpsError("unauthenticated", "Authentication required.");
     }
 
     const caller = await getCallerUser(request.auth.uid);
-    requirePrincipal(caller);
+    requireAdmin(caller);
 
     if (!hasPermission(caller.role, "iot:manage-devices")) {
       throw new HttpsError("permission-denied", "Insufficient permissions to manage devices.");

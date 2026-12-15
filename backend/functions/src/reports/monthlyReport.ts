@@ -14,7 +14,7 @@
 import { onCall } from "firebase-functions/v2/https";
 import { HttpsError } from "firebase-functions/v2/https";
 import { adminDb } from "../utils/admin";
-import { getCallerUser, requireTeacherOrAbove } from "../utils/authz";
+import { getCallerUser, requireRole } from "../utils/authz";
 import { logAudit, AuditAction } from "../utils/auditLogger";
 import { chunk } from "../utils/scopes";
 import { monthDateRange } from "../utils/dates";
@@ -36,7 +36,8 @@ export interface MonthlyReportResponse {
   present: number;
   absent: number;
   late: number;
-  byDay: Record<string, { present: number; absent: number; late: number }>;
+  halfDay: number;
+  byDay: Record<string, { present: number; absent: number; late: number; halfDay: number }>;
 }
 
 interface MonthlyRow {
@@ -106,7 +107,7 @@ export const monthlyReport = onCall<MonthlyReportRequest>(
     }
 
     const caller = await getCallerUser(request.auth.uid);
-    requireTeacherOrAbove(caller);
+    requireRole(caller, ["ADMIN", "PRINCIPAL", "TEACHER"]);
 
     const { year, month } = request.data ?? ({} as MonthlyReportRequest);
 
@@ -131,7 +132,7 @@ export const monthlyReport = onCall<MonthlyReportRequest>(
     } else if (scope.studentUids.length > 0) {
       rows = await queryRange(start, end, scope.studentUids, null);
 
-      if (caller.role === "PRINCIPAL" && scope.requestedScopeId) {
+      if ((caller.role === "PRINCIPAL" || caller.role === "ADMIN") && scope.requestedScopeId) {
         // Include legacy classGroupId records as well, without double counting.
         const legacy = await queryRange(start, end, null, scope.requestedScopeId);
         for (const row of legacy) {
@@ -140,7 +141,7 @@ export const monthlyReport = onCall<MonthlyReportRequest>(
           }
         }
       }
-    } else if (caller.role === "PRINCIPAL" && scope.requestedScopeId) {
+    } else if ((caller.role === "PRINCIPAL" || caller.role === "ADMIN") && scope.requestedScopeId) {
       rows = await queryRange(start, end, null, scope.requestedScopeId);
     } else {
       rows = [];
@@ -149,12 +150,13 @@ export const monthlyReport = onCall<MonthlyReportRequest>(
     let present = 0;
     let absent = 0;
     let late = 0;
+    let halfDay = 0;
     const byDay: MonthlyReportResponse["byDay"] = {};
 
     for (const row of rows) {
       const date = row.date;
       if (!byDay[date]) {
-        byDay[date] = { present: 0, absent: 0, late: 0 };
+        byDay[date] = { present: 0, absent: 0, late: 0, halfDay: 0 };
       }
       if (row.status === "PRESENT") {
         present += 1;
@@ -165,6 +167,9 @@ export const monthlyReport = onCall<MonthlyReportRequest>(
       } else if (row.status === "LATE") {
         late += 1;
         byDay[date].late += 1;
+      } else if (row.status === "HALF_DAY") {
+        halfDay += 1;
+        byDay[date].halfDay += 1;
       }
     }
 
@@ -192,6 +197,7 @@ export const monthlyReport = onCall<MonthlyReportRequest>(
       present,
       absent,
       late,
+      halfDay,
       byDay,
     };
   },

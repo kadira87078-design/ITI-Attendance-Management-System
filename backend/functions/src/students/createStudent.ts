@@ -1,12 +1,12 @@
 /**
  * Student creation Cloud Function.
  *
- * Only a PRINCIPAL may create student accounts. Student UIDs are auto-generated.
+ * Only an ADMIN may create student accounts. Student UIDs are auto-generated.
  * Roll numbers must be unique across the system. Student accounts are created
  * via Firebase Auth with the STUDENT role set as a custom claim.
  *
  * Flow:
- *   1. Authorize the caller as PRINCIPAL.
+ *   1. Authorize the caller as ADMIN.
  *   2. Validate input (name, trade, batch, rollNumber, email, username, password, deviceUserId).
  *   3. Check for duplicate roll numbers.
  *   4. Create the Firebase Authentication user with the provided password.
@@ -30,7 +30,7 @@ import {
   Role,
   USER_STATUSES,
 } from "../utils/permissions";
-import { getCallerUser, requirePrincipal } from "../utils/authz";
+import { getCallerUser, requireAdmin } from "../utils/authz";
 import { logAudit, AuditAction } from "../utils/auditLogger";
 
 export interface CreateStudentRequest {
@@ -86,17 +86,15 @@ const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 export const createStudent = onCall<CreateStudentRequest>(
   async (request): Promise<CreateStudentResponse> => {
     // ------------------------------------------------------------------
-    // 1. Authenticate and authorize the caller (PRINCIPAL only).
+    // 1. Authenticate and authorize the caller (ADMIN only, mirroring the
+    //    server backend's createStudent gate).
     // ------------------------------------------------------------------
     if (!request.auth) {
       throw new HttpsError("unauthenticated", "Authentication required.");
     }
 
     const caller = await getCallerUser(request.auth.uid);
-    // caller is guaranteed non-null after requirePrincipal
-    if (!caller || caller.role !== "PRINCIPAL") {
-      throw new HttpsError("permission-denied", "Only PRINCIPAL may create students.");
-    }
+    requireAdmin(caller);
 
     // ------------------------------------------------------------------
     // 2. Validate input.

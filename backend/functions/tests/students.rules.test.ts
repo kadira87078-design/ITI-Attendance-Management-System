@@ -8,7 +8,7 @@
  */
 import * as admin from "firebase-admin";
 
-const PROJECT_ID = "iti-attendance-system-dd901";
+const PROJECT_ID = process.env.RULES_TEST_PROJECT_ID || "iti-attendance-system-dd901";
 const EMULATOR_ON = Boolean(
   process.env.FIRESTORE_EMULATOR_HOST && process.env.FIREBASE_AUTH_EMULATOR_HOST,
 );

@@ -10,7 +10,7 @@ import * as admin from "firebase-admin";
 import { onCall } from "firebase-functions/v2/https";
 import { HttpsError } from "firebase-functions/v2/https";
 import { adminAuth, adminDb } from "../utils/admin";
-import { getCallerUser, requirePrincipal } from "../utils/authz";
+import { getCallerUser, requireAdmin } from "../utils/authz";
 import { logAudit, AuditAction } from "../utils/auditLogger";
 
 export interface CreateTradeRequest {
@@ -42,7 +42,7 @@ export const createTrade = onCall<CreateTradeRequest>(
     }
 
     const caller = await getCallerUser(request.auth.uid);
-    requirePrincipal(caller);
+    requireAdmin(caller);
 
     const { code, name, fullName, level, capacity, status } = request.data;
 

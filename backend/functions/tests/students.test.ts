@@ -226,6 +226,10 @@ beforeEach(() => {
 
 describe("Students - Cloud Functions", () => {
   describe("createStudent", () => {
+    beforeEach(() => {
+      setCaller("admin-1", "ADMIN");
+    });
+
     it("rejects unauthenticated requests", async () => {
       await expect(
         createStudent.run(
@@ -234,13 +238,13 @@ describe("Students - Cloud Functions", () => {
       ).rejects.toThrow("Authentication required.");
     });
 
-    it("rejects non-principal callers", async () => {
+    it("rejects non-admin callers", async () => {
       setCaller("teacher-1", "TEACHER");
       await expect(
         createStudent.run(
           requestWith({ name: "A", tradeId: "TRADE1", batchId: "BATCH1", rollNumber: "S1234" }, "teacher-1"),
         ),
-      ).rejects.toThrow("Only PRINCIPAL may create students.");
+      ).rejects.toThrow("Insufficient permissions");
     });
 
     it("rejects missing name", async () => {
@@ -267,7 +271,7 @@ describe("Students - Cloud Functions", () => {
       ).rejects.toThrow("A student with roll number S1234 already exists.");
     });
 
-    it("creates student successfully with PRINCIPAL", async () => {
+    it("creates student successfully with ADMIN", async () => {
       mockedAuth.createUser.mockResolvedValue({ uid: "student-1" } as any);
       const result = await createStudent.run(
         requestWith({
@@ -530,13 +534,14 @@ describe("Students - Cloud Functions", () => {
   });
 
   describe("updateStudent", () => {
+    beforeEach(() => { setCaller("admin-1", "ADMIN"); });
     it("rejects unauthenticated requests", async () => {
       await expect(
         updateStudent.run(requestWith({ studentUid: "student-1" }, null)),
       ).rejects.toThrow("Authentication required.");
     });
 
-    it("allows PRINCIPAL to update student", async () => {
+    it("allows ADMIN to update student", async () => {
       seedStudent("student-1");
       const result = await updateStudent.run(
         requestWith({ studentUid: "student-1", status: "INACTIVE" }),
@@ -569,6 +574,7 @@ describe("Students - Cloud Functions", () => {
   });
 
   describe("softDeleteStudent", () => {
+    beforeEach(() => { setCaller("admin-1", "ADMIN"); });
     it("rejects unauthenticated requests", async () => {
       await expect(
         softDeleteStudent.run(requestWith({ studentUid: "student-1" }, null)),
@@ -582,7 +588,7 @@ describe("Students - Cloud Functions", () => {
       ).rejects.toThrow("Insufficient permissions for this operation.");
     });
 
-    it("allows PRINCIPAL to soft-delete student", async () => {
+    it("allows ADMIN to soft-delete student", async () => {
       seedStudent("student-1");
       const result = await softDeleteStudent.run(requestWith({ studentUid: "student-1" }));
       expect(result.uid).toBe("student-1");

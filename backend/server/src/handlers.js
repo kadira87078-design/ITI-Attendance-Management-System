@@ -23,6 +23,7 @@ const {
   hasPermission,
   getCallerUser,
   requirePrincipal,
+  requireAdminOrTeacher,
   requireTeacherOrAbove,
   requireAnyAuthenticated,
 } = require("./authz");
@@ -30,6 +31,8 @@ const { logAudit, AuditAction } = require("./audit");
 const {
   createSyncAttendanceHandler,
   createPreviewSyncMappingHandler,
+  createStudentMasterSyncHandler,
+  createPreviewStudentMasterSyncHandler,
 } = require("./attendanceSync");
 const {
   getTeacherScope,
@@ -510,7 +513,7 @@ async function provisionStudent(caller, row, options = {}) {
       emailVerified: false,
       displayName: normalizedName,
       password: passwordForAuth,
-      disabled: false,
+      disabled: userStatus !== "ACTIVE",
     });
   } catch (err) {
     if (err && typeof err === "object" && err.code === "auth/email-already-exists") {
@@ -528,10 +531,13 @@ async function provisionStudent(caller, row, options = {}) {
     const now = new Date();
     const batch = adminDb.batch();
 
+    // Login ID: ROLLNUMBER+TRADE@LMIT (roll/trade are also the identity keys).
+    const loginId = `${normalizedRollNumber}${String(tradeId).trim().toUpperCase()}@LMIT`;
     batch.create(adminDb.collection("students").doc(userRecord.uid), {
       uid: userRecord.uid,
       name: normalizedName,
       username: normalizedUsername,
+      loginId,
       email: normalizedEmail,
       rollNumber: normalizedRollNumber,
       tradeId: tradeId.trim(),
@@ -547,6 +553,7 @@ async function provisionStudent(caller, row, options = {}) {
       uid: userRecord.uid,
       name: normalizedName,
       username: normalizedUsername,
+      loginId,
       email: normalizedEmail,
       role: "STUDENT",
       status: userStatus,
@@ -593,6 +600,7 @@ async function provisionStudent(caller, row, options = {}) {
     uid: userRecord.uid,
     email: normalizedEmail,
     username: normalizedUsername,
+    loginId: `${normalizedRollNumber}${String(tradeId).trim().toUpperCase()}@LMIT`,
     name: normalizedName,
     rollNumber: normalizedRollNumber,
     tradeId: tradeId.trim(),
@@ -602,9 +610,50 @@ async function provisionStudent(caller, row, options = {}) {
   };
 }
 
+// Pure: derives the teacher Login ID TRADE@JOINING_YEAR (e.g.
+// ELECTRICAL@2022) from a provisioning row. The joining year comes from
+// the explicit joiningYear field, or is derived from joiningDate when
+// supplied. Credentials supplied by the ADMIN UI (synthetic Auth email +
+// fixed initial password) require a Login ID, so trade + joining year are
+// mandatory for that flow; the legacy no-credentials flow (no trade) is
+// untouched and yields a null Login ID.
+function resolveTeacherLoginId(row) {
+  const input = row || {};
+  const canonicalTradeId = input.tradeId ? String(input.tradeId).trim().toUpperCase() : "";
+  let joiningYear = null;
+  if (
+    input.joiningYear !== undefined &&
+    input.joiningYear !== null &&
+    String(input.joiningYear).trim() !== ""
+  ) {
+    joiningYear = Number(String(input.joiningYear).trim());
+    if (!Number.isInteger(joiningYear) || joiningYear < 1900 || joiningYear > 2100) {
+      throw new HttpError("invalid-argument", "Joining year must be a 4-digit year.");
+    }
+  } else if (input.joiningDate && /^\d{4}-\d{2}-\d{2}$/.test(String(input.joiningDate).trim())) {
+    joiningYear = Number(String(input.joiningDate).trim().slice(0, 4));
+  }
+  if (canonicalTradeId && !joiningYear) {
+    throw new HttpError(
+      "invalid-argument",
+      "Joining year is required to generate the teacher Login ID (TRADE@JOINING_YEAR).",
+    );
+  }
+  const loginId = canonicalTradeId && joiningYear ? `${canonicalTradeId}@${joiningYear}` : null;
+  if (input.email && input.password && !loginId) {
+    throw new HttpError(
+      "invalid-argument",
+      "Trade and joining year are required to generate the teacher Login ID (TRADE@JOINING_YEAR).",
+    );
+  }
+  return { canonicalTradeId, joiningYear, loginId };
+}
+
 async function provisionTeacher(caller, row) {
-  const { name, tradeId, batchId, status, username, phone, address, joiningDate, designation } =
-    row || {};
+  const {
+    name, tradeId, batchId, status, username, phone, address, joiningDate, designation,
+    email, password, confirmPassword, teacherId: teacherIdInput,
+  } = row || {};
 
   if (!name || typeof name !== "string" || name.trim().length === 0) {
     throw new HttpError("invalid-argument", "Name is required.");
@@ -620,7 +669,56 @@ async function provisionTeacher(caller, row) {
     throw invalidStatusError();
   }
 
-  const normalizedEmail = `teacher-${normalizedName.toLowerCase().replace(/\s+/g, ".")}@iti.edu`;
+  // Teacher Login ID is TRADE@JOINING_YEAR (e.g. ELECTRICAL@2022).
+  const { canonicalTradeId, joiningYear, loginId: teacherLoginId } = resolveTeacherLoginId(row);
+  if (teacherLoginId) {
+    const byLoginSnap = await adminDb
+      .collection("users")
+      .where("loginId", "==", teacherLoginId)
+      .limit(1)
+      .get();
+    // Also scan teachers of this trade: a teacher with the same joining
+    // year (stored field, or derived from joiningDate) would collide on
+    // the same Login ID even if their loginId field predates this format.
+    const sameTradeSnap = await adminDb
+      .collection("teachers")
+      .where("tradeId", "==", canonicalTradeId)
+      .get();
+    const duplicateTeacher = sameTradeSnap.docs.some((doc) => {
+      const d = doc.data() || {};
+      if (d.loginId && String(d.loginId).toUpperCase() === teacherLoginId) return true;
+      let existingYear = d.joiningYear != null ? Number(d.joiningYear) : null;
+      if (!Number.isInteger(existingYear) && d.joiningDate && /^\d{4}-\d{2}-\d{2}$/.test(String(d.joiningDate).trim())) {
+        existingYear = Number(String(d.joiningDate).trim().slice(0, 4));
+      }
+      return existingYear === joiningYear;
+    });
+    if (!byLoginSnap.empty || duplicateTeacher) {
+      throw new HttpError(
+        "already-exists",
+        `A teacher account with Login ID ${teacherLoginId} already exists.`,
+      );
+    }
+  }
+
+  let normalizedEmail;
+  let passwordForAuth;
+  if (email && password) {
+    normalizedEmail = String(email).trim().toLowerCase();
+    if (!EMAIL_REGEX.test(normalizedEmail)) {
+      throw new HttpError("invalid-argument", "A valid email is required.");
+    }
+    if (confirmPassword !== undefined && confirmPassword !== password) {
+      throw new HttpError("invalid-argument", "Passwords do not match.");
+    }
+    if (String(password).length < 6) {
+      throw new HttpError("invalid-argument", "Password must be at least 6 characters.");
+    }
+    passwordForAuth = String(password);
+  } else {
+    normalizedEmail = `teacher-${normalizedName.toLowerCase().replace(/\s+/g, ".")}@iti.edu`;
+    passwordForAuth = generateTempPassword();
+  }
 
   // Username defaults to the derived email local part; availability is
   // checked before any Auth user is created.
@@ -638,8 +736,8 @@ async function provisionTeacher(caller, row) {
       email: normalizedEmail,
       emailVerified: false,
       displayName: normalizedName,
-      password: generateTempPassword(),
-      disabled: false,
+      password: passwordForAuth,
+      disabled: userStatus !== "ACTIVE",
     });
   } catch (err) {
     if (err && typeof err === "object" && err.code === "auth/email-already-exists") {
@@ -661,10 +759,13 @@ async function provisionTeacher(caller, row) {
 
     batch.create(adminDb.collection("teachers").doc(teacherId), {
       uid: teacherId,
+      teacherId: teacherIdInput ? String(teacherIdInput).trim() : null,
+      joiningYear,
       name: normalizedName,
       username: normalizedUsername,
+      loginId: teacherLoginId,
       email: normalizedEmail,
-      tradeId: tradeId ? trimString(tradeId) : "",
+      tradeId: canonicalTradeId || (tradeId ? trimString(tradeId) : ""),
       batchId: batchId ? batchId.trim() : "",
       status: userStatus,
       ...teacherOptionalFields,
@@ -676,6 +777,7 @@ async function provisionTeacher(caller, row) {
       uid: teacherId,
       name: normalizedName,
       username: normalizedUsername,
+      loginId: teacherLoginId,
       email: normalizedEmail,
       role: "TEACHER",
       status: userStatus,
@@ -723,6 +825,7 @@ async function provisionTeacher(caller, row) {
     uid: teacherId,
     email: normalizedEmail,
     username: normalizedUsername,
+    loginId: teacherLoginId,
     name: normalizedName,
     status: userStatus,
     notice:
@@ -735,7 +838,7 @@ async function provisionTeacher(caller, row) {
 // ---------------------------------------------------------------------------
 
 async function createTrade(ctx) {
-  const caller = await ctx.requirePrincipal();
+  const caller = await ctx.requireAdmin();
   const { code, name, fullName, level, capacity, status } = ctx.data || {};
 
   if (!code || typeof code !== "string" || code.trim().length === 0) {
@@ -814,7 +917,7 @@ async function createTrade(ctx) {
 }
 
 async function updateTrade(ctx) {
-  const caller = await ctx.requirePrincipal();
+  const caller = await ctx.requireAdmin();
   const { tradeId, name, fullName, level, capacity, status } = ctx.data || {};
 
   if (!tradeId || typeof tradeId !== "string" || tradeId.trim().length === 0) {
@@ -900,7 +1003,7 @@ function batchIdFromName(name) {
 }
 
 async function createBatch(ctx) {
-  const caller = await ctx.requirePrincipal();
+  const caller = await ctx.requireAdmin();
   const { name, tradeId, academicYear, status } = ctx.data || {};
 
   if (!name || typeof name !== "string" || name.trim().length === 0) {
@@ -986,7 +1089,7 @@ async function createBatch(ctx) {
 }
 
 async function updateBatch(ctx) {
-  const caller = await ctx.requirePrincipal();
+  const caller = await ctx.requireAdmin();
   const { batchId, name, tradeId, academicYear, status } = ctx.data || {};
 
   if (!batchId || typeof batchId !== "string" || batchId.trim().length === 0) {
@@ -1053,196 +1156,11 @@ async function updateBatch(ctx) {
 }
 
 // ---------------------------------------------------------------------------
-// Subjects
-// ---------------------------------------------------------------------------
-
-async function createSubject(ctx) {
-  const caller = await ctx.requirePrincipal();
-  const { code, name, tradeId, classBatchId, level, status } = ctx.data || {};
-
-  if (!code || typeof code !== "string" || code.trim().length === 0) {
-    throw new HttpError("invalid-argument", "Subject code is required.");
-  }
-  const normalizedCode = code.trim().toUpperCase();
-
-  if (!name || typeof name !== "string" || name.trim().length === 0) {
-    throw new HttpError("invalid-argument", "Subject name is required.");
-  }
-  const normalizedName = name.trim();
-
-  const subjectSnapshot = await adminDb
-    .collection("subjects")
-    .where("code", "==", normalizedCode)
-    .get();
-  if (!subjectSnapshot.empty) {
-    throw new HttpError(
-      "already-exists",
-      `A subject with code ${normalizedCode} already exists.`,
-    );
-  }
-
-  // The original first looked up trades/{normalizedCode} (unused) and then
-  // trades/{tradeId}; only the tradeId lookup has an effect, so it is the
-  // one ported. A missing tradeId simply fails that existence check.
-  if (!tradeId || typeof tradeId !== "string" || tradeId.trim().length === 0) {
-    throw new HttpError("not-found", "Specified trade does not exist.");
-  }
-  const tradeCheck = await adminDb.collection("trades").doc(tradeId.trim()).get();
-  if (!tradeCheck.exists) {
-    throw new HttpError("not-found", "Specified trade does not exist.");
-  }
-
-  const subjectLevel = level ? trimString(level) : "General";
-  const subjectStatus = status ? trimString(status) : "ACTIVE";
-  const subjectId = normalizedCode;
-  const now = new Date();
-
-  await adminDb.collection("subjects").doc(subjectId).set({
-    code: normalizedCode,
-    name: normalizedName,
-    tradeId: tradeId.trim(),
-    classBatchId: classBatchId ? trimString(classBatchId) : "",
-    level: subjectLevel,
-    status: subjectStatus,
-    createdAt: now,
-    updatedAt: now,
-  });
-
-  await logAudit({
-    actorUid: caller.uid,
-    targetUid: subjectId,
-    action: AuditAction.USER_CREATED,
-    details: {
-      subjectCode: normalizedCode,
-      subjectName: normalizedName,
-      tradeId: tradeId.trim(),
-      classBatchId: classBatchId || "",
-      createdBy: caller.uid,
-    },
-  });
-
-  return {
-    id: subjectId,
-    code: normalizedCode,
-    name: normalizedName,
-    tradeId: tradeId.trim(),
-    classBatchId: classBatchId || "",
-    level: subjectLevel,
-    status: subjectStatus,
-    notice: "Subject created successfully.",
-  };
-}
-
-async function updateSubject(ctx) {
-  const caller = await ctx.requirePrincipal();
-  const { subjectId, name, classBatchId, level, status } = ctx.data || {};
-
-  if (!subjectId || typeof subjectId !== "string" || subjectId.trim().length === 0) {
-    throw new HttpError("invalid-argument", "Subject ID is required.");
-  }
-  const normalizedSubjectId = subjectId.trim().toUpperCase();
-
-  const subjectRef = adminDb.collection("subjects").doc(normalizedSubjectId);
-  const subjectDoc = await subjectRef.get();
-  if (!subjectDoc.exists) {
-    throw new HttpError("not-found", "Subject not found.");
-  }
-
-  const updateData = { updatedAt: new Date() };
-
-  if (name !== undefined && typeof name === "string" && name.trim().length > 0) {
-    updateData.name = name.trim();
-  }
-  if (classBatchId !== undefined && typeof classBatchId === "string" && classBatchId.trim().length > 0) {
-    updateData.classBatchId = classBatchId.trim();
-  }
-  if (level !== undefined && typeof level === "string" && level.trim().length > 0) {
-    updateData.level = level.trim();
-  }
-  if (status !== undefined) {
-    if (!isValidStatus(status)) {
-      throw invalidStatusError();
-    }
-    updateData.status = status;
-  }
-
-  await subjectRef.update(updateData);
-
-  const updatedSnapshot = await subjectRef.get();
-  const updatedData = updatedSnapshot.data() || {};
-
-  await logAudit({
-    actorUid: caller.uid,
-    targetUid: normalizedSubjectId,
-    action: AuditAction.USER_STATUS_CHANGED,
-    details: {
-      subjectId: normalizedSubjectId,
-      updatedFields: Object.keys(ctx.data || {}),
-      statusChanged: status !== undefined,
-      updatedBy: caller.uid,
-    },
-  });
-
-  return {
-    id: normalizedSubjectId,
-    code: updatedData.code,
-    name: updatedData.name,
-    tradeId: updatedData.tradeId,
-    classBatchId: updatedData.classBatchId,
-    level: updatedData.level,
-    status: updatedData.status,
-    notice: "Subject updated successfully.",
-  };
-}
-
-async function deactivateSubject(ctx) {
-  const caller = await ctx.requirePrincipal();
-  const { subjectId } = ctx.data || {};
-
-  if (!subjectId || typeof subjectId !== "string" || subjectId.trim().length === 0) {
-    throw new HttpError("invalid-argument", "Subject ID is required.");
-  }
-  const normalizedSubjectId = subjectId.trim().toUpperCase();
-
-  const subjectRef = adminDb.collection("subjects").doc(normalizedSubjectId);
-  const subjectDoc = await subjectRef.get();
-  if (!subjectDoc.exists) {
-    throw new HttpError("not-found", "Subject not found.");
-  }
-
-  await subjectRef.update({
-    status: "INACTIVE",
-    updatedAt: new Date(),
-  });
-
-  await logAudit({
-    actorUid: caller.uid,
-    targetUid: normalizedSubjectId,
-    action: AuditAction.USER_STATUS_CHANGED,
-    details: {
-      subjectId: normalizedSubjectId,
-      previousStatus: "ACTIVE",
-      newStatus: "INACTIVE",
-      deactivatedBy: caller.uid,
-    },
-  });
-
-  const dataBefore = subjectDoc.data() || {};
-  return {
-    id: normalizedSubjectId,
-    code: dataBefore.code,
-    name: dataBefore.name,
-    status: "INACTIVE",
-    notice: "Subject deactivated successfully.",
-  };
-}
-
-// ---------------------------------------------------------------------------
 // Teacher assignments (atomic: assignment + teacher profile in one batch)
 // ---------------------------------------------------------------------------
 
 async function assignTeacherToBatch(ctx) {
-  const caller = await ctx.requirePrincipal();
+  const caller = await ctx.requireAdmin();
   const { teacherUid, batchId } = ctx.data || {};
 
   if (!teacherUid || typeof teacherUid !== "string" || teacherUid.trim().length === 0) {
@@ -1317,7 +1235,7 @@ async function assignTeacherToBatch(ctx) {
 }
 
 async function assignTeacherToTrade(ctx) {
-  const caller = await ctx.requirePrincipal();
+  const caller = await ctx.requireAdmin();
   const { teacherUid, tradeId } = ctx.data || {};
 
   if (!teacherUid || typeof teacherUid !== "string" || teacherUid.trim().length === 0) {
@@ -1392,7 +1310,7 @@ async function assignTeacherToTrade(ctx) {
 }
 
 async function removeTeacherAssignment(ctx) {
-  const caller = await ctx.requirePrincipal();
+  const caller = await ctx.requireAdmin();
   const { teacherUid, tradeId, batchId } = ctx.data || {};
 
   if (!teacherUid || typeof teacherUid !== "string" || teacherUid.trim().length === 0) {
@@ -1491,23 +1409,612 @@ async function removeTeacherAssignment(ctx) {
 }
 
 // ---------------------------------------------------------------------------
+// Principal provisioning (ADMIN only) and credential exports
+// ---------------------------------------------------------------------------
+
+async function provisionPrincipal(caller, row) {
+  const { name, email, password, confirmPassword, status } = row || {};
+  if (!name || typeof name !== "string" || name.trim().length === 0) {
+    throw new HttpError("invalid-argument", "Name is required.");
+  }
+  const normalizedName = name.trim();
+  const normalizedEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
+  if (!EMAIL_REGEX.test(normalizedEmail)) {
+    throw new HttpError("invalid-argument", "A valid email is required.");
+  }
+  if (!password || typeof password !== "string" || password.length < 12) {
+    throw new HttpError("invalid-argument", "Password must be at least 12 characters.");
+  }
+  if (confirmPassword !== undefined && confirmPassword !== password) {
+    throw new HttpError("invalid-argument", "Passwords do not match.");
+  }
+  let userStatus = "ACTIVE";
+  if (status !== undefined) {
+    if (!isValidStatus(status)) throw invalidStatusError();
+    userStatus = status;
+  }
+
+  let userRecord;
+  try {
+    userRecord = await adminAuth.createUser({
+      email: normalizedEmail,
+      emailVerified: false,
+      displayName: normalizedName,
+      password,
+      disabled: userStatus !== "ACTIVE",
+    });
+  } catch (err) {
+    if (err && typeof err === "object" && err.code === "auth/email-already-exists") {
+      throw new HttpError("already-exists", `An account with email ${normalizedEmail} already exists.`);
+    }
+    throw new HttpError("internal", "Failed to create the Authentication account.");
+  }
+
+  try {
+    await adminAuth.setCustomUserClaims(userRecord.uid, { role: "PRINCIPAL" });
+    const now = new Date();
+    await adminDb.collection("users").doc(userRecord.uid).create({
+      uid: userRecord.uid,
+      name: normalizedName,
+      email: normalizedEmail,
+      loginId: normalizedEmail,
+      role: "PRINCIPAL",
+      status: userStatus,
+      createdAt: now,
+      updatedAt: now,
+    });
+  } catch (err) {
+    try {
+      await adminAuth.deleteUser(userRecord.uid);
+    } catch {
+      // Best-effort rollback; original error is re-thrown below.
+    }
+    if (err instanceof HttpError) throw err;
+    throw new HttpError("internal", "Failed to complete principal provisioning. The Authentication user was rolled back.");
+  }
+
+  try {
+    await logAudit({
+      actorUid: caller.uid,
+      targetUid: userRecord.uid,
+      action: AuditAction.USER_CREATED,
+      details: { email: normalizedEmail, role: "PRINCIPAL", createdBy: caller.uid },
+    });
+  } catch (err) {
+    console.error("Failed to write audit log for createPrincipal.", err);
+  }
+
+  return { uid: userRecord.uid, email: normalizedEmail, name: normalizedName, loginId: normalizedEmail, status: userStatus };
+}
+
+const createPrincipal = async (ctx) => {
+  const caller = await ctx.requireAdmin();
+  return provisionPrincipal(caller, ctx.data || {});
+};
+
+async function listAuditLogs(ctx) {
+  const caller = await ctx.requireAnyAuthenticated();
+  if (caller.role !== "ADMIN" && caller.role !== "PRINCIPAL") {
+    throw new HttpError("permission-denied", "Insufficient permissions for this operation.");
+  }
+  const snapshot = await adminDb
+    .collection("audit_logs")
+    .orderBy("createdAt", "desc")
+    .limit(200)
+    .get();
+  const logs = snapshot.docs.map((doc) => {
+    const d = doc.data() || {};
+    return normalizeFirestoreValue({
+      id: doc.id,
+      actorUid: d.actorUid || "",
+      targetUid: d.targetUid || null,
+      action: d.action || "",
+      details: d.details || {},
+      createdAt: d.createdAt || null,
+    });
+  });
+  return { logs };
+}
+
+async function listPrincipals(ctx) {
+  const caller = await ctx.requireAnyAuthenticated();
+  if (caller.role !== "ADMIN" && caller.role !== "PRINCIPAL") {
+    throw new HttpError("permission-denied", "Insufficient permissions for this operation.");
+  }
+  const snapshot = await adminDb.collection("users").where("role", "==", "PRINCIPAL").get();
+  const principals = snapshot.docs
+    .map((doc) => {
+      const d = doc.data() || {};
+      return {
+        uid: doc.id,
+        name: d.name || "",
+        email: d.email || "",
+        loginId: d.loginId || d.email || "",
+        status: d.status || "",
+      };
+    })
+    .sort((a, b) => String(a.name).localeCompare(String(b.name)));
+  return { principals };
+}
+
+async function updatePrincipal(ctx) {
+  const caller = await ctx.requireAdmin();
+  const { principalUid, name, status } = ctx.data || {};
+  if (!isNonEmptyString(principalUid)) {
+    throw new HttpError("invalid-argument", "Principal UID is required.");
+  }
+  const uid = String(principalUid).trim();
+  if (uid === caller.uid && status !== undefined && status !== "ACTIVE") {
+    throw new HttpError("permission-denied", "You cannot deactivate your own account.");
+  }
+  const userRef = adminDb.collection("users").doc(uid);
+  const userDoc = await userRef.get();
+  if (!userDoc.exists || (userDoc.data() || {}).role !== "PRINCIPAL") {
+    throw new HttpError("not-found", "Principal not found.");
+  }
+  const updateData = { updatedAt: new Date() };
+  if (name !== undefined) {
+    if (!isNonEmptyString(name)) {
+      throw new HttpError("invalid-argument", "Name must be a non-empty string.");
+    }
+    updateData.name = String(name).trim();
+  }
+  if (status !== undefined) {
+    if (!isValidStatus(status)) throw invalidStatusError();
+    updateData.status = status;
+  }
+  await userRef.update(updateData);
+  if (status !== undefined) {
+    try {
+      await adminAuth.updateUser(uid, { disabled: status !== "ACTIVE" });
+    } catch (err) {
+      console.error("Failed to update Auth disabled state for principal status change.", err);
+    }
+  }
+  try {
+    await logAudit({
+      actorUid: caller.uid,
+      targetUid: uid,
+      action: AuditAction.USER_STATUS_CHANGED,
+      details: { principalUid: uid, updatedFields: Object.keys(updateData).filter((k) => k !== "updatedAt") },
+    });
+  } catch (err) {
+    console.error("Failed to write audit log for updatePrincipal.", err);
+  }
+  const updated = (await userRef.get()).data() || {};
+  return { uid, name: updated.name || "", email: updated.email || "", status: updated.status || "" };
+}
+
+// Password reset via this endpoint is only for ADMIN/PRINCIPAL accounts.
+// TEACHER and STUDENT passwords are never resettable here (their initial
+// passwords come from the fixed creation policies), and teachers/students
+// cannot change their own passwords through the UI either.
+function assertAdminPasswordResetAllowed(targetRole) {
+  if (targetRole === "TEACHER" || targetRole === "STUDENT") {
+    throw new HttpError(
+      "permission-denied",
+      "Password reset is not available for teacher or student accounts.",
+    );
+  }
+}
+
+async function adminResetPassword(ctx) {
+  const caller = await ctx.requireAdmin();
+  const { targetUid, newPassword } = ctx.data || {};
+  if (!isNonEmptyString(targetUid)) {
+    throw new HttpError("invalid-argument", "Target UID is required.");
+  }
+  if (!newPassword || typeof newPassword !== "string" || newPassword.length < 8) {
+    throw new HttpError("invalid-argument", "New password must be at least 8 characters.");
+  }
+  const uid = String(targetUid).trim();
+  const userDoc = await adminDb.collection("users").doc(uid).get();
+  if (!userDoc.exists) {
+    throw new HttpError("not-found", "User not found.");
+  }
+  assertAdminPasswordResetAllowed((userDoc.data() || {}).role);
+  await adminAuth.updateUser(uid, { password: newPassword });
+  try {
+    await logAudit({
+      actorUid: caller.uid,
+      targetUid: uid,
+      action: AuditAction.PASSWORD_RESET_ADMIN,
+      details: { targetUid: uid, resetBy: caller.uid },
+    });
+  } catch (err) {
+    console.error("Failed to write audit log for adminResetPassword.", err);
+  }
+  return { uid, reset: true };
+}
+
+// ---------------------------------------------------------------------------
+// Database live view (read-only inspection; ADMIN/PRINCIPAL only, enforced
+// here on the backend — TEACHER/STUDENT callers are denied regardless of
+// UI navigation). Rows are built from explicit field allowlists: no
+// passwords, tokens, hashes, device secrets or other internal metadata
+// ever leave the server through these endpoints.
+// ---------------------------------------------------------------------------
+
+function databaseStudentRow(id, data) {
+  const d = data || {};
+  return {
+    id,
+    uid: d.uid || id,
+    name: d.name || "",
+    rollNumber: d.rollNumber || "",
+    loginId: d.loginId || null,
+    tradeId: d.tradeId || "",
+    batchId: d.batchId || "",
+    status: d.status || "",
+    email: d.email || "",
+    phone: d.phone || "",
+    deviceUserId: d.deviceUserId || null,
+  };
+}
+
+function databaseTeacherRow(id, data) {
+  const d = data || {};
+  return {
+    id,
+    uid: d.uid || id,
+    teacherId: d.teacherId || null,
+    joiningYear: d.joiningYear || null,
+    loginId: d.loginId || null,
+    name: d.name || "",
+    email: d.email || "",
+    phone: d.phone || "",
+    tradeId: d.tradeId || "",
+    batchId: d.batchId || "",
+    status: d.status || "",
+  };
+}
+
+function databaseTradeRow(id, data) {
+  const d = data || {};
+  return {
+    id,
+    code: d.code || id,
+    name: d.name || "",
+    fullName: d.fullName || "",
+    level: d.level || "",
+    capacity: d.capacity ?? null,
+    status: d.status || "",
+  };
+}
+
+function databaseBatchRow(id, data) {
+  const d = data || {};
+  return {
+    id,
+    name: d.name || "",
+    tradeId: d.tradeId || "",
+    academicYear: d.academicYear || "",
+    status: d.status || "",
+  };
+}
+
+function databaseAttendanceRow(id, data) {
+  const d = data || {};
+  return {
+    id,
+    studentUid: d.studentUid || "",
+    studentName: d.studentName || "",
+    rollNumber: d.rollNumber || "",
+    tradeId: d.tradeId || "",
+    batchId: d.batchId || "",
+    date: d.date || "",
+    status: d.status || "",
+    checkInTime: d.checkInTime ?? null,
+    checkOutTime: d.checkOutTime ?? null,
+    source: d.source || "",
+  };
+}
+
+function databaseAuditRow(id, data) {
+  const d = data || {};
+  let detailsText = "";
+  if (d.details !== undefined && d.details !== null) {
+    detailsText = typeof d.details === "string" ? d.details : JSON.stringify(d.details);
+    if (detailsText.length > 300) detailsText = `${detailsText.slice(0, 300)}…`;
+  }
+  return {
+    id,
+    actorUid: d.actorUid || "",
+    targetUid: d.targetUid || null,
+    action: d.action || "",
+    details: detailsText,
+    createdAt: normalizeFirestoreValue(d.createdAt ?? null),
+  };
+}
+
+// Device registrations: NEVER expose deviceKeyHash (or any key material).
+function databaseDeviceRow(id, data) {
+  const d = data || {};
+  return {
+    id,
+    name: d.name || "",
+    purpose: d.purpose || d.type || "",
+    isActive: d.isActive === true,
+    location: d.location || "",
+  };
+}
+
+const DATABASE_ROW_BUILDERS = {
+  students: databaseStudentRow,
+  teachers: databaseTeacherRow,
+  trades: databaseTradeRow,
+  batches: databaseBatchRow,
+  attendance_records: databaseAttendanceRow,
+  audit_logs: databaseAuditRow,
+  device_registrations: databaseDeviceRow,
+};
+
+const DATABASE_SCAN_CAP = 2000;
+
+function requireDatabaseAccess(caller) {
+  if (caller.role !== "ADMIN" && caller.role !== "PRINCIPAL") {
+    throw new HttpError("permission-denied", "Insufficient permissions for this operation.");
+  }
+}
+
+async function getDatabaseOverview(ctx) {
+  const caller = await ctx.requireAnyAuthenticated();
+  requireDatabaseAccess(caller);
+  const countOf = async (collection, ...wheres) => {
+    let q = adminDb.collection(collection);
+    for (const [field, op, value] of wheres) q = q.where(field, op, value);
+    const snap = await q.count().get();
+    return snap.data().count;
+  };
+  const [
+    students, teachers, trades, batches, attendanceRecords, auditLogs,
+    usersActive, usersInactive, studentsActive, studentsInactive, teachersActive, teachersInactive,
+  ] = await Promise.all([
+    countOf("students"), countOf("teachers"), countOf("trades"), countOf("batches"),
+    countOf("attendance_records"), countOf("audit_logs"),
+    countOf("users", ["status", "==", "ACTIVE"]),
+    countOf("users", ["status", "in", ["INACTIVE", "SUSPENDED"]]),
+    countOf("students", ["status", "==", "ACTIVE"]),
+    countOf("students", ["status", "in", ["INACTIVE", "SUSPENDED"]]),
+    countOf("teachers", ["status", "==", "ACTIVE"]),
+    countOf("teachers", ["status", "in", ["INACTIVE", "SUSPENDED"]]),
+  ]);
+  const latest = await adminDb
+    .collection("audit_logs")
+    .orderBy("createdAt", "desc")
+    .limit(5)
+    .get();
+  return {
+    students, teachers, trades, batches, attendanceRecords, auditLogs,
+    usersActive, usersInactive,
+    studentsActive, studentsInactive,
+    teachersActive, teachersInactive,
+    latestActivity: latest.docs.map((doc) => databaseAuditRow(doc.id, doc.data() || {})),
+  };
+}
+
+async function listDatabaseRecords(ctx) {
+  const caller = await ctx.requireAnyAuthenticated();
+  requireDatabaseAccess(caller);
+  const data = ctx.data || {};
+  const collectionName = String(data.collection || "").trim();
+  if (!Object.prototype.hasOwnProperty.call(DATABASE_ROW_BUILDERS, collectionName)) {
+    throw new HttpError(
+      "invalid-argument",
+      `collection must be one of: ${Object.keys(DATABASE_ROW_BUILDERS).join(", ")}.`,
+    );
+  }
+  const page = Number.isInteger(Number(data.page)) && Number(data.page) > 0 ? Number(data.page) : 1;
+  const requestedSize = Number(data.pageSize);
+  const pageSize = Number.isInteger(requestedSize) && requestedSize > 0
+    ? Math.min(requestedSize, 100)
+    : 20;
+  const tradeId = typeof data.tradeId === "string" ? data.tradeId.trim() : "";
+  const batchId = typeof data.batchId === "string" ? data.batchId.trim() : "";
+  const status = typeof data.status === "string" ? data.status.trim().toUpperCase() : "";
+  const date = typeof data.date === "string" ? data.date.trim() : "";
+  const rollNumber = typeof data.rollNumber === "string" ? data.rollNumber.trim().toUpperCase() : "";
+  const search = typeof data.search === "string" ? data.search.trim().toLowerCase() : "";
+  if (date && !isValidDateString(date)) {
+    throw new HttpError("invalid-argument", "date must be a valid YYYY-MM-DD date.");
+  }
+  if (status && collectionName === "attendance_records" && !ATTENDANCE_STATUSES.includes(status)) {
+    throw new HttpError("invalid-argument", `Status must be one of: ${ATTENDANCE_STATUSES.join(", ")}.`);
+  }
+  if (status && collectionName !== "attendance_records" && !isValidStatus(status)) {
+    throw invalidStatusError();
+  }
+
+  let docs;
+  let truncated = false;
+  if (collectionName === "attendance_records" && rollNumber) {
+    // Resolve the roll filter to student UIDs first (prefix match), then
+    // query attendance per UID chunk so the scan cap is never consumed by
+    // other students' records.
+    const studentSnap = await adminDb
+      .collection("students")
+      .where("rollNumber", ">=", rollNumber)
+      .where("rollNumber", "<=", `${rollNumber}\uf8ff`)
+      .limit(25)
+      .get();
+    const uids = studentSnap.docs.map((d) => d.id);
+    const merged = [];
+    for (let i = 0; i < uids.length; i += 10) {
+      let q = adminDb.collection("attendance_records").where("studentUid", "in", uids.slice(i, i + 10));
+      if (date) q = q.where("date", "==", date);
+      if (tradeId) q = q.where("tradeId", "==", tradeId);
+      if (batchId) q = q.where("batchId", "==", batchId);
+      if (status) q = q.where("status", "==", status);
+      const snap = await q.get();
+      merged.push(...snap.docs);
+    }
+    if (uids.length === 0) {
+      // No current Student Master record matches (e.g. the student was
+      // permanently deleted): fall back to the rollNumber snapshot stored
+      // on historical attendance records so preserved history stays
+      // findable by roll.
+      let q = adminDb
+        .collection("attendance_records")
+        .where("rollNumber", ">=", rollNumber)
+        .where("rollNumber", "<=", `${rollNumber}\uf8ff`);
+      if (date) q = q.where("date", "==", date);
+      if (tradeId) q = q.where("tradeId", "==", tradeId);
+      if (batchId) q = q.where("batchId", "==", batchId);
+      if (status) q = q.where("status", "==", status);
+      const snap = await q.limit(DATABASE_SCAN_CAP).get();
+      docs = snap.docs;
+      truncated = snap.size >= DATABASE_SCAN_CAP;
+    } else {
+      docs = merged;
+    }
+  } else {
+    let q = adminDb.collection(collectionName);
+    if (collectionName === "students" || collectionName === "teachers" || collectionName === "batches") {
+      if (tradeId) q = q.where("tradeId", "==", tradeId);
+      if (batchId && collectionName !== "batches") q = q.where("batchId", "==", batchId);
+      if (status) q = q.where("status", "==", status);
+    } else if (collectionName === "trades") {
+      if (status) q = q.where("status", "==", status);
+    } else if (collectionName === "attendance_records") {
+      if (date) q = q.where("date", "==", date);
+      if (tradeId) q = q.where("tradeId", "==", tradeId);
+      if (batchId) q = q.where("batchId", "==", batchId);
+      if (status) q = q.where("status", "==", status);
+      q = q.orderBy("date", "desc");
+    } else if (collectionName === "audit_logs") {
+      q = q.orderBy("createdAt", "desc");
+    }
+    const snap = await q.limit(DATABASE_SCAN_CAP).get();
+    docs = snap.docs;
+    truncated = snap.size >= DATABASE_SCAN_CAP;
+  }
+
+  const buildRow = DATABASE_ROW_BUILDERS[collectionName];
+  let rows = docs.map((doc) => buildRow(doc.id, doc.data() || {}));
+
+  if (search) {
+    const haystacks = {
+      students: (r) => [r.name, r.rollNumber, r.loginId, r.email],
+      teachers: (r) => [r.name, r.loginId, r.email, r.teacherId],
+      trades: (r) => [r.code, r.name, r.fullName],
+      batches: (r) => [r.name, r.tradeId],
+      attendance_records: (r) => [r.studentName, r.rollNumber, r.studentUid],
+      audit_logs: (r) => [r.action, r.actorUid, r.details],
+      device_registrations: (r) => [r.id, r.name, r.purpose, r.location],
+    };
+    const pick = haystacks[collectionName];
+    rows = rows.filter((r) => pick(r).some((v) => String(v || "").toLowerCase().includes(search)));
+  }
+
+  const byText = (a, b, key) =>
+    String(a[key] || "").localeCompare(String(b[key] || ""), undefined, { numeric: true });
+  if (collectionName === "students") rows.sort((a, b) => byText(a, b, "rollNumber") || byText(a, b, "id"));
+  else if (collectionName === "teachers") rows.sort((a, b) => byText(a, b, "name") || byText(a, b, "id"));
+  else if (collectionName === "trades") rows.sort((a, b) => byText(a, b, "code") || byText(a, b, "id"));
+  else if (collectionName === "batches") rows.sort((a, b) => byText(a, b, "name") || byText(a, b, "id"));
+  else if (collectionName === "attendance_records") {
+    rows.sort((a, b) =>
+      String(b.date).localeCompare(String(a.date)) || byText(a, b, "rollNumber") || byText(a, b, "id"));
+  } else if (collectionName === "audit_logs") {
+    rows.sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+  } else if (collectionName === "device_registrations") {
+    rows.sort((a, b) => byText(a, b, "id"));
+  }
+
+  const total = rows.length;
+  const start = (page - 1) * pageSize;
+  return {
+    collection: collectionName,
+    rows: rows.slice(start, start + pageSize),
+    page,
+    pageSize,
+    total,
+    hasMore: start + pageSize < total,
+    truncated,
+  };
+}
+
+// Credential export rows for one trade. ADMIN only (credential sheets are
+// privileged exports); the exported initial password is the configured
+// policy, never a retrieved secret (Firebase Auth passwords cannot be
+// read back).
+async function exportTradeCredentials(ctx) {
+  const caller = await ctx.requireAnyAuthenticated();
+  if (caller.role !== "ADMIN") {
+    throw new HttpError("permission-denied", "Insufficient permissions for this operation.");
+  }
+  const data = ctx.data || {};
+  const kind = String(data.kind || "").trim().toLowerCase();
+  if (kind !== "teacher" && kind !== "student") {
+    throw new HttpError("invalid-argument", "kind must be 'teacher' or 'student'.");
+  }
+  const tradeInput = typeof data.tradeId === "string" ? data.tradeId.trim() : "";
+  if (!tradeInput) {
+    throw new HttpError("invalid-argument", "Trade ID is required.");
+  }
+  const tradeDoc = await adminDb.collection("trades").doc(tradeInput.toUpperCase()).get();
+  if (!tradeDoc.exists) {
+    throw new HttpError("not-found", "Trade not found.");
+  }
+  const tradeId = tradeDoc.id;
+
+  if (kind === "teacher") {
+    const snapshot = await adminDb.collection("teachers").where("tradeId", "==", tradeId).get();
+    const rows = snapshot.docs
+      .map((doc) => {
+        const d = doc.data() || {};
+        return {
+          teacherName: d.name || "",
+          teacherId: d.teacherId || doc.id,
+          trade: tradeId,
+          batch: d.batchId || "",
+          loginId:
+            d.loginId ||
+            (d.joiningYear
+              ? `${tradeId}@${d.joiningYear}`
+              : d.joiningDate
+                ? `${tradeId}@${String(d.joiningDate).slice(0, 4)}`
+                : ""),
+          passwordPolicy: "teacher",
+        };
+      })
+      .sort((a, b) => String(a.teacherName).localeCompare(String(b.teacherName)));
+    return { kind, tradeId, rows };
+  }
+
+  const snapshot = await adminDb.collection("students").where("tradeId", "==", tradeId).get();
+  const rows = snapshot.docs
+    .map((doc) => {
+      const d = doc.data() || {};
+      const roll = d.rollNumber || "";
+      return {
+        studentName: d.name || "",
+        rollNumber: roll,
+        trade: tradeId,
+        batch: d.batchId || "",
+        loginId: d.loginId || `${roll}${tradeId}@LMIT`,
+        passwordPolicy: "students",
+      };
+    })
+    .sort((a, b) => String(a.rollNumber).localeCompare(String(b.rollNumber), undefined, { numeric: true }));
+  return { kind, tradeId, rows };
+}
+
+// ---------------------------------------------------------------------------
 // Students / teachers creation
 // ---------------------------------------------------------------------------
 
 const createStudent = async (ctx) => {
-  const caller = await ctx.requireCaller();
-  if (!caller || caller.role !== "PRINCIPAL") {
-    throw new HttpError("permission-denied", "Only PRINCIPAL may create students.");
-  }
+  const caller = await ctx.requireAdmin();
   const data = ctx.data || {};
   return provisionStudent(caller, data, {
-    checkTradeBatchExists: false,
+    checkTradeBatchExists: true,
     useProvidedCredentials: studentUsesProvidedCredentials(data),
   });
 };
 
 const createTeacher = async (ctx) => {
-  const caller = await ctx.requirePrincipal();
+  const caller = await ctx.requireAdmin();
   return provisionTeacher(caller, ctx.data || {});
 };
 
@@ -1515,9 +2022,125 @@ const createTeacher = async (ctx) => {
 // Bulk import (NEW)
 // ---------------------------------------------------------------------------
 
+// Upsert path for bulk import (ported from origin/main, adapted to the
+// local ADMIN-only model): the roll number already exists, so update only
+// the non-empty fields supplied in the row. Roll number, uid and the login
+// email are never changed; empty values never erase stored data. When the
+// trade changes, the derived Login ID (ROLL+TRADE@LMIT) is recomputed on
+// both documents so login resolution stays consistent.
+async function updateExistingStudent(caller, existingDoc, row, normalizedRollNumber) {
+  const existing = existingDoc.data() || {};
+  const uid = existingDoc.id;
+  const updates = {};
+
+  const assignString = (field, value) => {
+    if (value !== undefined && value !== null && String(value).trim() !== "") {
+      updates[field] = String(value).trim();
+    }
+  };
+
+  if (row.name !== undefined && row.name !== null && String(row.name).trim() !== "") {
+    updates.name = String(row.name).trim();
+  }
+  assignString("tradeId", row.tradeId);
+  assignString("batchId", row.batchId);
+  if (row.deviceUserId !== undefined && row.deviceUserId !== null) {
+    if (typeof row.deviceUserId !== "string") {
+      throw new HttpError("invalid-argument", "Device user ID must be a string.");
+    }
+    if (row.deviceUserId.trim() !== "") updates.deviceUserId = row.deviceUserId.trim();
+  }
+  if (row.status !== undefined && row.status !== null && String(row.status).trim() !== "") {
+    if (!isValidStatus(row.status)) throw invalidStatusError();
+    updates.status = row.status;
+  }
+  if (row.username !== undefined && row.username !== null && String(row.username).trim() !== "") {
+    const normalizedUsername = normalizeUsername(row.username);
+    validateUsernameFormat(normalizedUsername);
+    await assertUsernameAvailable(normalizedUsername, uid);
+    updates.username = normalizedUsername;
+  }
+
+  const profileFields = optionalProfileFields(row, {
+    dateOfBirth: "Date of birth",
+    admissionDate: "Admission date",
+  });
+  Object.assign(updates, profileFields);
+
+  if (updates.tradeId) {
+    const tradeDoc = await adminDb.collection("trades").doc(updates.tradeId.toUpperCase()).get();
+    if (!tradeDoc.exists) {
+      throw new HttpError("not-found", "Specified trade does not exist.");
+    }
+    updates.loginId = `${normalizedRollNumber}${updates.tradeId.toUpperCase()}@LMIT`;
+  }
+  if (updates.batchId) {
+    const batchDoc = await adminDb.collection("batches").doc(updates.batchId).get();
+    if (!batchDoc.exists) {
+      throw new HttpError("not-found", "Specified batch does not exist.");
+    }
+  }
+
+  const now = new Date();
+  const batch = adminDb.batch();
+  batch.update(adminDb.collection("students").doc(uid), { ...updates, updatedAt: now });
+
+  const userUpdates = {};
+  if (updates.name) userUpdates.name = updates.name;
+  if (updates.username) userUpdates.username = updates.username;
+  if (updates.status) userUpdates.status = updates.status;
+  if (updates.phone) userUpdates.phone = updates.phone;
+  if (updates.address) userUpdates.address = updates.address;
+  if (updates.loginId) userUpdates.loginId = updates.loginId;
+  if (Object.keys(userUpdates).length > 0) {
+    batch.update(adminDb.collection("users").doc(uid), { ...userUpdates, updatedAt: now });
+  }
+  await batch.commit();
+
+  if (updates.status) {
+    try {
+      await adminAuth.updateUser(uid, { disabled: updates.status !== "ACTIVE" });
+    } catch (err) {
+      console.error("Failed to sync Auth disabled state after student upsert.", err);
+    }
+  }
+
+  try {
+    await logAudit({
+      actorUid: caller.uid,
+      targetUid: uid,
+      action: AuditAction.USER_UPDATED,
+      details: {
+        rollNumber: normalizedRollNumber,
+        fields: Object.keys(updates),
+        mode: "upsert",
+        createdBy: caller.uid,
+      },
+    });
+  } catch (err) {
+    console.error("Failed to write audit log for student upsert.", err);
+  }
+
+  return {
+    uid,
+    email: existing.email || null,
+    username: updates.username || existing.username || null,
+    name: updates.name || existing.name || null,
+    rollNumber: normalizedRollNumber,
+    tradeId: updates.tradeId || existing.tradeId || null,
+    batchId: updates.batchId || existing.batchId || null,
+    status: updates.status || existing.status || null,
+    updated: true,
+  };
+}
+
 const bulkImportStudents = async (ctx) => {
-  const caller = await ctx.requirePrincipal();
+  const caller = await ctx.requireAdmin();
   const students = ctx.data ? ctx.data.students : undefined;
+  const mode = ctx.data && ctx.data.mode !== undefined ? ctx.data.mode : "create";
+  if (mode !== "create" && mode !== "upsert") {
+    throw new HttpError("invalid-argument", 'Mode must be "create" or "upsert".');
+  }
 
   if (!Array.isArray(students) || students.length === 0) {
     throw new HttpError("invalid-argument", "At least one student is required.");
@@ -1527,7 +2150,7 @@ const bulkImportStudents = async (ctx) => {
   }
 
   const results = [];
-  const summary = { total: students.length, created: 0, duplicate: 0, invalid: 0, failed: 0 };
+  const summary = { total: students.length, created: 0, updated: 0, duplicate: 0, invalid: 0, failed: 0 };
   const seenRolls = new Set();
   const seenUsernames = new Set();
 
@@ -1632,6 +2255,25 @@ const bulkImportStudents = async (ctx) => {
     }
 
     try {
+      if (mode === "upsert") {
+        const existingSnap = await adminDb
+          .collection("students")
+          .where("rollNumber", "==", normalizedRoll)
+          .limit(1)
+          .get();
+        if (!existingSnap.empty) {
+          const updated = await updateExistingStudent(caller, existingSnap.docs[0], row, normalizedRoll);
+          push({
+            index,
+            rollNumber: updated.rollNumber,
+            status: "updated",
+            uid: updated.uid,
+            email: updated.email,
+            username: updated.username,
+          });
+          continue;
+        }
+      }
       const created = await provisionStudent(caller, row, { checkTradeBatchExists: true });
       push({
         index,
@@ -1661,7 +2303,7 @@ const bulkImportStudents = async (ctx) => {
 // ---------------------------------------------------------------------------
 
 async function assignRole(ctx) {
-  const caller = await ctx.requirePrincipal();
+  const caller = await ctx.requireAdmin();
   const { targetUid, role } = ctx.data || {};
 
   if (!targetUid || typeof targetUid !== "string" || targetUid.trim().length === 0) {
@@ -1730,7 +2372,7 @@ async function assignRole(ctx) {
 }
 
 async function enableDisableUser(ctx) {
-  const caller = await ctx.requirePrincipal();
+  const caller = await ctx.requireAdmin();
   const { userUid, status, enable } = ctx.data || {};
 
   if (!userUid || typeof userUid !== "string" || userUid.trim().length === 0) {
@@ -1788,7 +2430,7 @@ async function enableDisableUser(ctx) {
 // ---------------------------------------------------------------------------
 
 async function softDeleteStudent(ctx) {
-  const caller = await ctx.requirePrincipal();
+  const caller = await ctx.requireAdmin();
   const { studentUid } = ctx.data || {};
 
   if (!studentUid || typeof studentUid !== "string" || studentUid.trim().length === 0) {
@@ -1839,8 +2481,124 @@ async function softDeleteStudent(ctx) {
   };
 }
 
+// Permanent student deletion (ADMIN only). Deletes ONLY the students/{uid}
+// and users/{uid} documents and the Firebase Auth account. Historical
+// attendance_records documents (including their snapshots) are never
+// touched, so reports continue to work after deletion.
+//
+// Failure order is deliberate: Firestore documents first, then Auth. If the
+// Auth removal fails, the handler does NOT report success: it writes a
+// STUDENT_DELETED audit entry marked partialFailure=AUTH_DELETE_FAILED and
+// throws, so the caller knows reconciliation is needed. Retrying this
+// endpoint is idempotent — with the Firestore docs gone it skips straight
+// to the Auth removal and completes it.
+function planStudentPermanentDeletion({ studentExists, userExists, rollNumber, expectedRollNumber }) {
+  if (!studentExists && !userExists) {
+    throw new HttpError("not-found", "Student not found.");
+  }
+  const snapshotRoll = rollNumber ? String(rollNumber).trim() : null;
+  if (expectedRollNumber !== undefined && expectedRollNumber !== null && String(expectedRollNumber).trim() !== "") {
+    const expected = String(expectedRollNumber).trim().toUpperCase();
+    if (snapshotRoll && snapshotRoll.toUpperCase() !== expected) {
+      throw new HttpError(
+        "invalid-argument",
+        "Roll number does not match the student record; deletion refused.",
+      );
+    }
+  }
+  const collectionsToDelete = [];
+  if (studentExists) collectionsToDelete.push("students");
+  if (userExists) collectionsToDelete.push("users");
+  return { collectionsToDelete, rollNumber: snapshotRoll };
+}
+
+async function removeStudentAuthUser(authApi, uid) {
+  try {
+    await authApi.deleteUser(uid);
+    return { alreadyGone: false };
+  } catch (err) {
+    if (err && typeof err === "object" && err.code === "auth/user-not-found") {
+      return { alreadyGone: true };
+    }
+    throw err;
+  }
+}
+
+async function permanentDeleteStudent(ctx) {
+  const caller = await ctx.requireAdmin();
+  const { studentUid, rollNumber: expectedRollNumber } = ctx.data || {};
+  if (!studentUid || typeof studentUid !== "string" || studentUid.trim().length === 0) {
+    throw new HttpError("invalid-argument", "Student UID is required.");
+  }
+  const trimmedUid = studentUid.trim();
+
+  const studentRef = adminDb.collection("students").doc(trimmedUid);
+  const userRef = adminDb.collection("users").doc(trimmedUid);
+  const [studentDoc, userDoc] = await Promise.all([studentRef.get(), userRef.get()]);
+  const snapshot = (studentDoc.exists && studentDoc.data()) || (userDoc.exists && userDoc.data()) || {};
+
+  const plan = planStudentPermanentDeletion({
+    studentExists: studentDoc.exists,
+    userExists: userDoc.exists,
+    rollNumber: snapshot.rollNumber,
+    expectedRollNumber,
+  });
+
+  const batch = adminDb.batch();
+  if (plan.collectionsToDelete.includes("students")) batch.delete(studentRef);
+  if (plan.collectionsToDelete.includes("users")) batch.delete(userRef);
+  if (plan.collectionsToDelete.length > 0) await batch.commit();
+
+  let authAlreadyGone = false;
+  try {
+    const removed = await removeStudentAuthUser(adminAuth, trimmedUid);
+    authAlreadyGone = removed.alreadyGone;
+  } catch (err) {
+    await logAudit({
+      actorUid: caller.uid,
+      targetUid: trimmedUid,
+      action: AuditAction.STUDENT_DELETED,
+      details: {
+        studentUid: trimmedUid,
+        rollNumber: plan.rollNumber,
+        tradeId: snapshot.tradeId || "",
+        batchId: snapshot.batchId || "",
+        partialFailure: "AUTH_DELETE_FAILED",
+        deletedBy: caller.uid,
+      },
+    });
+    throw new HttpError(
+      "internal",
+      `Student records were deleted but the login account could not be removed (uid ${trimmedUid}). Retry the deletion to reconcile.`,
+    );
+  }
+
+  await logAudit({
+    actorUid: caller.uid,
+    targetUid: trimmedUid,
+    action: AuditAction.STUDENT_DELETED,
+    details: {
+      studentUid: trimmedUid,
+      rollNumber: plan.rollNumber,
+      name: snapshot.name || null,
+      tradeId: snapshot.tradeId || "",
+      batchId: snapshot.batchId || "",
+      authAlreadyGone,
+      deletedBy: caller.uid,
+    },
+  });
+
+  return {
+    uid: trimmedUid,
+    rollNumber: plan.rollNumber,
+    deleted: true,
+    authAlreadyGone,
+    notice: "Student permanently deleted. Historical attendance records were preserved.",
+  };
+}
+
 async function softDeleteTeacher(ctx) {
-  const caller = await ctx.requirePrincipal();
+  const caller = await ctx.requireAdmin();
   const { teacherUid } = ctx.data || {};
 
   if (!teacherUid || typeof teacherUid !== "string" || teacherUid.trim().length === 0) {
@@ -1944,6 +2702,119 @@ async function getStudent(ctx) {
   return normalizeFirestoreValue({ ...data, uid: ownerUid });
 }
 
+// Read-only attendance history for one student (used by the Individual
+// Student Excel exporter). Authorization mirrors getStudent exactly:
+// STUDENT own only, TEACHER only assigned trade/batch, PRINCIPAL any.
+async function getStudentAttendanceHistory(ctx) {
+  const caller = await ctx.requireCaller();
+  if (!caller) {
+    throw new HttpError("permission-denied", "Authentication required.");
+  }
+
+  const studentUid = ctx.data ? ctx.data.studentUid : undefined;
+  if (!studentUid || typeof studentUid !== "string" || studentUid.trim().length === 0) {
+    throw new HttpError("invalid-argument", "Student UID is required.");
+  }
+  const uid = studentUid.trim();
+
+  const studentDoc = await adminDb.collection("students").doc(uid).get();
+  if (!studentDoc.exists) {
+    throw new HttpError("not-found", "Student not found.");
+  }
+  const data = studentDoc.data() || {};
+  const ownerUid = data.uid || studentDoc.id;
+
+  if (caller.role === "STUDENT") {
+    if (ownerUid !== caller.uid) {
+      throw new HttpError(
+        "permission-denied",
+        "Students may read only their own records.",
+      );
+    }
+  } else if (caller.role === "TEACHER") {
+    const snapshot = await adminDb
+      .collection("teacher_assignments")
+      .where("teacherUid", "==", caller.uid)
+      .get();
+
+    const hasScope = snapshot.docs.some((docSnap) => {
+      const assignment = docSnap.data() || {};
+      return assignment.tradeId === data.tradeId || assignment.batchId === data.batchId;
+    });
+
+    if (!hasScope) {
+      throw new HttpError(
+        "permission-denied",
+        "Teacher is not assigned to this student's trade or batch.",
+      );
+    }
+  }
+
+  const snapshot = await adminDb
+    .collection("attendance_records")
+    .where("studentUid", "==", ownerUid)
+    .get();
+  const records = snapshot.docs
+    .map((doc) => normalizeFirestoreValue({ id: doc.id, ...(doc.data() || {}) }))
+    .sort((a, b) => String(a.date || "").localeCompare(String(b.date || "")) || String(a.id).localeCompare(String(b.id)));
+
+  return { studentUid: ownerUid, records };
+}
+
+// Read-only attendance records for a bounded date range (report generation).
+// Authorization mirrors listStudents: PRINCIPAL all students, TEACHER only
+// assigned trade/batch students, STUDENT only their own records. Records
+// are filtered to the caller's scope server-side; missing days simply have
+// no record (never synthesized as ABSENT).
+async function getAttendanceReportData(ctx) {
+  const caller = await ctx.requireAnyAuthenticated();
+  const data = ctx.data || {};
+  const from = typeof data.from === "string" ? data.from.trim() : "";
+  const to = typeof data.to === "string" ? data.to.trim() : "";
+  if (!isValidDateString(from) || !isValidDateString(to) || from > to) {
+    throw new HttpError(
+      "invalid-argument",
+      "A valid from/to date range (YYYY-MM-DD, from <= to) is required.",
+    );
+  }
+  const rangeDays = Math.round((Date.parse(to) - Date.parse(from)) / 86400000) + 1;
+  if (rangeDays > 62) {
+    throw new HttpError(
+      "invalid-argument",
+      "Maximum 62 days per report request; split larger ranges into multiple reports.",
+    );
+  }
+
+  let allowedUids = null;
+  if (caller.role === "TEACHER") {
+    const scope = await getTeacherScope(caller.uid);
+    if (!hasTeacherScope(scope)) {
+      return { from, to, records: [] };
+    }
+    const scoped = await listStudentsInScope(scope);
+    allowedUids = new Set(scoped.map((s) => s.id));
+  } else if (caller.role === "STUDENT") {
+    allowedUids = new Set([caller.uid]);
+  }
+
+  const snapshot = await adminDb
+    .collection("attendance_records")
+    .where("date", ">=", from)
+    .where("date", "<=", to)
+    .get();
+  const records = snapshot.docs
+    .map((doc) => normalizeFirestoreValue({ id: doc.id, ...(doc.data() || {}) }))
+    .filter((record) => !allowedUids || allowedUids.has(record.studentUid))
+    .sort(
+      (a, b) =>
+        String(a.date || "").localeCompare(String(b.date || "")) ||
+        String(a.studentUid || "").localeCompare(String(b.studentUid || "")) ||
+        String(a.id || "").localeCompare(String(b.id || "")),
+    );
+
+  return { from, to, records };
+}
+
 const DEFAULT_PAGE_SIZE = 50;
 const MAX_PAGE_SIZE = 500;
 
@@ -1971,6 +2842,13 @@ function studentToRecord(id, data) {
     uid: id,
     name: d.name || "",
     email: d.email || "",
+    // Stored Login ID for new-format accounts; derived for legacy records
+    // (display only - never written back from here).
+    loginId:
+      d.loginId ||
+      (d.rollNumber && d.tradeId
+        ? `${String(d.rollNumber).toUpperCase()}${String(d.tradeId).trim().toUpperCase()}@LMIT`
+        : null),
     rollNumber: d.rollNumber || "",
     tradeId: d.tradeId || "",
     batchId: d.batchId || "",
@@ -2001,7 +2879,7 @@ async function listStudents(ctx) {
 
   let records = [];
 
-  if (caller.role === "PRINCIPAL") {
+  if (caller.role === "PRINCIPAL" || caller.role === "ADMIN") {
     let query = adminDb.collection("students");
     if (tradeId) {
       query = query.where("tradeId", "==", tradeId);
@@ -2069,8 +2947,13 @@ function teacherToRecord(id, data) {
   const d = data || {};
   return {
     uid: id,
+    teacherId: d.teacherId || null,
+    joiningYear: d.joiningYear || null,
+    loginId: d.loginId || null,
     name: d.name || "",
     email: d.email || "",
+    username: d.username || "",
+    phone: d.phone || "",
     tradeId: d.tradeId || "",
     batchId: d.batchId || "",
     status: d.status || "",
@@ -2087,7 +2970,7 @@ async function listTeachers(ctx) {
 
   let teachers;
 
-  if (caller.role === "PRINCIPAL") {
+  if (caller.role === "PRINCIPAL" || caller.role === "ADMIN") {
     let query = adminDb.collection("teachers");
     if (status) {
       query = query.where("status", "==", status);
@@ -2172,7 +3055,7 @@ function validateAttendanceInput(input) {
 }
 
 async function processAttendance(ctx) {
-  const caller = await ctx.requireTeacherOrAbove();
+  const caller = await ctx.requireAdminOrTeacher();
 
   if (!hasPermission(caller.role, "attendance:create")) {
     throw new HttpError("permission-denied", "You are not allowed to mark attendance.");
@@ -2222,14 +3105,17 @@ async function processAttendance(ctx) {
   }
 
   // Snapshot student fields (name/roll/trade/batch) onto each daily record.
+  // A missing student snapshot is recorded as null so the record is skipped
+  // below instead of creating an orphan attendance document with no
+  // snapshot (teachers already reject unknown students via scope checks).
   const studentSnapshots = new Map();
   await Promise.all(
     validated.map(async (record) => {
       try {
         const snap = await adminDb.collection("students").doc(record.studentUid).get();
-        studentSnapshots.set(record.studentUid, snap.exists ? snap.data() || {} : {});
+        studentSnapshots.set(record.studentUid, snap.exists ? snap.data() || {} : null);
       } catch {
-        studentSnapshots.set(record.studentUid, {});
+        studentSnapshots.set(record.studentUid, null);
       }
     }),
   );
@@ -2241,6 +3127,16 @@ async function processAttendance(ctx) {
   const seenDocIds = new Set();
 
   for (const record of validated) {
+    if (studentSnapshots.get(record.studentUid) === null) {
+      skipped.push({
+        studentUid: record.studentUid,
+        date: record.date,
+        subjectId: record.subjectId,
+        reason: "Student not found.",
+      });
+      continue;
+    }
+
     const duplicate = await hasDuplicateAttendance({
       studentUid: record.studentUid,
       date: record.date,
@@ -2349,7 +3245,7 @@ async function processAttendance(ctx) {
 // ---------------------------------------------------------------------------
 
 async function attendancePermissionRequest(ctx) {
-  const caller = await ctx.requireTeacherOrAbove();
+  const caller = await ctx.requireAdminOrTeacher();
   const {
     tradeId,
     batchId,
@@ -2503,7 +3399,7 @@ async function attendancePermissionRequest(ctx) {
 // ---------------------------------------------------------------------------
 
 async function studentAdditionRequest(ctx) {
-  const caller = await ctx.requireTeacherOrAbove();
+  const caller = await ctx.requireAdminOrTeacher();
   const {
     studentName,
     studentRollNumber,
@@ -2656,7 +3552,7 @@ async function studentAdditionRequest(ctx) {
     return {
       requestId,
       notice:
-        "Student addition request submitted. Awaiting principal approval.",
+        "Student addition request submitted. Awaiting Administrator approval.",
     };
   } catch (err) {
     if (err instanceof HttpError) {
@@ -2674,9 +3570,27 @@ async function resolveUsername(ctx) {
   const generic = () => {
     throw new HttpError("unauthenticated", "Invalid username or password.");
   };
-  const raw = normalizeUsername(
+  const rawInput = String(
     (ctx.data && (ctx.data.username ?? ctx.data.identifier)) || "",
-  );
+  ).trim();
+  // Login ID forms (teacher TRADE@JOINING_YEAR e.g. ELECTRICAL@2022;
+  // student ROLL+TRADE@LMIT e.g. 001ELEC@LMIT): resolve via the stored
+  // loginId field before any email/username interpretation.
+  if (rawInput.includes("@")) {
+    const loginSnap = await adminDb
+      .collection("users")
+      .where("loginId", "==", rawInput.toUpperCase())
+      .limit(1)
+      .get();
+    if (!loginSnap.empty) {
+      const loginEmail = loginSnap.docs[0].data()?.email;
+      if (loginEmail && typeof loginEmail === "string" && loginEmail.trim() !== "") {
+        return { email: loginEmail.trim().toLowerCase() };
+      }
+      generic();
+    }
+  }
+  const raw = normalizeUsername(rawInput);
   if (!raw) generic();
   if (raw.includes("@")) {
     if (!EMAIL_REGEX.test(raw)) generic();
@@ -2727,7 +3641,7 @@ async function listStudentAdditionRequests(ctx) {
 }
 
 async function approveStudentAdditionRequest(ctx) {
-  const caller = await ctx.requirePrincipal();
+  const caller = await ctx.requireAdmin();
   const requestId = trimString(ctx.data && ctx.data.requestId);
   if (!requestId) throw new HttpError("invalid-argument", "Request ID is required.");
   const ref = adminDb.collection("student_addition_requests").doc(requestId);
@@ -2779,7 +3693,7 @@ async function approveStudentAdditionRequest(ctx) {
 }
 
 async function rejectStudentAdditionRequest(ctx) {
-  const caller = await ctx.requirePrincipal();
+  const caller = await ctx.requireAdmin();
   const requestId = trimString(ctx.data && ctx.data.requestId);
   if (!requestId) throw new HttpError("invalid-argument", "Request ID is required.");
   const ref = adminDb.collection("student_addition_requests").doc(requestId);
@@ -2814,7 +3728,7 @@ async function rejectStudentAdditionRequest(ctx) {
 const TOKEN_VALID_FOR_MINUTES = 60;
 
 async function authenticateDevice(ctx) {
-  const caller = await ctx.requirePrincipal();
+  const caller = await ctx.requireAdmin();
 
   if (!hasPermission(caller.role, "iot:manage-devices")) {
     throw new HttpError(
@@ -3203,7 +4117,7 @@ async function processMachineAttendance(ctx) {
     if (!caller) {
       throw new HttpError("unauthenticated", "Authentication required.");
     }
-    requireTeacherOrAbove(caller);
+    requireAdminOrTeacher(caller);
     actorUid = caller.uid;
     markedBy = caller.uid;
     authorized = true;
@@ -3438,9 +4352,10 @@ async function healthCheck() {
 // ---------------------------------------------------------------------------
 
 async function updateStudent(ctx) {
-  const caller = await ctx.requirePrincipal();
+  const caller = await ctx.requireAdmin();
   const {
     studentUid,
+    name,
     tradeId,
     batchId,
     rollNumber,
@@ -3465,6 +4380,7 @@ async function updateStudent(ctx) {
   }
 
   const updateData = { updatedAt: new Date() };
+  const usersSync = {};
   if (tradeId !== undefined && isNonEmptyString(tradeId)) {
     const tradeCheck = await adminDb.collection("trades").doc(String(tradeId).trim().toUpperCase()).get();
     if (!tradeCheck.exists) throw new HttpError("not-found", "Trade not found.");
@@ -3492,12 +4408,18 @@ async function updateStudent(ctx) {
   if (status !== undefined) {
     if (!isValidStatus(status)) throw invalidStatusError();
     updateData.status = status;
+    usersSync.status = status;
   }
   if (deviceUserId !== undefined && typeof deviceUserId === "string") {
     updateData.deviceUserId = deviceUserId;
   }
-
-  const usersSync = {};
+  if (name !== undefined) {
+    if (!isNonEmptyString(name)) {
+      throw new HttpError("invalid-argument", "Name must be a non-empty string.");
+    }
+    updateData.name = String(name).trim();
+    usersSync.name = updateData.name;
+  }
   if (username !== undefined && username !== null && String(username).trim() !== "") {
     const normalizedUsername = normalizeUsername(username);
     validateUsernameFormat(normalizedUsername);
@@ -3524,6 +4446,13 @@ async function updateStudent(ctx) {
     await batch.commit();
   } else {
     await studentRef.update(updateData);
+  }
+  if (status !== undefined) {
+    try {
+      await adminAuth.updateUser(uid, { disabled: status !== "ACTIVE" });
+    } catch (err) {
+      console.error("Failed to update Auth disabled state for student status change.", err);
+    }
   }
   const updated = (await studentRef.get()).data() || {};
   await logAudit({
@@ -3552,9 +4481,11 @@ async function updateStudent(ctx) {
 }
 
 async function updateTeacher(ctx) {
-  const caller = await ctx.requirePrincipal();
-  const { teacherUid, tradeId, batchId, status, username, phone, address, joiningDate, designation } =
-    ctx.data;
+  const caller = await ctx.requireAdmin();
+  const {
+    teacherUid, tradeId, batchId, status, username, phone, address, joiningDate, designation,
+    joiningYear: joiningYearInput, teacherId: teacherIdInput,
+  } = ctx.data;
   if (!isNonEmptyString(teacherUid)) {
     throw new HttpError("invalid-argument", "Teacher UID is required.");
   }
@@ -3582,6 +4513,59 @@ async function updateTeacher(ctx) {
   }
 
   const usersSync = {};
+
+  // Teacher ID / Joining Year profile fields. When the teacher already has
+  // a Login ID (TRADE@JOINING_YEAR), keep it in sync with the effective
+  // trade + joining year after an edit, rejecting collisions. Teachers
+  // without a Login ID (legacy accounts) are never renamed by an edit.
+  const currentTeacher = teacherDoc.data() || {};
+  let joiningYearUpdate = null;
+  if (joiningYearInput !== undefined && joiningYearInput !== null && String(joiningYearInput).trim() !== "") {
+    joiningYearUpdate = Number(String(joiningYearInput).trim());
+    if (!Number.isInteger(joiningYearUpdate) || joiningYearUpdate < 1900 || joiningYearUpdate > 2100) {
+      throw new HttpError("invalid-argument", "Joining year must be a 4-digit year.");
+    }
+    updateData.joiningYear = joiningYearUpdate;
+  }
+  if (teacherIdInput !== undefined) {
+    updateData.teacherId = String(teacherIdInput).trim() || null;
+  }
+  if (currentTeacher.loginId) {
+    const effectiveYear =
+      joiningYearUpdate != null
+        ? joiningYearUpdate
+        : currentTeacher.joiningYear != null
+          ? Number(currentTeacher.joiningYear)
+          : null;
+    const effectiveTrade = String(updateData.tradeId || currentTeacher.tradeId || "").trim().toUpperCase();
+    const nextLoginId = effectiveTrade && effectiveYear ? `${effectiveTrade}@${effectiveYear}` : null;
+    if (nextLoginId && nextLoginId !== String(currentTeacher.loginId).toUpperCase()) {
+      const byLoginSnap = await adminDb
+        .collection("users")
+        .where("loginId", "==", nextLoginId)
+        .limit(5)
+        .get();
+      const loginClash = byLoginSnap.docs.some((doc) => doc.id !== uid);
+      const sameTradeSnap = await adminDb
+        .collection("teachers")
+        .where("tradeId", "==", effectiveTrade)
+        .get();
+      const teacherClash = sameTradeSnap.docs.some((doc) => {
+        if (doc.id === uid) return false;
+        const d = doc.data() || {};
+        return d.loginId && String(d.loginId).toUpperCase() === nextLoginId;
+      });
+      if (loginClash || teacherClash) {
+        throw new HttpError(
+          "already-exists",
+          `A teacher account with Login ID ${nextLoginId} already exists.`,
+        );
+      }
+      updateData.loginId = nextLoginId;
+      usersSync.loginId = nextLoginId;
+    }
+  }
+
   if (username !== undefined && username !== null && String(username).trim() !== "") {
     const normalizedUsername = normalizeUsername(username);
     validateUsernameFormat(normalizedUsername);
@@ -3623,6 +4607,9 @@ async function updateTeacher(ctx) {
 
   return {
     uid,
+    teacherId: updated.teacherId || null,
+    joiningYear: updated.joiningYear || null,
+    loginId: updated.loginId || null,
     tradeId: updated.tradeId,
     batchId: updated.batchId,
     status: updated.status,
@@ -3644,11 +4631,28 @@ const previewSyncMapping = createPreviewSyncMappingHandler({
   HttpError,
 });
 
+// Student Master Excel sync (dedicated STUDENT_MASTER_SYNC device purpose
+// or PRINCIPAL Bearer). See src/attendanceSync.js; creation reuses
+// provisionStudent above.
+const syncStudentMaster = createStudentMasterSyncHandler({
+  db: adminDb,
+  auth: adminAuth,
+  audit: logAudit,
+  HttpError,
+  provisionStudent,
+});
+const previewStudentMasterSync = createPreviewStudentMasterSyncHandler({
+  db: adminDb,
+  auth: adminAuth,
+  HttpError,
+});
+
 // Re-exported so server.js can resolve callers without importing authz twice.
 module.exports = {
   handlers: null, // populated below
   provisionStudent,
   provisionTeacher,
+  resolveTeacherLoginId,
   applyAccountStatus,
   resolveStudentCredentials,
   studentUsesProvidedCredentials,
@@ -3657,9 +4661,6 @@ module.exports = {
   updateTrade,
   createBatch,
   updateBatch,
-  createSubject,
-  updateSubject,
-  deactivateSubject,
   assignTeacherToBatch,
   assignTeacherToTrade,
   removeTeacherAssignment,
@@ -3669,10 +4670,15 @@ module.exports = {
   assignRole,
   enableDisableUser,
   softDeleteStudent,
+  permanentDeleteStudent,
+  planStudentPermanentDeletion,
+  removeStudentAuthUser,
   softDeleteTeacher,
   updateStudent,
   updateTeacher,
   getStudent,
+  getStudentAttendanceHistory,
+  getAttendanceReportData,
   listStudents,
   listTeachers,
   processAttendance,
@@ -3687,6 +4693,24 @@ module.exports = {
   processMachineAttendance,
   syncAttendance,
   previewSyncMapping,
+  syncStudentMaster,
+  previewStudentMasterSync,
+  createPrincipal,
+  listPrincipals,
+  listAuditLogs,
+  updatePrincipal,
+  adminResetPassword,
+  assertAdminPasswordResetAllowed,
+  exportTradeCredentials,
+  getDatabaseOverview,
+  listDatabaseRecords,
+  databaseStudentRow,
+  databaseTeacherRow,
+  databaseTradeRow,
+  databaseBatchRow,
+  databaseAttendanceRow,
+  databaseAuditRow,
+  databaseDeviceRow,
 };
 
 // The frontend bulk-import service calls this endpoint `importStudents`
@@ -3697,9 +4721,6 @@ module.exports.handlers = {
   updateTrade,
   createBatch,
   updateBatch,
-  createSubject,
-  updateSubject,
-  deactivateSubject,
   assignTeacherToBatch,
   assignTeacherToTrade,
   removeTeacherAssignment,
@@ -3710,10 +4731,15 @@ module.exports.handlers = {
   assignRole,
   enableDisableUser,
   softDeleteStudent,
+  permanentDeleteStudent,
+  planStudentPermanentDeletion,
+  removeStudentAuthUser,
   softDeleteTeacher,
   updateStudent,
   updateTeacher,
   getStudent,
+  getStudentAttendanceHistory,
+  getAttendanceReportData,
   listStudents,
   listTeachers,
   processAttendance,
@@ -3728,6 +4754,24 @@ module.exports.handlers = {
   processMachineAttendance,
   syncAttendance,
   previewSyncMapping,
+  syncStudentMaster,
+  previewStudentMasterSync,
+  createPrincipal,
+  listPrincipals,
+  listAuditLogs,
+  updatePrincipal,
+  adminResetPassword,
+  assertAdminPasswordResetAllowed,
+  exportTradeCredentials,
+  getDatabaseOverview,
+  listDatabaseRecords,
+  databaseStudentRow,
+  databaseTeacherRow,
+  databaseTradeRow,
+  databaseBatchRow,
+  databaseAttendanceRow,
+  databaseAuditRow,
+  databaseDeviceRow,
   healthCheck,
 };
 

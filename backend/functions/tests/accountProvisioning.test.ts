@@ -158,6 +158,26 @@ function seedPrincipal(): void {
   });
 }
 
+function seedAdmin(): void {
+  jest.spyOn(authz, "getCallerUser").mockResolvedValue({
+    uid: "admin-1",
+    email: "admin@iti.edu",
+    role: "ADMIN",
+    status: "ACTIVE",
+  });
+  jest.spyOn(authz, "requireAdmin").mockImplementation((user: any) => {
+    if (!user) {
+      throw new Error("Authentication required.");
+    }
+    if (user.status !== "ACTIVE") {
+      throw new Error("Account is not active. Contact the administrator.");
+    }
+    if (user.role !== "ADMIN") {
+      throw new Error("Insufficient permissions for this operation.");
+    }
+  });
+}
+
 function seedNonPrincipal(role: "TEACHER" | "STUDENT"): void {
   const uid = `${role.toLowerCase()}-1`;
   jest.spyOn(authz, "getCallerUser").mockResolvedValue({
@@ -232,6 +252,10 @@ afterEach(() => {
 });
 
 describe("createStudent provisioning", () => {
+  beforeEach(() => {
+    seedAdmin();
+  });
+
   it("creates the student document and the users/{uid} profile atomically", async () => {
     mockedAuth.createUser.mockResolvedValue({
       uid: "student-uid-1",
@@ -304,7 +328,7 @@ describe("createStudent provisioning", () => {
     expect(audit).toMatchObject({
       action: "USER_CREATED",
       targetUid: "student-uid-1",
-      actorUid: "principal-1",
+      actorUid: "admin-1",
     });
 
     expect(result).not.toHaveProperty("password");
@@ -475,6 +499,10 @@ describe("createStudent provisioning", () => {
 });
 
 describe("createTeacher provisioning", () => {
+  beforeEach(() => {
+    seedAdmin();
+  });
+
   it("creates the teacher document and the users/{uid} profile atomically", async () => {
     mockedAuth.createUser.mockResolvedValue({
       uid: "teacher-uid-1",
@@ -486,17 +514,19 @@ describe("createTeacher provisioning", () => {
         name: "Alice Teacher",
         tradeId: "TRADE1",
         batchId: "BATCH1",
+        joiningYear: "2020",
       })
     );
 
     expect(Object.keys(result).sort()).toEqual(
-      ["uid", "email", "username", "name", "status", "notice"].sort()
+      ["uid", "email", "username", "loginId", "name", "status", "notice"].sort()
     );
     expect(result).toMatchObject({
       uid: "teacher-uid-1",
       email: "teacher-alice.teacher@iti.edu",
       name: "Alice Teacher",
       status: "ACTIVE",
+      loginId: "TRADE1@2020",
     });
 
     expect(mockedAuth.setCustomUserClaims).toHaveBeenCalledWith("teacher-uid-1", {
@@ -509,12 +539,15 @@ describe("createTeacher provisioning", () => {
       email: "teacher-alice.teacher@iti.edu",
       role: "TEACHER",
       status: "ACTIVE",
+      loginId: "TRADE1@2020",
     });
     expect(stores.teachers.get("teacher-uid-1")).toMatchObject({
       uid: "teacher-uid-1",
       tradeId: "TRADE1",
       batchId: "BATCH1",
       status: "ACTIVE",
+      joiningYear: 2020,
+      loginId: "TRADE1@2020",
     });
 
     expect(batchOps).toHaveLength(2);
@@ -602,7 +635,7 @@ describe("authorization restrictions", () => {
           "teacher-1"
         )
       )
-    ).rejects.toThrow("Only PRINCIPAL may create students.");
+    ).rejects.toThrow("Insufficient permissions");
 
     expect(mockedAuth.createUser).not.toHaveBeenCalled();
   });

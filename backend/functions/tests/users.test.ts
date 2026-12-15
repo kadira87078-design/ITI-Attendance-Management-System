@@ -103,15 +103,15 @@ mockedDb.collection.mockImplementation((path: string) => {
   return { doc: jest.fn(), get: jest.fn() };
 });
 
-function mockPrincipalCaller() {
+function mockAdminCaller() {
   mockedAuth.getUser.mockResolvedValue({
-    uid: "principal-1",
-    email: "principal@iti.edu",
-    customClaims: { role: "PRINCIPAL" },
+    uid: "admin-1",
+    email: "admin@iti.edu",
+    customClaims: { role: "ADMIN" },
   } as any);
 }
 
-function requestWith(data: any, authUid: string | null = "principal-1") {
+function requestWith(data: any, authUid: string | null = "admin-1") {
   return { auth: authUid == null ? null : { uid: authUid }, data } as any;
 }
 
@@ -150,7 +150,7 @@ describe("User Enable/Disable - Cloud Functions", () => {
     });
 
     it("enables user account successfully", async () => {
-      mockPrincipalCaller();
+      mockAdminCaller();
       const result = await enableDisableUser.run(
         requestWith({ userUid: "student-1", enable: true })
       );
@@ -158,7 +158,7 @@ describe("User Enable/Disable - Cloud Functions", () => {
     });
 
     it("disables user account successfully", async () => {
-      mockPrincipalCaller();
+      mockAdminCaller();
       const result = await enableDisableUser.run(
         requestWith({ userUid: "student-1", enable: false })
       );
@@ -177,7 +177,7 @@ describe("User Enable/Disable - Cloud Functions", () => {
     });
 
     it("validates user exists", async () => {
-      mockPrincipalCaller();
+      mockAdminCaller();
       const result = await enableDisableUser.run(
         requestWith({ userUid: "student-1", enable: true })
       );

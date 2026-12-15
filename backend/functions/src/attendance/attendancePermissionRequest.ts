@@ -20,7 +20,7 @@
 import { onCall } from "firebase-functions/v2/https";
 import { HttpsError } from "firebase-functions/v2/https";
 import { adminDb } from "../utils/admin";
-import { getCallerUser, requireTeacherOrAbove } from "../utils/authz";
+import { getCallerUser, requireAdminOrTeacher } from "../utils/authz";
 import { isValidStatus, USER_STATUSES } from "../utils/permissions";
 import { logAudit, AuditAction } from "../utils/auditLogger";
 
@@ -53,7 +53,7 @@ export const attendancePermissionRequest = onCall<
     if (!caller) {
       throw new HttpsError("permission-denied", "Authentication required.");
     }
-    requireTeacherOrAbove(caller);
+    requireAdminOrTeacher(caller);
 
     const {
       teacherUid,

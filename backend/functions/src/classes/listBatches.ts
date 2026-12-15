@@ -64,7 +64,7 @@ export const listBatches = onCall<ListBatchesRequest>(
 
     const batches = new Map<string, BatchRecord>();
 
-    if (caller.role === "PRINCIPAL") {
+    if (caller.role === "PRINCIPAL" || caller.role === "ADMIN") {
       let query: FirebaseFirestore.Query = adminDb.collection("batches");
       if (tradeId) {
         query = query.where("tradeId", "==", tradeId);

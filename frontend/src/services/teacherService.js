@@ -4,6 +4,9 @@ import { authService } from '../features/auth/services/authService';
 export const mapTeacher = (teacher) => ({
   id: teacher.uid,
   uid: teacher.uid,
+  teacherId: teacher.teacherId || '',
+  joiningYear: teacher.joiningYear || null,
+  loginId: teacher.loginId || '',
   name: teacher.name || '',
   email: teacher.email || '',
   username: teacher.username || teacher.email || '',
@@ -71,6 +74,17 @@ export const teacherService = {
     };
     if (data.tradeId) payload.tradeId = clean(data.tradeId);
     if (data.batchId) payload.batchId = clean(data.batchId);
+    if (data.teacherId) payload.teacherId = clean(data.teacherId);
+    if (data.joiningYear) payload.joiningYear = clean(data.joiningYear);
+    // Login ID is TRADE@JOINING_YEAR; the Auth email is a synthetic unique
+    // address derived from both (never shown as the Login ID).
+    const tradeCode = clean(data.tradeId).toUpperCase();
+    const joiningYear = clean(data.joiningYear);
+    if (tradeCode && joiningYear) {
+      payload.email = `${tradeCode.toLowerCase()}${joiningYear}@lmit.edu`;
+      payload.password = 'teacher';
+      payload.confirmPassword = 'teacher';
+    }
     for (const field of ['username', 'phone', 'address', 'joiningDate', 'designation']) {
       if (data[field]) {
         payload[field] =
@@ -113,6 +127,8 @@ export const teacherService = {
     const payload = { teacherUid: id };
     if (data.tradeId) payload.tradeId = clean(data.tradeId);
     if (data.batchId) payload.batchId = clean(data.batchId);
+    if (data.teacherId) payload.teacherId = clean(data.teacherId);
+    if (data.joiningYear) payload.joiningYear = clean(data.joiningYear);
     if (data.status) payload.status = toBackendStatus(data.status);
     for (const field of ['username', 'phone', 'address', 'joiningDate', 'designation']) {
       if (data[field]) {

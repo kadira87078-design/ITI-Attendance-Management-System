@@ -12,8 +12,8 @@
 
 import { adminDb } from "./admin";
 
-/** Firestore allows at most 10 values in a `where(..., "in", ...)` clause. */
-export const FIRESTORE_IN_LIMIT = 10;
+/** Firestore allows at most 30 values in a `where(..., "in", ...)` clause. */
+export const FIRESTORE_IN_LIMIT = 30;
 
 export interface TeacherScope {
   tradeIds: string[];

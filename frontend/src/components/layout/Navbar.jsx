@@ -13,7 +13,6 @@ const CRUMBS = {
   '/holidays': 'Holidays',
   '/teachers': 'Teachers',
   '/batches': 'Batches',
-  '/subjects': 'Subjects',
   '/assignments': 'Teacher Assignments',
   '/requests': 'Requests',
   '/profile': 'My Profile'

@@ -1,4 +1,5 @@
 import { callFunction, fromBackendStatus, toBackendStatus } from './api';
+import { fetchAllPages } from './studentPaging';
 import { BACKEND_API_URL } from '../firebase/config';
 import { authService } from '../features/auth/services/authService';
 
@@ -7,6 +8,7 @@ export const mapStudent = (student) => ({
   uid: student.uid,
   name: student.name || '',
   email: student.email || '',
+  loginId: student.loginId || '',
   username: student.username || '',
   roll: student.rollNumber || '',
   rollNumber: student.rollNumber || '',
@@ -29,8 +31,18 @@ const clean = (value) => String(value || '').trim();
 
 export const studentService = {
   async getStudents(filters = {}) {
-    const data = await callFunction('listStudents', filters);
-    return (data.students || []).map(mapStudent);
+    // Explicit paging from the caller is honored as a single page; otherwise
+    // fetch EVERY page (backend default page is only 50) so rosters of
+    // 400+ students are never silently truncated. Filters (trade/batch/
+    // status) and backend role scoping are preserved on each request.
+    if (Number.isInteger(filters.page) || Number.isInteger(filters.pageSize)) {
+      const data = await callFunction('listStudents', filters);
+      return (data.students || []).map(mapStudent);
+    }
+    const students = await fetchAllPages((page, pageSize) =>
+      callFunction('listStudents', { ...filters, page, pageSize })
+    );
+    return students.map(mapStudent);
   },
 
   async getStudentById(id) {
@@ -46,15 +58,21 @@ export const studentService = {
   },
 
   async createStudent(data) {
+    const rollUpper = clean(data.rollNumber).toUpperCase();
+    const tradeUpper = clean(data.tradeId).toUpperCase();
+    // Login ID is ROLL+TRADE@LMIT; the Auth email is a synthetic unique
+    // address derived from both. Explicitly supplied credentials (legacy
+    // API callers) still win; otherwise the fixed initial policy applies.
+    const useSynthetic = !clean(data.email);
     const payload = {
       name: clean(data.name),
       tradeId: clean(data.tradeId),
       batchId: clean(data.batchId),
-      rollNumber: clean(data.rollNumber).toUpperCase(),
-      email: clean(data.email),
+      rollNumber: rollUpper,
+      email: useSynthetic ? `${rollUpper}${tradeUpper}@lmit.edu` : clean(data.email),
       username: clean(data.username).toLowerCase(),
-      password: clean(data.password),
-      confirmPassword: clean(data.confirmPassword),
+      password: useSynthetic ? 'students' : clean(data.password),
+      confirmPassword: useSynthetic ? 'students' : clean(data.confirmPassword),
       status: toBackendStatus(data.status || 'Active')
     };
     if (data.deviceUserId) payload.deviceUserId = clean(data.deviceUserId);
@@ -150,15 +168,18 @@ export const studentService = {
     });
   },
 
-  async deleteStudent(id) {
-    return callFunction('softDeleteStudent', { studentUid: id });
+  async deleteStudent(id, rollNumber) {
+    return callFunction('permanentDeleteStudent', {
+      studentUid: id,
+      ...(rollNumber ? { rollNumber } : {}),
+    });
   },
 
   // Bulk import provisions Auth accounts, so it can only run through the
   // trusted backend (same transport as other privileged operations).
   // `students` rows are pre-validated by the import UI; the backend
   // re-validates everything and returns per-row results.
-  async importStudents(students) {
+  async importStudents(students, mode = 'create') {
     if (!BACKEND_API_URL) {
       const err = new Error(
         'Bulk import requires the trusted backend service. Configure VITE_BACKEND_API_URL.'
@@ -166,7 +187,10 @@ export const studentService = {
       err.code = 'failed-precondition';
       throw err;
     }
-    return callFunction('importStudents', { students });
+    return callFunction('importStudents', {
+      students,
+      ...(mode === 'upsert' ? { mode } : {}),
+    });
   },
 
   // Teacher-to-Principal student addition workflow (trusted backend).

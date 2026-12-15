@@ -18,6 +18,9 @@ const syncRecord = (overrides = {}) => ({
   subjectId: null,
   checkInTime: '09:01:30',
   checkOutTime: '17:05:00',
+  rollNumber: 'ITI2024001',
+  tradeId: 'RACS',
+  batchId: 'BATCH-1',
   source: 'MACHINE',
   ingestion: 'EXCEL_SYNC',
   ...overrides
@@ -66,6 +69,9 @@ describe('normalizeAttendanceRecord', () => {
     assert.equal(row.outLabel, '17:05:00');
     assert.equal(row.status, 'Present');
     assert.equal(row.backendStatus, 'PRESENT');
+    assert.equal(row.rollNumber, 'ITI2024001');
+    assert.equal(row.tradeId, 'RACS');
+    assert.equal(row.batchId, 'BATCH-1');
   });
 
   it('preserves a null check-out as an em dash label', () => {

@@ -10,7 +10,7 @@ import * as admin from "firebase-admin";
 import { onCall } from "firebase-functions/v2/https";
 import { HttpsError } from "firebase-functions/v2/https";
 import { adminAuth, adminDb } from "../utils/admin";
-import { getCallerUser, requirePrincipal } from "../utils/authz";
+import { getCallerUser, requireAdmin } from "../utils/authz";
 import { isValidStatus, USER_STATUSES } from "../utils/permissions";
 import { logAudit, AuditAction } from "../utils/auditLogger";
 
@@ -34,7 +34,7 @@ export const softDeleteStudent = onCall<SoftDeleteStudentRequest>(
     if (!caller) {
       throw new HttpsError("permission-denied", "Authentication required.");
     }
-    requirePrincipal(caller);
+    requireAdmin(caller);
 
     const { studentUid } = request.data;
 

@@ -537,6 +537,21 @@ class SyntheticLayoutTests(Phase3TestCase):
         self.assertEqual(stats["invalid"], 0)
         self.assertEqual(len(records), 2)
 
+    def test_subjects_merge_into_one_daily_record(self):
+        # Phase 1 daily model: subjects are not part of attendance, so rows
+        # for different subjects on the same day merge into one record.
+        records, stats, _ = self.aggregate_workbook(
+            ["Machine User ID", "Attendance Date", "In Time", "Out Time", "Subject ID"],
+            [
+                ["ESSL-1001", "2026-12-01", "09:00", "", "SUB-A"],
+                ["ESSL-1001", "2026-12-01", "", "17:00", "SUB-B"],
+            ],
+        )
+        self.assertEqual(stats["invalid"], 0)
+        self.assertEqual(len(records), 1)
+        self.assertIsNone(records[0]["subjectId"])
+        self.assertEqual(records[0]["punches"], ["09:00:00", "17:00:00"])
+
     def test_out_only_workbook_needs_no_in_time_header(self):
         records, stats, _ = self.aggregate_workbook(
             ["Machine User ID", "Attendance Date", "Out Time"],

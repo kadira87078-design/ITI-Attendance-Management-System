@@ -50,3 +50,10 @@ backend/functions/test-results.txt
 /frontend_filelist.txt
 /testoutput.txt
 /verification-results.json
+
+# Local runtime state and secrets for the sync program (integrated from origin/main c280134).
+sync_state.json
+sync_state.json.tmp
+logs/
+__pycache__/
+*.pyc

@@ -21,8 +21,8 @@ import { adminDb } from "../src/utils/admin";
 const mockedDb = adminDb as unknown as { collection: jest.Mock };
 
 describe("ATTENDANCE_STATUSES", () => {
-  it("defines PRESENT, ABSENT, LATE", () => {
-    expect(ATTENDANCE_STATUSES).toEqual(["PRESENT", "ABSENT", "LATE"]);
+  it("defines PRESENT, ABSENT, LATE, HALF_DAY", () => {
+    expect(ATTENDANCE_STATUSES).toEqual(["PRESENT", "ABSENT", "LATE", "HALF_DAY"]);
   });
 });
 
@@ -57,6 +57,8 @@ describe("validateAttendanceInput", () => {
     expect(result.status).toBe("PRESENT");
     expect(result.notes).toBe("Late bus");
     expect(result.classGroupId).toBeUndefined();
+    // Daily model: subjects are not stored.
+    expect(result.subjectId).toBeNull();
   });
 
   it("accepts all allowed statuses", () => {
@@ -75,8 +77,9 @@ describe("validateAttendanceInput", () => {
     expect(() => validateAttendanceInput({ ...valid, date: "2024-13-01" })).toThrow("date");
   });
 
-  it("rejects missing subjectId", () => {
-    expect(() => validateAttendanceInput({ ...valid, subjectId: "" })).toThrow("subjectId");
+  it("accepts missing subjectId (daily model)", () => {
+    expect(() => validateAttendanceInput({ ...valid, subjectId: "" })).not.toThrow();
+    expect(validateAttendanceInput({ ...valid, subjectId: "" }).subjectId).toBeNull();
   });
 
   it("rejects invalid status", () => {
@@ -132,7 +135,7 @@ describe("hasDuplicateAttendance", () => {
     ).toBe(false);
   });
 
-  it("filters by subjectId when provided", async () => {
+  it("ignores subjectId: any record that day is a duplicate (daily model)", async () => {
     mockedDb.collection.mockReturnValue({
       where: jest.fn().mockReturnThis(),
       get: jest.fn(async () => ({
@@ -143,6 +146,6 @@ describe("hasDuplicateAttendance", () => {
     });
     expect(
       await hasDuplicateAttendance({ studentUid: "s1", date: "2024-03-10", subjectId: "sub1" }),
-    ).toBe(false);
+    ).toBe(true);
   });
 });

@@ -1,11 +1,19 @@
 /**
- * Teacher creation Cloud Function.
+ * Teacher creation Cloud Function (mirror of the server backend's
+ * provisionTeacher — behaviour must stay consistent between the two).
  *
- * Only a PRINCIPAL may create teacher accounts. Teacher UIDs are auto-generated.
+ * Only an ADMIN may create teacher accounts. Teacher UIDs are auto-generated.
  * Creates the Firebase Auth account, sets the TEACHER role as a custom claim,
  * and atomically creates both the teachers profile and the authoritative
  * users/{uid} profile required by authorization and login.
  * The teacher can then be assigned to trades, classes, and batches.
+ *
+ * Teacher Login ID is TRADE@JOINING_YEAR (e.g. ELECTRICAL@2022), generated
+ * from the canonical (upper-case) trade and the joining year (explicit
+ * joiningYear, or derived from joiningDate). Duplicate Login IDs are
+ * rejected. Credentials supplied by the ADMIN UI (synthetic Auth email +
+ * fixed initial password) are honored; otherwise the legacy generated
+ * email/temp-password flow applies. Existing accounts are never renamed.
  *
  * On partial failure after Auth user creation, the newly created
  * Authentication user is rolled back. Pre-existing accounts are never deleted.
@@ -16,7 +24,7 @@ import { onCall } from "firebase-functions/v2/https";
 import { HttpsError } from "firebase-functions/v2/https";
 import { randomBytes } from "crypto";
 import { adminAuth, adminDb } from "../utils/admin";
-import { getCallerUser, requirePrincipal } from "../utils/authz";
+import { getCallerUser, requireAdmin } from "../utils/authz";
 import { isValidStatus, USER_STATUSES } from "../utils/permissions";
 import { logAudit, AuditAction } from "../utils/auditLogger";
 
@@ -30,18 +38,63 @@ export interface CreateTeacherRequest {
   address?: string;
   joiningDate?: string;
   designation?: string;
+  joiningYear?: string | number;
+  teacherId?: string;
+  email?: string;
+  password?: string;
+  confirmPassword?: string;
 }
 
 export interface CreateTeacherResponse {
   uid: string;
   email: string;
   username: string;
+  loginId: string | null;
   name: string;
   status: string;
   notice: string;
 }
 
 const USERNAME_REGEX = /^[a-z0-9._-]{3,32}$/;
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+// Pure: derives the teacher Login ID TRADE@JOINING_YEAR from a creation
+// request, mirroring resolveTeacherLoginId in the server backend. Exported
+// for unit tests.
+export function resolveTeacherLoginId(request: Partial<CreateTeacherRequest>): {
+  canonicalTradeId: string;
+  joiningYear: number | null;
+  loginId: string | null;
+} {
+  const canonicalTradeId = request.tradeId ? String(request.tradeId).trim().toUpperCase() : "";
+  let joiningYear: number | null = null;
+  if (
+    request.joiningYear !== undefined &&
+    request.joiningYear !== null &&
+    String(request.joiningYear).trim() !== ""
+  ) {
+    joiningYear = Number(String(request.joiningYear).trim());
+    if (!Number.isInteger(joiningYear) || joiningYear < 1900 || joiningYear > 2100) {
+      throw new HttpsError("invalid-argument", "Joining year must be a 4-digit year.");
+    }
+  } else if (request.joiningDate && /^\d{4}-\d{2}-\d{2}$/.test(String(request.joiningDate).trim())) {
+    joiningYear = Number(String(request.joiningDate).trim().slice(0, 4));
+  }
+  if (canonicalTradeId && !joiningYear) {
+    throw new HttpsError(
+      "invalid-argument",
+      "Joining year is required to generate the teacher Login ID (TRADE@JOINING_YEAR).",
+    );
+  }
+  const loginId = canonicalTradeId && joiningYear ? `${canonicalTradeId}@${joiningYear}` : null;
+  if (request.email && request.password && !loginId) {
+    throw new HttpsError(
+      "invalid-argument",
+      "Trade and joining year are required to generate the teacher Login ID (TRADE@JOINING_YEAR).",
+    );
+  }
+  return { canonicalTradeId, joiningYear, loginId };
+}
 
 function validateDateField(value: unknown, label: string): string {
   if (value === undefined || value === null || String(value).trim() === "") return "";
@@ -78,10 +131,12 @@ export const createTeacher = onCall<CreateTeacherRequest>(
     }
 
     const caller = await getCallerUser(request.auth.uid);
-    requirePrincipal(caller);
+    requireAdmin(caller);
 
-    const { name, tradeId, batchId, status, username, phone, address, joiningDate, designation } =
-      request.data;
+    const {
+      name, tradeId, batchId, status, username, phone, address, joiningDate, designation,
+      email, password, confirmPassword, teacherId: teacherIdInput,
+    } = request.data;
 
     if (!name || typeof name !== "string" || name.trim().length === 0) {
       throw new HttpsError("invalid-argument", "Name is required.");
@@ -101,8 +156,63 @@ export const createTeacher = onCall<CreateTeacherRequest>(
       );
     }
 
-    // Generate a unique email for the teacher
-    const normalizedEmail = `teacher-${normalizedName.toLowerCase().replace(/\s+/g, ".")}@iti.edu`;
+    // Teacher Login ID TRADE@JOINING_YEAR with duplicate detection,
+    // mirroring the server backend's provisionTeacher.
+    const { canonicalTradeId, joiningYear, loginId: teacherLoginId } =
+      resolveTeacherLoginId(request.data);
+    if (teacherLoginId) {
+      const byLoginSnap = await adminDb
+        .collection("users")
+        .where("loginId", "==", teacherLoginId)
+        .limit(1)
+        .get();
+      const sameTradeSnap = await adminDb
+        .collection("teachers")
+        .where("tradeId", "==", canonicalTradeId)
+        .get();
+      const duplicateTeacher = sameTradeSnap.docs.some((doc) => {
+        const d = (doc.data() || {}) as Record<string, unknown>;
+        if (d.loginId && String(d.loginId).toUpperCase() === teacherLoginId) return true;
+        let existingYear =
+          d.joiningYear != null ? Number(d.joiningYear) : null;
+        if (
+          !Number.isInteger(existingYear) &&
+          d.joiningDate &&
+          /^\d{4}-\d{2}-\d{2}$/.test(String(d.joiningDate).trim())
+        ) {
+          existingYear = Number(String(d.joiningDate).trim().slice(0, 4));
+        }
+        return existingYear === joiningYear;
+      });
+      if (!byLoginSnap.empty || duplicateTeacher) {
+        throw new HttpsError(
+          "already-exists",
+          `A teacher account with Login ID ${teacherLoginId} already exists.`,
+        );
+      }
+    }
+
+    // Credentials supplied by the ADMIN UI (synthetic Auth email + fixed
+    // initial password) are honored; otherwise the legacy generated
+    // email/temp-password flow applies.
+    let normalizedEmail: string;
+    let passwordForAuth: string;
+    if (email && password) {
+      normalizedEmail = String(email).trim().toLowerCase();
+      if (!EMAIL_REGEX.test(normalizedEmail)) {
+        throw new HttpsError("invalid-argument", "A valid email is required.");
+      }
+      if (confirmPassword !== undefined && confirmPassword !== password) {
+        throw new HttpsError("invalid-argument", "Passwords do not match.");
+      }
+      if (String(password).length < 6) {
+        throw new HttpsError("invalid-argument", "Password must be at least 6 characters.");
+      }
+      passwordForAuth = String(password);
+    } else {
+      normalizedEmail = `teacher-${normalizedName.toLowerCase().replace(/\s+/g, ".")}@iti.edu`;
+      passwordForAuth = generateTempPassword();
+    }
 
     const normalizedUsername =
       username !== undefined && username !== null && String(username).trim() !== ""
@@ -144,8 +254,8 @@ export const createTeacher = onCall<CreateTeacherRequest>(
         email: normalizedEmail,
         emailVerified: false,
         displayName: normalizedName,
-        password: generateTempPassword(),
-        disabled: false,
+        password: passwordForAuth,
+        disabled: userStatus !== "ACTIVE",
       });
     } catch (err) {
       if (
@@ -181,10 +291,13 @@ export const createTeacher = onCall<CreateTeacherRequest>(
       // overwritten. A freshly generated Auth UID should not collide.
       batch.create(adminDb.collection("teachers").doc(teacherId), {
         uid: teacherId,
+        teacherId: teacherIdInput ? String(teacherIdInput).trim() : null,
+        joiningYear,
         name: normalizedName,
         username: normalizedUsername,
+        loginId: teacherLoginId,
         email: normalizedEmail,
-        tradeId: tradeId ? tradeId.trim() : "",
+        tradeId: canonicalTradeId || (tradeId ? tradeId.trim() : ""),
         batchId: batchId ? batchId.trim() : "",
         status: userStatus,
         ...optionalFields,
@@ -196,6 +309,7 @@ export const createTeacher = onCall<CreateTeacherRequest>(
         uid: teacherId,
         name: normalizedName,
         username: normalizedUsername,
+        loginId: teacherLoginId,
         email: normalizedEmail,
         role: "TEACHER",
         status: userStatus,
@@ -247,6 +361,7 @@ export const createTeacher = onCall<CreateTeacherRequest>(
       uid: teacherId,
       email: normalizedEmail,
       username: normalizedUsername,
+      loginId: teacherLoginId,
       name: normalizedName,
       status: userStatus,
       notice:

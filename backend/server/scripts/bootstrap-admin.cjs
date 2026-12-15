@@ -1,0 +1,116 @@
+"use strict";
+/**
+ * One-time ADMIN bootstrap (operator role only).
+ *
+ * Creates the first ADMIN Auth user + custom claim + users/{uid} doc.
+ * Supply values only via the operator shell environment:
+ *
+ *   $env:BOOTSTRAP_ADMIN_EMAIL = "admin@your-institute.example"
+ *   $env:BOOTSTRAP_ADMIN_PASSWORD = "<strong unique password, 12+ chars>"
+ *   $env:BOOTSTRAP_ADMIN_NAME = "Administrator"   (optional)
+ *   node scripts/bootstrap-admin.cjs
+ *
+ * Production: run with FIREBASE_PROJECT_ID=iti-attendance-system-dd901 and
+ * GOOGLE_APPLICATION_CREDENTIALS set (same guard as bootstrap-principal.cjs).
+ * Emulator: set FIRESTORE_EMULATOR_HOST/FIREBASE_AUTH_EMULATOR_HOST first;
+ * the project then defaults to demo-iti.
+ *
+ * Safety: refuses to run if any ADMIN user already exists, and refuses to
+ * overwrite an existing account. The password is never printed. No account
+ * is publicly self-registerable - ADMIN accounts are created only by this
+ * bootstrap or by an existing ADMIN via createPrincipal-style endpoints.
+ */
+const fs = require("fs");
+const admin = require("firebase-admin");
+
+async function main() {
+  const emulatorMode = Boolean(
+    process.env.FIRESTORE_EMULATOR_HOST || process.env.FIREBASE_AUTH_EMULATOR_HOST,
+  );
+  const projectId =
+    process.env.FIREBASE_PROJECT_ID || (emulatorMode ? "demo-iti" : "iti-attendance-system-dd901");
+  if (!emulatorMode && projectId !== "iti-attendance-system-dd901") {
+    throw new Error(
+      `Refusing to run against unexpected project "${projectId}". ` +
+        "Set FIREBASE_PROJECT_ID=iti-attendance-system-dd901 explicitly.",
+    );
+  }
+  const email = String(process.env.BOOTSTRAP_ADMIN_EMAIL || "").trim().toLowerCase();
+  const password = String(process.env.BOOTSTRAP_ADMIN_PASSWORD || "");
+  const name = String(process.env.BOOTSTRAP_ADMIN_NAME || "Administrator").trim() || "Administrator";
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new Error("BOOTSTRAP_ADMIN_EMAIL is missing or invalid.");
+  }
+  if (password.length < 12) {
+    throw new Error("BOOTSTRAP_ADMIN_PASSWORD must be at least 12 characters.");
+  }
+
+  let app;
+  if (emulatorMode) {
+    app = admin.initializeApp({ projectId });
+  } else {
+    const credentialsPath = process.env.GOOGLE_APPLICATION_CREDENTIALS;
+    if (!credentialsPath || !fs.existsSync(credentialsPath)) {
+      throw new Error(
+        "Firebase Admin credentials file not found" +
+          (credentialsPath ? ` at "${credentialsPath}"` : " (GOOGLE_APPLICATION_CREDENTIALS is not set)") +
+          ". Point it at the service-account JSON key from Firebase Console > Project settings > " +
+          "Service accounts > Generate new private key. Never use the Firebase Web API key here.",
+      );
+    }
+    app = admin.initializeApp({
+      credential: admin.credential.applicationDefault(),
+      projectId,
+    });
+  }
+  const auth = app.auth();
+  const db = app.firestore();
+
+  // Refuse to mint a second bootstrap ADMIN: an existing ADMIN must use the
+  // authenticated admin flows to create further administrators.
+  const existingAdmins = await db.collection("users").where("role", "==", "ADMIN").limit(1).get();
+  if (!existingAdmins.empty) {
+    console.log("An ADMIN account already exists. No changes made; bootstrap is one-time only.");
+    return;
+  }
+
+  try {
+    await auth.getUserByEmail(email);
+    console.log(`Account already exists for ${email}. No changes made; review it manually.`);
+    return;
+  } catch (err) {
+    if (!err || err.code !== "auth/user-not-found") throw err;
+  }
+
+  const user = await auth.createUser({
+    email,
+    password,
+    emailVerified: true,
+    displayName: name,
+  });
+  try {
+    await auth.setCustomUserClaims(user.uid, { role: "ADMIN" });
+    const now = new Date();
+    await db.collection("users").doc(user.uid).create({
+      uid: user.uid,
+      email,
+      name,
+      loginId: email,
+      role: "ADMIN",
+      status: "ACTIVE",
+      createdAt: now,
+      updatedAt: now,
+    });
+  } catch (err) {
+    await auth.deleteUser(user.uid).catch(() => {});
+    throw err;
+  }
+  console.log(`Admin bootstrapped: uid=${user.uid} email=${email}`);
+}
+
+main()
+  .then(() => process.exit(0))
+  .catch((err) => {
+    console.error(`BOOTSTRAP FAILED: ${err.message}`);
+    process.exit(1);
+  });

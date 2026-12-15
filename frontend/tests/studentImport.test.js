@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 import {
   buildImportPreview,
   buildImportTemplateRows,
+  buildSingleImportPreview,
   buildStudentExportRows,
   parseCsvText
 } from '../src/utils/studentImport.js';
@@ -186,6 +187,44 @@ describe('buildStudentExportRows', () => {
     assert.equal(rows[0][3], 'Batch T1');
     assert.equal(rows[0][7], 'u1');
     assert.equal(rows[0][8], 'D1');
+  });
+});
+
+describe('buildSingleImportPreview', () => {
+  it('returns an empty preview for an untouched form', () => {
+    const preview = buildSingleImportPreview(
+      { name: '', rollNumber: '', tradeId: '', batchId: '', status: 'Active' },
+      { trades: TRADES, batches: BATCHES }
+    );
+    assert.deepEqual(preview.entries, []);
+    assert.equal(preview.readyStudents.length, 0);
+    assert.equal(preview.summary.total, 0);
+  });
+
+  it('validates a filled single form through the shared pipeline', () => {
+    const preview = buildSingleImportPreview(
+      {
+        name: 'Single Student',
+        rollNumber: 's7777',
+        tradeId: 'BRWS1',
+        batchId: 'BRWS_BATCH_ONE',
+        status: 'Active',
+      },
+      { trades: TRADES, batches: BATCHES }
+    );
+    assert.equal(preview.summary.ready, 1);
+    assert.equal(preview.readyStudents[0].rollNumber, 'S7777');
+    assert.equal(preview.readyStudents[0].tradeId, 'BRWS1');
+    assert.equal(preview.readyStudents[0].batchId, 'BRWS_BATCH_ONE');
+  });
+
+  it('flags a missing trade as invalid', () => {
+    const preview = buildSingleImportPreview(
+      { name: 'No Trade', rollNumber: 'S8888', tradeId: '', batchId: '', status: 'Active' },
+      { trades: TRADES, batches: BATCHES }
+    );
+    assert.equal(preview.summary.ready, 0);
+    assert.equal(preview.summary.invalid, 1);
   });
 });
 

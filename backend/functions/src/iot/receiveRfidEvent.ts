@@ -11,7 +11,11 @@ import { onCall } from "firebase-functions/v2/https";
 import { HttpsError } from "firebase-functions/v2/https";
 import { adminDb } from "../utils/admin";
 import { logAudit, AuditAction } from "../utils/auditLogger";
-import { hasDuplicateAttendance } from "../attendance/preventDuplicates";
+import {
+  attendanceDocId,
+  hasDuplicateAttendance,
+  studentSnapshotFields,
+} from "../attendance/preventDuplicates";
 
 export interface ReceiveRfidEventRequest {
   deviceId: string;
@@ -132,19 +136,38 @@ export const receiveRfidEvent = onCall<ReceiveRfidEventRequest>(
       return { accepted: true, studentUid: studentDoc.id, name: student.name, duplicate: true };
     }
 
-    const attendanceRef = adminDb.collection("attendance_records").doc();
-    await attendanceRef.set({
-      studentUid: studentDoc.id,
-      date: eventDate,
-      subjectId: null,
-      status: "PRESENT",
-      markedBy: `device:${deviceId}`,
-      source: "RFID",
-      deviceId,
-      classGroupId: student.classGroupId ?? null,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    });
+    const attendanceRef = adminDb
+      .collection("attendance_records")
+      .doc(attendanceDocId(studentDoc.id, eventDate));
+    try {
+      await attendanceRef.create({
+        studentUid: studentDoc.id,
+        ...studentSnapshotFields(student as { [key: string]: unknown }),
+        date: eventDate,
+        subjectId: null,
+        status: "PRESENT",
+        checkInTime: null,
+        checkOutTime: null,
+        markedBy: `device:${deviceId}`,
+        source: "RFID",
+        deviceId,
+        classGroupId: student.classGroupId ?? null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+    } catch (err) {
+      const code = (err as { code?: unknown })?.code;
+      if (code === 6 || code === "already-exists" || /already exists/i.test(String((err as Error)?.message || ""))) {
+        await logAudit({
+          actorUid: `device:${deviceId}`,
+          targetUid: studentDoc.id,
+          action: AuditAction.RFID_EVENT_RECEIVED,
+          details: { result: "DUPLICATE", deviceId, cardUid: cardUid.trim(), date: eventDate },
+        });
+        return { accepted: true, studentUid: studentDoc.id, name: student.name, duplicate: true, attendanceRecordId: attendanceRef.id };
+      }
+      throw err;
+    }
 
     await logAudit({
       actorUid: `device:${deviceId}`,

@@ -42,7 +42,9 @@ export const Login = () => {
     try {
       const identifier = email.trim();
       let loginEmail = identifier;
-      if (!identifier.includes('@')) {
+      // Login IDs (ROLL+TRADE@LMIT, TRADE@JOINING_YEAR) are not email
+      // addresses: resolve them through the trusted backend first.
+      if (!identifier.includes('@') || /@(lmit|\d{4})$/i.test(identifier)) {
         // Username login: resolve via the trusted backend. Any failure
         // shows the same generic message as a wrong password so account
         // existence is not revealed.
@@ -68,7 +70,7 @@ export const Login = () => {
       <div className="card login-card">
         <img className="logo" src="/assets/logo.png" alt="Lalji Mehrotra Technical Institute logo" />
         <h1>Lalji Mehrotra Technical Institute Attendance System</h1>
-        <p className="login-sub">Sign in with your email address or username</p>
+        <p className="login-sub">Sign in with your Login ID, email address or username</p>
 
         {error && (
           <div className="error-banner" role="alert">

@@ -42,10 +42,14 @@ export const ProfilePage = () => {
 
   const isStudent = user.role === 'student';
   const isTeacher = user.role === 'teacher';
+  const isAdmin = user.role === 'admin';
 
   const submitPassword = async () => {
     setPwError('');
     setPwSuccess('');
+    // Password changes are an Administrator self-service action here;
+    // teachers/students receive resets from the Administrator instead.
+    if (!isAdmin) return setPwError('Password changes are restricted to administrators.');
     if (!current) return setPwError('Enter your current password.');
     if (next.length < 6) return setPwError('New password must be at least 6 characters.');
     if (next !== confirm) return setPwError('New passwords do not match.');
@@ -123,7 +127,7 @@ export const ProfilePage = () => {
               {isStudent && <Link className="btn btn-sm" to={`/students/${user.studentId}`}>View my attendance</Link>}
             </div>
           </div>
-          {can('profile.edit') && (
+          {isAdmin && can('profile.edit') && (
             <Button onClick={() => { setShowPw(true); setPwError(''); setPwSuccess(''); }}>
               <KeyRound size={15} /> Change password
             </Button>
@@ -148,7 +152,7 @@ export const ProfilePage = () => {
 
       <div className="card" style={{ padding: '24px 26px', marginBottom: 16 }}>
         <h3 className="section-title">Contact details</h3>
-        <p className="section-sub">You can update your own contact information. Role, trade, batch and account status are managed by the Principal.</p>
+        <p className="section-sub">You can update your own contact information. Role, trade, batch and account status are managed by the Administrator.</p>
         <div style={{ marginTop: 14, maxWidth: 640, display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div className="form-row">
             <Input label="Phone" name="phone" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Phone number" />
@@ -186,15 +190,19 @@ export const ProfilePage = () => {
               <div className="kv"><div className="k">Roll number</div><div className="v">{user.rollNumber || '—'}</div></div>
               <div className="kv"><div className="k">Trade</div><div className="v">{user.tradeId || '—'}</div></div>
               <div className="kv"><div className="k">Batch</div><div className="v">{user.batchId || '—'}</div></div>
+              <div className="kv"><div className="k">Login ID</div><div className="v">{user.loginId || '—'}</div></div>
             </>
           )}
           {isTeacher && (
             <>
+              <div className="kv"><div className="k">Teacher ID</div><div className="v">{user.displayTeacherId || '—'}</div></div>
+              <div className="kv"><div className="k">Joining year</div><div className="v">{user.joiningYear || '—'}</div></div>
+              <div className="kv"><div className="k">Login ID</div><div className="v">{user.loginId || '—'}</div></div>
               <div className="kv"><div className="k">Primary trade</div><div className="v">{user.tradeId || '—'}</div></div>
               <div className="kv"><div className="k">Primary batch</div><div className="v">{user.batchId || '—'}</div></div>
             </>
           )}
-          {user.role === 'principal' && (
+          {(user.role === 'principal' || user.role === 'admin') && (
             <div className="kv"><div className="k">Institute</div><div className="v">Lalji Mehrotra Technical Institute</div></div>
           )}
         </div>

@@ -6,10 +6,12 @@ import {
   CalendarDays,
   UserCog,
   UserRoundCheck,
-  BookOpen,
   Layers,
   FileText,
-  UserRound
+  UserRound,
+  ShieldCheck,
+  ScrollText,
+  Database as DatabaseIcon
 } from 'lucide-react';
 import { useAuth } from '../../app/providers/AuthProvider';
 
@@ -19,10 +21,12 @@ export const MENU_ITEMS = [
   { key: 'trades', label: 'Trades', to: '/trades', icon: GraduationCap, roles: ['admin', 'principal', 'teacher', 'student'] },
   { key: 'holidays', label: 'Holidays', to: '/holidays', icon: CalendarDays, roles: ['admin', 'principal', 'teacher', 'student'] },
   { key: 'teachers', label: 'Teachers', to: '/teachers', icon: UserCog, roles: ['admin', 'principal'] },
+  { key: 'principals', label: 'Principals', to: '/principals', icon: ShieldCheck, roles: ['admin'] },
   { key: 'batches', label: 'Batches', to: '/batches', icon: Layers, roles: ['admin', 'principal', 'teacher'] },
-  { key: 'subjects', label: 'Subjects', to: '/subjects', icon: BookOpen, roles: ['admin', 'principal', 'teacher'] },
   { key: 'assignments', label: 'Assignments', to: '/assignments', icon: UserRoundCheck, roles: ['admin', 'principal'] },
   { key: 'requests', label: 'Requests', to: '/requests', icon: FileText, roles: ['admin', 'principal', 'teacher'] },
+  { key: 'audit', label: 'Audit Logs', to: '/audit-logs', icon: ScrollText, roles: ['admin', 'principal'] },
+  { key: 'database', label: 'Database', to: '/database', icon: DatabaseIcon, roles: ['admin', 'principal'] },
   { key: 'profile', label: 'My Profile', to: '/profile', icon: UserRound, roles: ['admin', 'principal', 'teacher', 'student'] }
 ];
 

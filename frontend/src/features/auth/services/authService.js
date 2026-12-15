@@ -90,6 +90,9 @@ const readUserProfile = async (firebaseUser) => {
     backendStatus,
     studentId: role === 'student' ? firebaseUser.uid : null,
     teacherId: role === 'teacher' ? firebaseUser.uid : null,
+    displayTeacherId: null,
+    joiningYear: null,
+    loginId: data.loginId || null,
     tradeId: '',
     batchId: '',
     trades: []
@@ -114,6 +117,7 @@ const readUserProfile = async (firebaseUser) => {
     profile.admissionDate = student.admissionDate || '';
     profile.parentGuardianName = student.parentGuardianName || '';
     profile.parentGuardianPhone = student.parentGuardianPhone || '';
+    profile.loginId = student.loginId || profile.loginId;
   }
 
   if (role === 'teacher') {
@@ -124,7 +128,14 @@ const readUserProfile = async (firebaseUser) => {
     const teacher = teacherSnap.data() || {};
     profile.name = teacher.name || profile.name;
     profile.email = teacher.email || profile.email;
-    profile.username = teacher.email || profile.username;
+    profile.username = teacher.username || profile.username;
+    profile.displayTeacherId = teacher.teacherId || null;
+    profile.joiningYear =
+      teacher.joiningYear ||
+      (/^\d{4}-\d{2}-\d{2}$/.test(String(teacher.joiningDate || '').trim())
+        ? Number(String(teacher.joiningDate).trim().slice(0, 4))
+        : null);
+    profile.loginId = teacher.loginId || profile.loginId;
     profile.tradeId = teacher.tradeId || '';
     profile.batchId = teacher.batchId || '';
     profile.phone = teacher.phone || profile.phone;

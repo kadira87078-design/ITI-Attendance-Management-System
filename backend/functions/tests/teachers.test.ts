@@ -15,6 +15,15 @@ jest.mock("../src/utils/admin", () => ({
 
 import { adminAuth, adminDb } from "../src/utils/admin";
 import { createTeacher, listTeachers, updateTeacher, softDeleteTeacher } from "../src/teachers";
+import { resolveTeacherLoginId } from "../src/teachers/createTeacher";
+
+function mockAdminCaller() {
+  mockedAuth.getUser.mockResolvedValue({
+    uid: "admin-1",
+    email: "admin@iti.edu",
+    customClaims: { role: "ADMIN" },
+  } as any);
+}
 
 const mockedAuth = adminAuth as unknown as {
   getUser: jest.Mock;
@@ -216,7 +225,7 @@ describe("Teachers - Cloud Functions", () => {
       );
     });
 
-    it("rejects non-principal callers", async () => {
+    it("rejects non-admin callers", async () => {
       mockedAuth.getUser.mockResolvedValue({
         uid: "teacher-1",
         email: "t@iti.edu",
@@ -227,18 +236,32 @@ describe("Teachers - Cloud Functions", () => {
       );
     });
 
-    it("creates teacher successfully with PRINCIPAL", async () => {
+    it("rejects PRINCIPAL callers (ADMIN-only creation)", async () => {
+      // mockPrincipalCaller (beforeEach) already resolves PRINCIPAL claims.
+      await expect(
+        createTeacher.run(requestWith({ name: "Nope", tradeId: "TRADE1", joiningYear: "2020" })),
+      ).rejects.toThrow("Insufficient permissions");
+      expect(mockedAuth.createUser).not.toHaveBeenCalled();
+    });
+
+    it("creates teacher successfully with ADMIN and TRADE@JOINING_YEAR login ID", async () => {
+      mockAdminCaller();
       const result = await createTeacher.run(
-        requestWith({
-          name: "Test Teacher",
-          tradeId: "TRADE1",
-          batchId: "BATCH1",
-        }),
+        requestWith(
+          {
+            name: "Test Teacher",
+            tradeId: "TRADE1",
+            batchId: "BATCH1",
+            joiningYear: "2020",
+          },
+          "admin-1",
+        ),
       );
       expect(result.uid).toBe("teacher-new");
       expect(result.status).toBe("ACTIVE");
+      expect(result.loginId).toBe("TRADE1@2020");
       // Both profiles are provisioned in one atomic batch, including the
-      // initial trade/batch assignment.
+      // initial trade/batch assignment and the Login ID fields.
       expect(batchCreateMock).toHaveBeenCalledTimes(2);
       expect(batchCreateMock).toHaveBeenCalledWith(
         expect.anything(),
@@ -248,6 +271,9 @@ describe("Teachers - Cloud Functions", () => {
           tradeId: "TRADE1",
           batchId: "BATCH1",
           status: "ACTIVE",
+          teacherId: null,
+          joiningYear: 2020,
+          loginId: "TRADE1@2020",
         }),
       );
       expect(batchCreateMock).toHaveBeenCalledWith(
@@ -256,6 +282,7 @@ describe("Teachers - Cloud Functions", () => {
           uid: "teacher-new",
           role: "TEACHER",
           status: "ACTIVE",
+          loginId: "TRADE1@2020",
         }),
       );
       expect(batchCommitMock).toHaveBeenCalledTimes(1);
@@ -264,15 +291,105 @@ describe("Teachers - Cloud Functions", () => {
       });
       expect(auditLogAddMock).toHaveBeenCalledWith(
         expect.objectContaining({
-          actorUid: "principal-1",
+          actorUid: "admin-1",
           targetUid: "teacher-new",
           action: "USER_CREATED",
         }),
       );
     });
 
+    it("honors ADMIN-supplied credentials and derives year from joiningDate", async () => {
+      mockAdminCaller();
+      const result = await createTeacher.run(
+        requestWith(
+          {
+            name: "Cred Teacher",
+            teacherId: "T-99",
+            tradeId: "trade1",
+            joiningDate: "2019-05-01",
+            email: "trade12019@lmit.edu",
+            password: "teacher",
+            confirmPassword: "teacher",
+          },
+          "admin-1",
+        ),
+      );
+      expect(result.loginId).toBe("TRADE1@2019");
+      expect(mockedAuth.createUser).toHaveBeenCalledWith(
+        expect.objectContaining({
+          email: "trade12019@lmit.edu",
+          password: "teacher",
+        }),
+      );
+      expect(batchCreateMock).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ teacherId: "T-99", joiningYear: 2019, loginId: "TRADE1@2019" }),
+      );
+    });
+
+    it("rejects duplicate Login ID from users collection", async () => {
+      mockAdminCaller();
+      stores.users.set("existing-1", {
+        uid: "existing-1",
+        username: "someoneelse",
+        loginId: "TRADE1@2020",
+        role: "TEACHER",
+        status: "ACTIVE",
+      });
+      await expect(
+        createTeacher.run(
+          requestWith({ name: "Dup", tradeId: "TRADE1", joiningYear: "2020" }, "admin-1"),
+        ),
+      ).rejects.toThrow("already exists");
+      expect(mockedAuth.createUser).not.toHaveBeenCalled();
+    });
+
+    it("rejects duplicate Login ID via same trade + joining year teacher", async () => {
+      mockAdminCaller();
+      stores.teachers.set("teacher-9", {
+        uid: "teacher-9",
+        name: "Existing",
+        tradeId: "TRADE1",
+        joiningYear: 2020,
+        status: "ACTIVE",
+      });
+      await expect(
+        createTeacher.run(
+          requestWith({ name: "Dup", tradeId: "TRADE1", joiningYear: 2020 }, "admin-1"),
+        ),
+      ).rejects.toThrow("already exists");
+      expect(mockedAuth.createUser).not.toHaveBeenCalled();
+    });
+
+    it("rejects trade without joining year and malformed years", async () => {
+      mockAdminCaller();
+      await expect(
+        createTeacher.run(requestWith({ name: "NoYear", tradeId: "TRADE1" }, "admin-1")),
+      ).rejects.toThrow("Joining year is required");
+      await expect(
+        createTeacher.run(
+          requestWith({ name: "BadYear", tradeId: "TRADE1", joiningYear: "20" }, "admin-1"),
+        ),
+      ).rejects.toThrow("4-digit year");
+      expect(mockedAuth.createUser).not.toHaveBeenCalled();
+    });
+
+    it("resolveTeacherLoginId mirrors server format and validation", () => {
+      expect(resolveTeacherLoginId({ tradeId: " electrical ", joiningYear: "2022" }).loginId).toBe(
+        "ELECTRICAL@2022",
+      );
+      expect(resolveTeacherLoginId({ tradeId: "FITTER", joiningDate: "2024-01-15" }).loginId).toBe(
+        "FITTER@2024",
+      );
+      expect(resolveTeacherLoginId({}).loginId).toBeNull();
+      expect(() =>
+        resolveTeacherLoginId({ email: "a@b.edu", password: "teacher" }),
+      ).toThrow("Trade and joining year are required");
+    });
+
     it("rejects missing name", async () => {
-      await expect(createTeacher.run(requestWith({}))).rejects.toThrow(
+      mockAdminCaller();
+      await expect(createTeacher.run(requestWith({}, "admin-1"))).rejects.toThrow(
         "Name is required.",
       );
       expect(mockedAuth.createUser).not.toHaveBeenCalled();
@@ -322,27 +439,26 @@ describe("Teachers - Cloud Functions", () => {
       ).rejects.toThrow("Authentication required.");
     });
 
-    it("allows PRINCIPAL to update teacher", async () => {
+    it("allows ADMIN to update teacher", async () => {
+      mockAdminCaller();
       const result = await updateTeacher.run(
-        requestWith({ teacherUid: "teacher-1", status: "INACTIVE" }),
+        requestWith({ teacherUid: "teacher-1", status: "INACTIVE" }, "admin-1"),
       );
       expect(result.uid).toBe("teacher-1");
       expect(result.status).toBe("INACTIVE");
       expect(stores.teachers.get("teacher-1")?.status).toBe("INACTIVE");
       expect(auditLogAddMock).toHaveBeenCalledWith(
         expect.objectContaining({
-          actorUid: "principal-1",
+          actorUid: "admin-1",
           targetUid: "teacher-1",
           action: "USER_STATUS_CHANGED",
         }),
       );
     });
 
-    it("blocks owner teacher because updates are PRINCIPAL-only", async () => {
-      // NOTE: source docstring states "Only a PRINCIPAL may update teacher
-      // details"; the ownership branch in updateTeacher is unreachable because
-      // requirePrincipal() runs first. Assert the enforced boundary here and
-      // report the dead branch as a source bug instead of weakening authz.
+    it("blocks owner teacher because updates are ADMIN-only", async () => {
+      // updateTeacher is ADMIN-only (requireAdmin runs first, mirroring the
+      // server backend); there is no self-service exception for teachers.
       mockedAuth.getUser.mockResolvedValue({
         uid: "teacher-1",
         email: "teacher@iti.edu",
@@ -370,9 +486,10 @@ describe("Teachers - Cloud Functions", () => {
     });
 
     it("validates status value", async () => {
+      mockAdminCaller();
       await expect(
         updateTeacher.run(
-          requestWith({ teacherUid: "teacher-1", status: "INVALID_STATUS" }),
+          requestWith({ teacherUid: "teacher-1", status: "INVALID_STATUS" }, "admin-1"),
         ),
       ).rejects.toThrow("Invalid status");
       expect(stores.teachers.get("teacher-1")?.status).toBe("ACTIVE");
@@ -386,9 +503,10 @@ describe("Teachers - Cloud Functions", () => {
       ).rejects.toThrow("Authentication required.");
     });
 
-    it("allows PRINCIPAL to soft-delete teacher", async () => {
+    it("allows ADMIN to soft-delete teacher", async () => {
+      mockAdminCaller();
       const result = await softDeleteTeacher.run(
-        requestWith({ teacherUid: "teacher-1" }),
+        requestWith({ teacherUid: "teacher-1" }, "admin-1"),
       );
       expect(result.uid).toBe("teacher-1");
       expect(result.status).toBe("INACTIVE");
@@ -398,7 +516,7 @@ describe("Teachers - Cloud Functions", () => {
       });
       expect(auditLogAddMock).toHaveBeenCalledWith(
         expect.objectContaining({
-          actorUid: "principal-1",
+          actorUid: "admin-1",
           targetUid: "teacher-1",
           action: "USER_STATUS_CHANGED",
         }),
@@ -406,7 +524,8 @@ describe("Teachers - Cloud Functions", () => {
     });
 
     it("disables Auth account on soft delete", async () => {
-      await softDeleteTeacher.run(requestWith({ teacherUid: "teacher-1" }));
+      mockAdminCaller();
+      await softDeleteTeacher.run(requestWith({ teacherUid: "teacher-1" }, "admin-1"));
       expect(mockedAuth.updateUser).toHaveBeenCalledWith("teacher-1", {
         disabled: true,
       });

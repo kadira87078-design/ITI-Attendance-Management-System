@@ -3,13 +3,14 @@ import { db } from '../firebase/client';
 import { getSessionRole, getSessionUid } from '../firebase/session';
 import { normalizeAttendanceRecord, summarizeDayTimes } from './attendanceRecord';
 import {
+  addDays,
   eachDayOfMonth,
   isFixedHoliday,
   isSunday,
   monthKey,
   todayKey
 } from '../utils/dateUtils';
-import { fromAttendanceStatus, normalizeError } from './api';
+import { callFunction, fromAttendanceStatus, normalizeError } from './api';
 import { studentService } from './studentService';
 
 export const isExtraHoliday = (key, extraHolidays = []) =>
@@ -62,6 +63,18 @@ const fetchStudentDateRecords = async (studentUid, date) => {
 };
 
 const fetchDateRecords = async (date) => {
+  // Teachers cannot run date-wide direct queries: attendance list rules
+  // dereference resource.data.studentUid, which is undefined (409
+  // evaluation error) when the query does not constrain studentUid. The
+  // backend report endpoint enforces the teacher's assigned scope.
+  if ((await getSessionRole()) === 'teacher') {
+    try {
+      const data = await callFunction('getAttendanceReportData', { from: date, to: date });
+      return (data.records || []).map((record) => mapRecord(record));
+    } catch (err) {
+      throw normalizeError(err, 'Could not load attendance for this date.');
+    }
+  }
   try {
     const snapshot = await getDocs(
       query(collection(db, 'attendance_records'), where('date', '==', date))
@@ -73,6 +86,25 @@ const fetchDateRecords = async (date) => {
 };
 
 const fetchRangeRecords = async (start, end) => {
+  // Same teacher list-rules limitation as fetchDateRecords. The backend
+  // endpoint is teacher-scoped and capped at 62 days per request, so
+  // larger ranges are fetched in sequential windows and merged.
+  if ((await getSessionRole()) === 'teacher') {
+    try {
+      const out = [];
+      let cursor = start;
+      while (cursor <= end) {
+        const windowEnd = addDays(cursor, 61);
+        const to = windowEnd < end ? windowEnd : end;
+        const data = await callFunction('getAttendanceReportData', { from: cursor, to });
+        out.push(...(data.records || []).map((record) => mapRecord(record)));
+        cursor = addDays(to, 1);
+      }
+      return out;
+    } catch (err) {
+      throw normalizeError(err, 'Could not load attendance records for this period.');
+    }
+  }
   try {
     const snapshot = await getDocs(
       query(
@@ -250,6 +282,7 @@ export const attendanceService = {
     let present = 0;
     let absent = 0;
     let late = 0;
+    let halfDay = 0;
     let holiday = 0;
     let recordedDays = 0;
     days.forEach((day) => {
@@ -257,17 +290,21 @@ export const attendanceService = {
       if (day.status === 'Present') present += 1;
       else if (day.status === 'Absent') absent += 1;
       else if (day.status === 'Late') late += 1;
+      else if (day.status === 'Half Day') halfDay += 1;
       else if (day.status === 'Holiday') holiday += 1;
     });
 
     const workingDays = days.filter((day) => !isOffDay(day.date, extraHolidays)).length;
-    const percent = workingDays === 0 ? 0 : Math.round((present / workingDays) * 1000) / 10;
+    // HALF_DAY counts as half a present day in the percentage.
+    const percent =
+      workingDays === 0 ? 0 : Math.round(((present + halfDay * 0.5) / workingDays) * 1000) / 10;
 
     return {
       days,
       present,
       absent,
       late,
+      halfDay,
       leave: 0,
       holiday,
       recordedDays,
@@ -283,17 +320,20 @@ export const attendanceService = {
     const present = rows.filter((row) => row.status === 'Present').length;
     const absent = rows.filter((row) => row.status === 'Absent').length;
     const late = rows.filter((row) => row.status === 'Late').length;
+    const halfDay = rows.filter((row) => row.status === 'Half Day').length;
     const holiday = rows.filter((row) => row.status === 'Holiday').length;
-    const percent = total === 0 ? 0 : Math.round((present / total) * 1000) / 10;
+    const percent =
+      total === 0 ? 0 : Math.round(((present + halfDay * 0.5) / total) * 1000) / 10;
     return {
       total,
       present,
       absent,
       late,
+      halfDay,
       leave: 0,
       holiday,
       percent,
-      hasRecords: present + absent + late > 0
+      hasRecords: present + absent + late + halfDay > 0
     };
   }
 };

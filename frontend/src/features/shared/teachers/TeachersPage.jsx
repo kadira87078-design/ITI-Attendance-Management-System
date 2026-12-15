@@ -15,6 +15,8 @@ import { Loader } from '../../../components/common/Loader';
 
 const emptyForm = {
   name: '',
+  teacherId: '',
+  joiningYear: '',
   tradeId: '',
   batchId: '',
   status: 'Active',
@@ -75,7 +77,7 @@ export const TeachersPage = () => {
     const q = search.trim().toLowerCase();
     if (!q) return teachers;
     return teachers.filter((teacher) =>
-      `${teacher.name} ${teacher.email} ${teacher.username || ''} ${teacher.tradeId} ${teacher.batchId}`
+      `${teacher.name} ${teacher.email} ${teacher.username || ''} ${teacher.teacherId || ''} ${teacher.loginId || ''} ${teacher.joiningYear || ''} ${teacher.tradeId} ${teacher.batchId}`
         .toLowerCase()
         .includes(q)
     );
@@ -100,6 +102,8 @@ export const TeachersPage = () => {
     setEditing(teacher.uid);
     setForm({
       name: teacher.name,
+      teacherId: teacher.teacherId || '',
+      joiningYear: teacher.joiningYear ? String(teacher.joiningYear) : '',
       tradeId: teacher.tradeId,
       batchId: teacher.batchId,
       status: teacher.status || 'Active',
@@ -131,6 +135,15 @@ export const TeachersPage = () => {
     setError('');
     setNotice('');
     if (!form.name.trim()) return setError('Full name is required.');
+    if (!editing && !form.tradeId) {
+      return setError('Trade is required to generate the teacher Login ID (TRADE@JOINING_YEAR).');
+    }
+    if (!editing && !/^\d{4}$/.test(String(form.joiningYear || '').trim())) {
+      return setError('Joining year (4 digits, e.g. 2022) is required to generate the teacher Login ID.');
+    }
+    if (editing && form.joiningYear && !/^\d{4}$/.test(String(form.joiningYear).trim())) {
+      return setError('Joining year must be 4 digits (e.g. 2022).');
+    }
 
     setSubmitting(true);
     try {
@@ -145,8 +158,7 @@ export const TeachersPage = () => {
         const result = await teacherService.createTeacher(form);
         setNotice(
           [
-            `Teacher created. Login email: ${result.email}.`,
-            'The backend does not return the temporary password; use “Forgot password” on the sign-in page to set one.',
+            `Teacher created. Login ID: ${result.loginId || '—'} (initial password policy: “teacher”).`,
             result.profileWarning,
             result.assignmentWarning
           ]
@@ -186,6 +198,8 @@ export const TeachersPage = () => {
       render: (teacher) => <span style={{ fontWeight: 600, color: 'var(--navy)' }}>{teacher.name}</span>
     },
     { key: 'email', label: 'Login email', sortable: true },
+    { key: 'teacherId', label: 'Teacher ID', sortable: true, render: (teacher) => teacher.teacherId || '—' },
+    { key: 'loginId', label: 'Login ID', sortable: true, render: (teacher) => teacher.loginId || '—' },
     {
       key: 'tradeId',
       label: 'Primary trade',
@@ -238,7 +252,7 @@ export const TeachersPage = () => {
       <div className="page-head" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 12 }}>
         <div>
           <h1>Teachers</h1>
-          <p>{teachers.length} teachers · managed by the Principal</p>
+          <p>{teachers.length} teachers · managed by the Administrator</p>
         </div>
         {canCreate && (
           <Button variant="primary" onClick={openCreate}>
@@ -302,6 +316,28 @@ export const TeachersPage = () => {
           onChange={(e) => setForm({ ...form, name: e.target.value })}
           placeholder="Teacher name"
         />
+        <div className="form-row">
+          <Input
+            label="Teacher ID (optional)"
+            name="teacherId"
+            value={form.teacherId}
+            onChange={(e) => setForm({ ...form, teacherId: e.target.value })}
+            placeholder="Staff identifier"
+          />
+          <Input
+            label="Joining year"
+            name="joiningYear"
+            value={form.joiningYear}
+            onChange={(e) => setForm({ ...form, joiningYear: e.target.value })}
+            placeholder="e.g. 2022"
+          />
+        </div>
+        {form.tradeId && /^\d{4}$/.test(String(form.joiningYear || '').trim()) && (
+          <p style={{ color: 'var(--muted)', fontSize: 12.5, margin: '0 0 10px' }}>
+            Login ID will be <strong>{`${form.tradeId.toUpperCase()}@${String(form.joiningYear).trim()}`}</strong> ·
+            initial password policy: <strong>teacher</strong>
+          </p>
+        )}
         <div className="form-row">
           <Select
             label="Primary trade"
@@ -381,8 +417,8 @@ export const TeachersPage = () => {
           </p>
         ) : (
           <p style={{ color: 'var(--muted)', fontSize: 12.5, margin: 0 }}>
-            The login email is generated from the name (teacher-&lt;name&gt;@iti.edu). The temporary
-            password is not returned by the backend; use “Forgot password” to set one.
+            Login ID is generated as TRADE@JOINING_YEAR with initial password policy
+            “teacher”. One Login ID per trade + joining year — duplicates are rejected.
           </p>
         )}
       </Modal>

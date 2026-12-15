@@ -9,7 +9,7 @@ import * as admin from "firebase-admin";
 import { onCall } from "firebase-functions/v2/https";
 import { HttpsError } from "firebase-functions/v2/https";
 import { adminDb } from "../utils/admin";
-import { getCallerUser, requirePrincipal } from "../utils/authz";
+import { getCallerUser, requireAdmin } from "../utils/authz";
 import { logAudit, AuditAction } from "../utils/auditLogger";
 
 export interface UpdateTradeRequest {
@@ -42,7 +42,7 @@ export const updateTrade = onCall<UpdateTradeRequest>(
     if (!caller) {
       throw new HttpsError("permission-denied", "Authentication required.");
     }
-    requirePrincipal(caller);
+    requireAdmin(caller);
 
     const { tradeId, name, fullName, level, capacity, status } = request.data;
 

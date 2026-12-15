@@ -21,6 +21,10 @@ service firebase.storage {
       return isAuthenticated() && userDoc().status == "ACTIVE";
     }
 
+    function isAdmin() {
+      return isActive() && userDoc().role == "ADMIN";
+    }
+
     function isPrincipal() {
       return isActive() && userDoc().role == "PRINCIPAL";
     }
@@ -37,16 +41,16 @@ service firebase.storage {
       allow write: if isActive() && request.auth.uid == userId;
     }
 
-    // Report exports: readable by PRINCIPAL and TEACHER only.
+    // Report exports: readable by ADMIN, PRINCIPAL and TEACHER only.
     // Written by Cloud Functions (Admin SDK bypasses rules).
     match /reports/{fileName} {
-      allow read: if isPrincipal() || isTeacher();
+      allow read: if isAdmin() || isPrincipal() || isTeacher();
       allow write: if false;
     }
 
-    // Device firmware / IoT assets: principal only.
+    // Device firmware / IoT assets: ADMIN and PRINCIPAL only.
     match /iot/{fileName} {
-      allow read, write: if isPrincipal();
+      allow read, write: if isAdmin() || isPrincipal();
     }
 
     // NOTE: there is intentionally no catch-all rule. Storage rules

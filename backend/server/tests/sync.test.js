@@ -20,6 +20,8 @@ const { HttpError } = require("../src/authz");
 const {
   createSyncAttendanceHandler,
   createPreviewSyncMappingHandler,
+  createStudentMasterSyncHandler,
+  createPreviewStudentMasterSyncHandler,
   previewStudentMapping,
   processSyncBatch,
   authenticateSyncDevice,
@@ -178,6 +180,8 @@ function seedBase(db) {
     name: "Aarav Sharma",
     rollNumber: "ITI2024001",
     deviceUserId: "ESSL-1001",
+    tradeId: "RACS",
+    batchId: "BATCH-1",
     classGroupId: "BATCH-1",
     status: "ACTIVE",
   });
@@ -187,6 +191,8 @@ function seedBase(db) {
     name: "Diya Patel",
     rollNumber: "ITI2024002",
     deviceUserId: null,
+    tradeId: "FITS",
+    batchId: "BATCH-2",
     classGroupId: "BATCH-2",
     status: "ACTIVE",
   });
@@ -543,16 +549,100 @@ describe("syncAttendance handler", () => {
     assert.equal(result.manualConflicts, 0);
   });
 
-  it("supports subjects and explicit statuses", async () => {
+  it("ignores subjects in the daily model and supports explicit statuses", async () => {
     const result = await run(handler, [
       validRow({ subjectId: "SUB-1", status: "HALF_DAY", outTime: "12:30" }),
     ]);
     assert.equal(result.synced, 1);
-    const docId = attendanceDocId(STUDENT_A, "2026-12-01", "SUB-1");
+    const docId = attendanceDocId(STUDENT_A, "2026-12-01");
     const written = db.read("attendance_records", docId);
-    assert.equal(written.subjectId, "SUB-1");
+    assert.equal(written.subjectId, null);
     assert.equal(written.status, "HALF_DAY");
     assert.equal(written.checkOutTime, "12:30:00");
+  });
+
+  it("snapshots roll/trade/batch onto the daily record", async () => {
+    const result = await run(handler, [validRow()]);
+    assert.equal(result.synced, 1);
+    const written = db.read(
+      "attendance_records",
+      attendanceDocId(STUDENT_A, "2026-12-01"),
+    );
+    assert.equal(written.studentName, "Aarav Sharma");
+    assert.equal(written.rollNumber, "ITI2024001");
+    assert.equal(written.tradeId, "RACS");
+    assert.equal(written.batchId, "BATCH-1");
+    assert.equal(written.checkInTime, "09:02:00");
+    assert.equal(written.checkOutTime, "16:45:00");
+  });
+
+  it("enforces one record per student per day inside a batch", async () => {
+    const result = await run(handler, [
+      validRow({ subjectId: "SUB-A" }),
+      validRow({ subjectId: "SUB-B", rowId: "second-subject" }),
+    ]);
+    assert.equal(result.synced, 1);
+    assert.equal(result.duplicates, 1);
+    assert.equal(result.results[1].attendanceRecordId, attendanceDocId(STUDENT_A, "2026-12-01"));
+  });
+
+  it("updates a legacy GENERAL document in place instead of creating a second daily record", async () => {
+    const legacyId = `${STUDENT_A}_2026-12-01_GENERAL`;
+    db.seed("attendance_records", legacyId, {
+      studentUid: STUDENT_A,
+      date: "2026-12-01",
+      subjectId: null,
+      status: "PRESENT",
+      source: "MACHINE",
+      ingestion: "EXCEL_SYNC",
+      checkInTime: "09:02:00",
+      checkOutTime: "16:45:00",
+      punches: ["09:02:00", "16:45:00"],
+      punchCount: 2,
+      createdAt: new Date("2026-12-01T00:00:00.000Z"),
+      updatedAt: new Date("2026-12-01T00:00:00.000Z"),
+    });
+
+    const result = await run(handler, [
+      {
+        machineUserId: "ESSL-1001",
+        date: "2026-12-01",
+        punches: ["09:02", "12:30", "16:45"],
+        rowId: "legacy-superset",
+      },
+    ]);
+    assert.equal(result.updated, 1);
+    assert.equal(result.results[0].attendanceRecordId, legacyId);
+    const legacy = db.read("attendance_records", legacyId);
+    assert.deepEqual(legacy.punches, ["09:02:00", "12:30:00", "16:45:00"]);
+    assert.equal(legacy.rollNumber, "ITI2024001");
+    assert.equal(
+      db.read("attendance_records", attendanceDocId(STUDENT_A, "2026-12-01")),
+      undefined,
+    );
+  });
+
+  it("preserves a legacy manual document instead of creating a daily record", async () => {
+    const legacyId = `${STUDENT_A}_2026-12-01_GENERAL`;
+    db.seed("attendance_records", legacyId, {
+      studentUid: STUDENT_A,
+      date: "2026-12-01",
+      status: "LATE",
+      markedBy: "teacher-uid",
+      notes: "Manual",
+      createdAt: new Date("2026-12-01T00:00:00.000Z"),
+    });
+
+    const result = await run(handler, [validRow()]);
+    assert.equal(result.manualConflicts, 1);
+    assert.equal(result.results[0].attendanceRecordId, legacyId);
+    const preserved = db.read("attendance_records", legacyId);
+    assert.equal(preserved.status, "LATE");
+    assert.equal(preserved.punches, undefined);
+    assert.equal(
+      db.read("attendance_records", attendanceDocId(STUDENT_A, "2026-12-01")),
+      undefined,
+    );
   });
 
   it("rejects missing, empty and oversized batches", async () => {
@@ -1226,5 +1316,200 @@ describe("Phase 3 student mapping preview", () => {
     const ok = await previewHandler(ctx(DEVICE_KEY));
     assert.equal(ok.success, true);
     assert.equal(ok.summary.matched, 1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Student Master sync (dedicated purpose, preview + live)
+// ---------------------------------------------------------------------------
+
+describe("Student Master sync", () => {
+  const MASTER_DEVICE = "master-pc-1";
+  const MASTER_KEY = "master-test-key-not-a-real-secret";
+  let db;
+  let audits;
+  let provisionCalls;
+  let authUpdates;
+  let syncMaster;
+  let previewMaster;
+
+  const masterRow = (overrides = {}) => ({
+    name: "Aarav Sharma",
+    rollNumber: "ITI2024001",
+    tradeId: "RACS",
+    batchId: "BATCH-1",
+    ...overrides,
+  });
+
+  const deviceCtx = (rows, { deviceId = MASTER_DEVICE, key = MASTER_KEY } = {}) => ({
+    req: { headers: { "x-sync-device-id": deviceId, "x-sync-key": key } },
+    data: { rows },
+    hasBearerToken: false,
+  });
+
+  const principalCtx = (rows) => ({
+    req: { headers: {} },
+    data: { rows },
+    hasBearerToken: true,
+    requirePrincipal: async () => ({ uid: "principal-1", role: "PRINCIPAL" }),
+  });
+
+  beforeEach(() => {
+    db = new FakeDb();
+    seedBase(db);
+    audits = [];
+    provisionCalls = [];
+    authUpdates = [];
+    db.seed("device_registrations", MASTER_DEVICE, {
+      name: "Master sync PC",
+      isActive: true,
+      purpose: "STUDENT_MASTER_SYNC",
+      deviceKeyHash: sha256Hex(MASTER_KEY),
+    });
+    db.seed("trades", "RACS", { code: "RACS", name: "Refrigeration" });
+    db.seed("trades", "FITS", { code: "FITS", name: "Fitter" });
+    db.seed("batches", "BATCH-1", { tradeId: "RACS", name: "Batch 1" });
+    db.seed("batches", "BATCH-2", { tradeId: "FITS", name: "Batch 2" });
+    db.seed("users", STUDENT_A, {
+      uid: STUDENT_A,
+      name: "Aarav Sharma",
+      role: "STUDENT",
+      status: "ACTIVE",
+    });
+
+    const fakeAuth = {
+      getUserByEmail: async () => {
+        const err = new Error("not found");
+        err.code = "auth/user-not-found";
+        throw err;
+      },
+      updateUser: async (uid, props) => {
+        authUpdates.push({ uid, ...props });
+      },
+    };
+    const fakeProvision = async (caller, row) => {
+      provisionCalls.push({ caller, row });
+      const uid = `new-${row.rollNumber}`;
+      db.seed("students", uid, { uid, ...row, status: row.status || "ACTIVE" });
+      db.seed("users", uid, { uid, name: row.name, role: "STUDENT", status: row.status || "ACTIVE" });
+      return { uid, rollNumber: row.rollNumber, email: row.email || "" };
+    };
+
+    syncMaster = createStudentMasterSyncHandler({
+      db,
+      auth: fakeAuth,
+      audit: async (entry) => audits.push(entry),
+      HttpError,
+      provisionStudent: fakeProvision,
+      now: () => new Date("2026-12-15T10:00:00.000Z"),
+    });
+    previewMaster = createPreviewStudentMasterSyncHandler({
+      db,
+      auth: fakeAuth,
+      HttpError,
+    });
+  });
+
+  it("rejects attendance-purpose devices and accepts the dedicated purpose", async () => {
+    await assert.rejects(
+      syncMaster(deviceCtx([masterRow()], { deviceId: DEVICE_ID, key: DEVICE_KEY })),
+      (err) => err.code === "permission-denied",
+    );
+    const ok = await previewMaster(deviceCtx([masterRow()]));
+    assert.equal(ok.success, true);
+    assert.equal(ok.preview, true);
+  });
+
+  it("preview plans without writing", async () => {
+    const before = db.collections.get("students").docs.size;
+    const result = await previewMaster(
+      deviceCtx([
+        masterRow(),
+        masterRow({ name: "New Student", rollNumber: "iti3001" }),
+      ]),
+    );
+    assert.equal(result.unchanged, 1);
+    assert.equal(result.created, 1);
+    assert.equal(provisionCalls.length, 0);
+    assert.equal(db.collections.get("students").docs.size, before);
+  });
+
+  it("creates once, then reports unchanged on rerun (no duplicate students)", async () => {
+    const row = masterRow({ name: "New Student", rollNumber: "iti3001", deviceUserId: "ESSL-3001" });
+    const first = await syncMaster(deviceCtx([row]));
+    assert.equal(first.created, 1);
+    assert.equal(provisionCalls.length, 1);
+    assert.equal(provisionCalls[0].row.rollNumber, "ITI3001");
+    assert.equal(db.read("students", "new-ITI3001").deviceUserId, "ESSL-3001");
+
+    const second = await syncMaster(deviceCtx([row]));
+    assert.equal(second.unchanged, 1);
+    assert.equal(second.created, 0);
+    assert.equal(provisionCalls.length, 1);
+  });
+
+  it("updates name/trade/status with users sync, auth disable and audit", async () => {
+    const result = await syncMaster(
+      deviceCtx([
+        masterRow({ name: "Aarav S. Sharma", tradeId: "FITS", batchId: "BATCH-2", status: "INACTIVE" }),
+      ]),
+    );
+    assert.equal(result.updated, 1);
+    assert.deepEqual(result.results[0].changedFields.sort(), ["batchId", "name", "status", "tradeId"]);
+
+    const student = db.read("students", STUDENT_A);
+    assert.equal(student.name, "Aarav S. Sharma");
+    assert.equal(student.tradeId, "FITS");
+    assert.equal(student.batchId, "BATCH-2");
+    assert.equal(student.status, "INACTIVE");
+
+    const user = db.read("users", STUDENT_A);
+    assert.equal(user.name, "Aarav S. Sharma");
+    assert.equal(user.status, "INACTIVE");
+    assert.deepEqual(authUpdates, [{ uid: STUDENT_A, disabled: true }]);
+
+    const syncAudit = audits.find((e) => e.action === "STUDENT_MASTER_SYNCED");
+    assert.ok(syncAudit);
+    assert.deepEqual(syncAudit.details.changedFields.sort(), ["batchId", "name", "status", "tradeId"]);
+  });
+
+  it("classifies duplicate, invalid and ambiguous rows independently", async () => {
+    const result = await previewMaster(
+      deviceCtx([
+        masterRow({ rollNumber: "ITI3002" }),
+        masterRow({ rollNumber: "ITI3002" }),
+        masterRow({ rollNumber: "ITI3003", password: "should-not-be-accepted" }),
+        masterRow({ rollNumber: "ITI3004", deviceUserId: "ESSL-1001" }),
+        masterRow({ rollNumber: "ITI3005", tradeId: "NOPE" }),
+      ]),
+    );
+    assert.deepEqual(
+      result.results.map((r) => r.status),
+      ["created", "duplicate", "invalid", "ambiguous", "invalid"],
+    );
+    // Preview only: nothing provisioned.
+    assert.equal(provisionCalls.length, 0);
+  });
+
+  it("rejects structural errors before processing rows", async () => {
+    await assert.rejects(syncMaster(deviceCtx([])), (err) => err.code === "invalid-argument");
+    await assert.rejects(syncMaster(deviceCtx(undefined)), (err) => err.code === "invalid-argument");
+    const tooMany = Array.from({ length: 201 }, (_, i) =>
+      masterRow({ rollNumber: `ITI4${String(i).padStart(3, "0")}` }),
+    );
+    await assert.rejects(syncMaster(deviceCtx(tooMany)), (err) => err.code === "invalid-argument");
+    assert.equal(provisionCalls.length, 0);
+  });
+
+  it("accepts a PRINCIPAL bearer caller and leaves missing-from-file students untouched", async () => {
+    const result = await syncMaster(
+      principalCtx([masterRow({ rollNumber: "ITI3009", name: "Principal Added" })]),
+    );
+    assert.equal(result.created, 1);
+    assert.equal(provisionCalls[0].caller.uid, "principal-1");
+
+    const untouched = db.read("students", STUDENT_B);
+    assert.equal(untouched.status, "ACTIVE");
+    assert.equal(untouched.name, "Diya Patel");
   });
 });

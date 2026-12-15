@@ -12,10 +12,6 @@ const MANAGEMENT_PERMISSIONS = [
   'batch.view',
   'batch.create',
   'batch.edit',
-  'subject.view',
-  'subject.create',
-  'subject.edit',
-  'subject.delete',
   'assignment.view',
   'assignment.manage',
   'holiday.view',
@@ -33,18 +29,39 @@ const MANAGEMENT_PERMISSIONS = [
 ];
 
 export const PERMISSIONS = {
-  // The backend has no ADMIN role. Kept only so legacy route checks do not
-  // break; it is not issued by Firebase Auth.
-  admin: MANAGEMENT_PERMISSIONS,
-  // PRINCIPAL is the backend's management role (wildcard permissions).
-  principal: MANAGEMENT_PERMISSIONS,
+  // ADMIN is the highest role: full management including account creation,
+  // credential exports, password resets and audit viewing.
+  admin: [
+    ...MANAGEMENT_PERMISSIONS,
+    'principal.manage',
+    'account.create',
+    'credentials.export',
+    'password.reset',
+    'audit.view',
+    'database.view'
+  ],
+  // PRINCIPAL is read-only management: view/download/report access only.
+  // The backend independently enforces this (write handlers require ADMIN).
+  principal: [
+    'dashboard.view',
+    'student.view',
+    'student.export',
+    'teacher.view',
+    'trade.view',
+    'batch.view',
+    'assignment.view',
+    'holiday.view',
+    'request.view',
+    'audit.view',
+    'database.view',
+    'profile.edit'
+  ],
   teacher: [
     'dashboard.view',
     'student.view',
     'student.export',
     'trade.view',
     'batch.view',
-    'subject.view',
     'holiday.view',
     'request.create',
     'request.view',

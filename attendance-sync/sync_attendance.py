@@ -983,8 +983,11 @@ def build_punch_row(
     )
 
 
-def aggregate_group_key(machine_user_id: str, attendance_date: str, subject_id: str | None) -> str:
-    return f"{machine_user_id}|{attendance_date}|{subject_id or ''}"
+def aggregate_group_key(machine_user_id: str, attendance_date: str, subject_id: str | None = None) -> str:
+    # Daily model: one group per student per day, regardless of any subject
+    # column (the subject_id argument is accepted for compatibility and
+    # ignored).
+    return f"{machine_user_id}|{attendance_date}|"
 
 
 def aggregate_fingerprint(record: dict[str, Any]) -> str:
@@ -1143,7 +1146,7 @@ def aggregate_punch_rows(
                 "machineUserId": parsed["machineUserId"],
                 "studentName": parsed["studentName"],
                 "date": parsed["date"],
-                "subjectId": parsed["subjectId"],
+                "subjectId": None,  # daily model: subjects are not grouped/stored
                 "punches": set(),
                 "directions": {},
                 "statuses": [],

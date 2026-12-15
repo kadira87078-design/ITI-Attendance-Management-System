@@ -8,7 +8,7 @@ import * as admin from "firebase-admin";
 import { onCall } from "firebase-functions/v2/https";
 import { HttpsError } from "firebase-functions/v2/https";
 import { adminDb } from "../utils/admin";
-import { getCallerUser, requirePrincipal } from "../utils/authz";
+import { getCallerUser, requireAdmin } from "../utils/authz";
 import { logAudit, AuditAction } from "../utils/auditLogger";
 
 export interface RemoveTeacherAssignmentRequest {
@@ -29,7 +29,7 @@ export const removeTeacherAssignment = onCall<RemoveTeacherAssignmentRequest>(
     }
 
     const caller = await getCallerUser(request.auth.uid);
-    requirePrincipal(caller);
+    requireAdmin(caller);
 
     const { teacherUid, tradeId, batchId } = request.data;
 

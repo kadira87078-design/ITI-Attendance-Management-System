@@ -51,7 +51,7 @@ export const batchService = {
       const addDocs = (snap) =>
         snap.forEach((doc) => byId.set(doc.id, { id: doc.id, ...doc.data() }));
 
-      if (role === 'principal') {
+      if (role === 'principal' || role === 'admin') {
         let batchesQuery = collection(db, 'batches');
         if (tradeId) batchesQuery = query(batchesQuery, where('tradeId', '==', tradeId));
         if (status) batchesQuery = query(batchesQuery, where('status', '==', status));

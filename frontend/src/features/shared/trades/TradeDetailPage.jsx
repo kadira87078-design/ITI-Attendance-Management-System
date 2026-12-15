@@ -13,6 +13,7 @@ import { Button } from '../../../components/common/Button';
 import { Loader } from '../../../components/common/Loader';
 import { todayKey, fmtDate } from '../../../utils/dateUtils';
 import { downloadCsv, INSTITUTE } from '../../../utils/csv';
+import { downloadTradeCredentials } from '../../../services/credentialExport';
 
 export const TradeDetailPage = () => {
   const { code } = useParams();
@@ -27,6 +28,8 @@ export const TradeDetailPage = () => {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [notFound, setNotFound] = useState(false);
+  const [credNotice, setCredNotice] = useState('');
+  const [credBusy, setCredBusy] = useState('');
 
   const today = todayKey();
 
@@ -83,6 +86,21 @@ export const TradeDetailPage = () => {
       row.status
     ]);
     downloadCsv(`trade-${code}-${date}.csv`, [...header, cols, ...body]);
+  };
+
+  const onDownloadCredentials = async (kind) => {
+    setCredBusy(kind);
+    setCredNotice('');
+    try {
+      const count = await downloadTradeCredentials(kind, code);
+      setCredNotice(
+        `${kind === 'teacher' ? 'Teacher' : 'Student'} credentials downloaded for ${code} (${count} row(s)). The password column shows the configured initial-password policy.`
+      );
+    } catch (err) {
+      setCredNotice(err.message || 'Could not download credentials.');
+    } finally {
+      setCredBusy('');
+    }
   };
 
   if (notFound) {
@@ -160,9 +178,19 @@ export const TradeDetailPage = () => {
               <Download size={15} /> Export CSV
             </Button>
           )}
+          {can('credentials.export') && (
+            <Button onClick={() => onDownloadCredentials('student')} disabled={credBusy === 'student'}>
+              <Download size={15} /> Student credentials
+            </Button>
+          )}
         </div>
       </div>
 
+      {credNotice && (
+        <div className="error-banner" role="status" style={{ background: '#e6f7ef', borderColor: '#bfe6d2', color: '#138454' }}>
+          {credNotice}
+        </div>
+      )}
       {loadError && <div className="error-banner" role="alert">{loadError}</div>}
 
       <div className="grid-kpi" style={{ gridTemplateColumns: 'repeat(4,1fr)', marginBottom: 16 }}>

@@ -101,18 +101,8 @@ export function validateMachineAttendanceInput(
     });
   }
 
-  // checkInTime: required for MACHINE source; optional format HH:MM or ISO
-  if (
-    record &&
-    record.source === "MACHINE" &&
-    !record.checkInTime &&
-    String(record.status) !== "ABSENT"
-  ) {
-    errors.push({
-      field: "checkInTime",
-      message: "Check-in time is required for MACHINE source records.",
-    });
-  }
+  // Missing check-in/out stays null (never invented); format is validated
+  // only when a value is supplied.
 
   // checkOutTime: optional; if provided, must be valid format
   if (record && record.checkOutTime) {
@@ -131,20 +121,7 @@ export function validateMachineAttendanceInput(
     }
   }
 
-  // For HALF_DAY status, checkInTime is strongly recommended (not required
-  // for PRINCIPAL-sourced records, but we flag missing checkInTime for
-  // MACHINE/TEACHER sources).
-  if (
-    record &&
-    String(record.status) === "HALF_DAY" &&
-    !record.checkInTime &&
-    !["PRINCIPAL"].includes(String(record.source))
-  ) {
-    errors.push({
-      field: "checkInTime",
-      message: "Check-in time is recommended for HALF_DAY status.",
-    });
-  }
+  // HALF_DAY without a check-in is stored with checkInTime null.
 
   // notes
   if (record && record.notes !== undefined && typeof record.notes !== "string") {
@@ -160,20 +137,29 @@ export function validateMachineAttendanceInput(
   return {
     studentUid: String(record?.studentUid || ""),
     date: String(record?.date || new Date().toISOString().slice(0, 10)),
-    subjectId:
-      record?.subjectId !== undefined ? String(record.subjectId) : null,
+    // Daily model: subjects are not used; missing times stay null.
+    subjectId: null,
     status: String(record?.status || "PRESENT") as AttendanceMachineStatus,
     markedBy: String(record?.markedBy || ""),
     checkInTime:
-      record?.checkInTime !== undefined ? String(record.checkInTime) : null,
+      record?.checkInTime !== undefined && record?.checkInTime !== null
+        ? String(record.checkInTime)
+        : null,
     checkOutTime:
-      record?.checkOutTime !== undefined ? String(record.checkOutTime) : null,
+      record?.checkOutTime !== undefined && record?.checkOutTime !== null
+        ? String(record.checkOutTime)
+        : null,
     source: String(record?.source || "MACHINE") as
       | "MACHINE"
       | "PRINCIPAL"
       | "TEACHER",
     classGroupId:
-      record?.classGroupId !== undefined ? String(record.classGroupId) : null,
-    notes: record?.notes !== undefined ? String(record.notes) : null,
+      record?.classGroupId !== undefined && record?.classGroupId !== null
+        ? String(record.classGroupId)
+        : null,
+    notes:
+      record?.notes !== undefined && record?.notes !== null
+        ? String(record.notes)
+        : null,
   };
 }

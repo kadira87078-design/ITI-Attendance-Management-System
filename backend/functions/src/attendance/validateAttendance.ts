@@ -2,18 +2,19 @@
  * Attendance input validation.
  */
 
-export type AttendanceStatus = "PRESENT" | "ABSENT" | "LATE";
+export type AttendanceStatus = "PRESENT" | "ABSENT" | "LATE" | "HALF_DAY";
 
 export const ATTENDANCE_STATUSES: AttendanceStatus[] = [
   "PRESENT",
   "ABSENT",
   "LATE",
+  "HALF_DAY",
 ];
 
 export interface AttendanceRecordInput {
   studentUid: string;
   date: string; // YYYY-MM-DD
-  subjectId: string;
+  subjectId: string | null; // Daily model: subjects are not used (always null)
   status: AttendanceStatus;
   markedBy: string;
   classGroupId?: string;
@@ -45,8 +46,14 @@ export function validateAttendanceInput(input: unknown): AttendanceRecordInput {
     errors.push({ field: "date", message: "Date must be a valid YYYY-MM-DD date." });
   }
 
-  if (!record.subjectId || typeof record.subjectId !== "string" || record.subjectId.trim().length === 0) {
-    errors.push({ field: "subjectId", message: "Subject ID is required." });
+  // Subjects are not part of the daily model: subjectId is optional and
+  // ignored (normalized to null) for backwards compatibility.
+  if (
+    record.subjectId !== undefined &&
+    record.subjectId !== null &&
+    typeof record.subjectId !== "string"
+  ) {
+    errors.push({ field: "subjectId", message: "Subject ID must be a string." });
   }
 
   if (!record.status || !ATTENDANCE_STATUSES.includes(record.status as AttendanceStatus)) {
@@ -72,7 +79,7 @@ export function validateAttendanceInput(input: unknown): AttendanceRecordInput {
   return {
     studentUid: record.studentUid as string,
     date: record.date as string,
-    subjectId: (record.subjectId as string).trim(),
+    subjectId: null,
     status: record.status as AttendanceStatus,
     markedBy: record.markedBy as string,
     classGroupId: record.classGroupId ? String(record.classGroupId) : undefined,

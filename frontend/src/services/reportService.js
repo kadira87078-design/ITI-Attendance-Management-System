@@ -89,7 +89,7 @@ const currentMonthDayStats = (snapshot) => {
   const byDay = new Map();
   snapshot.days.forEach((day) => {
     if (snapshot.offDaySet.has(day)) return;
-    byDay.set(day, { present: 0, absent: 0, late: 0, recorded: 0 });
+    byDay.set(day, { present: 0, absent: 0, late: 0, halfDay: 0, recorded: 0 });
   });
 
   snapshot.recordsByStudentDate.forEach((records, key) => {
@@ -102,6 +102,7 @@ const currentMonthDayStats = (snapshot) => {
     if (status === 'Present') entry.present += 1;
     else if (status === 'Absent') entry.absent += 1;
     else if (status === 'Late') entry.late += 1;
+    else if (status === 'Half Day') entry.halfDay += 1;
   });
 
   return byDay;
@@ -112,11 +113,14 @@ const studentPercentForTrade = (snapshot, tradeCode) => {
   if (!students.length) return { total: 0, present: 0, working: 0, percent: 0 };
 
   let present = 0;
+  let halfDay = 0;
   students.forEach((student) => {
     snapshot.days.forEach((day) => {
       if (snapshot.offDaySet.has(day)) return;
       const records = snapshot.recordsByStudentDate.get(`${student.uid}:${day}`);
-      if (records && aggregateStatus(records) === 'Present') present += 1;
+      const status = records ? aggregateStatus(records) : null;
+      if (status === 'Present') present += 1;
+      else if (status === 'Half Day') halfDay += 1;
     });
   });
 
@@ -124,8 +128,9 @@ const studentPercentForTrade = (snapshot, tradeCode) => {
   return {
     total: students.length,
     present,
+    halfDay,
     working,
-    percent: working === 0 ? 0 : round1((present / working) * 100)
+    percent: working === 0 ? 0 : round1(((present + halfDay * 0.5) / working) * 100)
   };
 };
 
@@ -146,11 +151,13 @@ export const reportService = {
         let present = 0;
         let absent = 0;
         let late = 0;
+        let halfDay = 0;
         tradeStudents.forEach((student) => {
           const status = rowsByUid.get(student.uid)?.status;
           if (status === 'Present') present += 1;
           else if (status === 'Absent') absent += 1;
           else if (status === 'Late') late += 1;
+          else if (status === 'Half Day') halfDay += 1;
         });
         return {
           ...trade,
@@ -158,8 +165,11 @@ export const reportService = {
           present,
           absent,
           late,
+          halfDay,
           leave: 0,
-          percent: tradeStudents.length ? round1((present / tradeStudents.length) * 100) : 0
+          percent: tradeStudents.length
+            ? round1(((present + halfDay * 0.5) / tradeStudents.length) * 100)
+            : 0
         };
       });
     });
@@ -186,7 +196,7 @@ export const reportService = {
       return {
         date: day,
         label,
-        percent: round1((entry.present / entry.recorded) * 100),
+        percent: round1(((entry.present + (entry.halfDay || 0) * 0.5) / entry.recorded) * 100),
         holiday: false
       };
     });

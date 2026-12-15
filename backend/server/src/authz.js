@@ -9,11 +9,20 @@
 
 const { adminAuth, adminDb } = require("./admin");
 
-const ROLES = ["PRINCIPAL", "TEACHER", "STUDENT"];
+const ROLES = ["ADMIN", "PRINCIPAL", "TEACHER", "STUDENT"];
 const USER_STATUSES = ["ACTIVE", "INACTIVE", "SUSPENDED"];
 
 const ROLE_PERMISSIONS = {
-  PRINCIPAL: ["*"],
+  ADMIN: ["*"],
+  // PRINCIPAL is read-only management: explicitly no write permissions.
+  PRINCIPAL: [
+    "dashboard:view",
+    "users:read-all",
+    "attendance:read-all",
+    "reports:read",
+    "trades:read",
+    "batches:read",
+  ],
   TEACHER: [
     "users:read-assigned",
     "attendance:create",
@@ -181,7 +190,15 @@ function requirePrincipal(user) {
 }
 
 function requirePrincipalOrAbove(user) {
-  return requireRole(user, ["PRINCIPAL"]);
+  return requireRole(user, ["ADMIN", "PRINCIPAL"]);
+}
+
+function requireAdmin(user) {
+  return requireRole(user, ["ADMIN"]);
+}
+
+function requireAdminOrTeacher(user) {
+  return requireRole(user, ["ADMIN", "TEACHER"]);
 }
 
 function requireTeacherOrAbove(user) {
@@ -189,7 +206,7 @@ function requireTeacherOrAbove(user) {
 }
 
 function requireAnyAuthenticated(user) {
-  return requireRole(user, ["PRINCIPAL", "TEACHER", "STUDENT"]);
+  return requireRole(user, ["ADMIN", "PRINCIPAL", "TEACHER", "STUDENT"]);
 }
 
 module.exports = {
@@ -208,6 +225,8 @@ module.exports = {
   requireRole,
   requirePrincipal,
   requirePrincipalOrAbove,
+  requireAdmin,
+  requireAdminOrTeacher,
   requireTeacherOrAbove,
   requireAnyAuthenticated,
 };

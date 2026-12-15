@@ -15,7 +15,7 @@
 import { onCall } from "firebase-functions/v2/https";
 import { HttpsError } from "firebase-functions/v2/https";
 import { adminDb } from "../utils/admin";
-import { getCallerUser, requireTeacherOrAbove } from "../utils/authz";
+import { getCallerUser, requireAdminOrTeacher } from "../utils/authz";
 import { hasPermission } from "../utils/permissions";
 import { logAudit, AuditAction } from "../utils/auditLogger";
 import {
@@ -23,7 +23,11 @@ import {
   AttendanceRecordInput,
   AttendanceStatus,
 } from "./validateAttendance";
-import { hasDuplicateAttendance } from "./preventDuplicates";
+import {
+  attendanceDocId,
+  hasDuplicateAttendance,
+  studentSnapshotFields,
+} from "./preventDuplicates";
 
 export interface ProcessAttendanceRequest {
   records: AttendanceRecordInput[];
@@ -32,7 +36,7 @@ export interface ProcessAttendanceRequest {
 export interface ProcessedRecord {
   studentUid: string;
   date: string;
-  subjectId: string;
+  subjectId: string | null;
   status: AttendanceStatus;
   recordId: string;
   duplicate: boolean;
@@ -40,7 +44,7 @@ export interface ProcessedRecord {
 
 export interface ProcessAttendanceResponse {
   processed: ProcessedRecord[];
-  skipped: Array<{ studentUid: string; date: string; subjectId: string; reason: string }>;
+  skipped: Array<{ studentUid: string; date: string; subjectId: string | null; reason: string }>;
 }
 
 export const processAttendance = onCall<ProcessAttendanceRequest>(
@@ -53,7 +57,7 @@ export const processAttendance = onCall<ProcessAttendanceRequest>(
     }
 
     const caller = await getCallerUser(request.auth.uid);
-    requireTeacherOrAbove(caller);
+    requireAdminOrTeacher(caller);
 
     const callerRole = caller.role;
 
@@ -90,11 +94,23 @@ export const processAttendance = onCall<ProcessAttendanceRequest>(
 
     const today = new Date().toISOString().slice(0, 10);
 
+    // Snapshot student fields (name/roll/trade/batch) onto each daily record.
+    const studentSnapshots = new Map<string, { [key: string]: unknown }>();
+    await Promise.all(
+      validated.map(async (record) => {
+        try {
+          const snap = await adminDb.collection("students").doc(record.studentUid).get();
+          studentSnapshots.set(record.studentUid, snap.exists ? (snap.data() as { [key: string]: unknown }) : {});
+        } catch {
+          studentSnapshots.set(record.studentUid, {});
+        }
+      }),
+    );
+
     for (const record of validated) {
       const duplicate = await hasDuplicateAttendance({
         studentUid: record.studentUid,
         date: record.date,
-        subjectId: record.subjectId,
       });
 
       if (duplicate) {
@@ -107,12 +123,18 @@ export const processAttendance = onCall<ProcessAttendanceRequest>(
         continue;
       }
 
-      const docRef = adminDb.collection("attendance_records").doc();
-      batch.set(docRef, {
+      const docRef = adminDb
+        .collection("attendance_records")
+        .doc(attendanceDocId(record.studentUid, record.date));
+      batch.create(docRef, {
         studentUid: record.studentUid,
+        ...studentSnapshotFields(studentSnapshots.get(record.studentUid) || {}),
         date: record.date,
-        subjectId: record.subjectId,
+        subjectId: null,
         status: record.status,
+        checkInTime: null,
+        checkOutTime: null,
+        source: "MANUAL",
         markedBy: record.markedBy,
         classGroupId: record.classGroupId ?? null,
         notes: record.notes ?? null,
