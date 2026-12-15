@@ -265,8 +265,25 @@ function studentUsesProvidedCredentials(row) {
   return Boolean(row.email || row.password || row.confirmPassword);
 }
 
-function attendanceDocId(studentUid, date, subjectId) {
-  return `${studentUid}_${date}_${subjectId || "GENERAL"}`;
+// Daily attendance identity: one record per student per day (subjects are
+// not part of this model). Legacy subject-suffixed documents are still
+// detected via findDuplicateAttendance's student+date query.
+function attendanceDocId(studentUid, date) {
+  return `${studentUid}_${date}`;
+}
+
+function studentSnapshotFields(student = {}) {
+  return {
+    studentName: typeof student.name === "string" ? student.name : null,
+    rollNumber: typeof student.rollNumber === "string" ? student.rollNumber : "",
+    tradeId: typeof student.tradeId === "string" ? student.tradeId : "",
+    batchId:
+      student.batchId !== undefined && student.batchId !== null
+        ? student.batchId
+        : student.classGroupId !== undefined && student.classGroupId !== null
+          ? student.classGroupId
+          : null,
+  };
 }
 
 // Replica of findDuplicateAttendance() in attendance/preventDuplicates.ts.
@@ -282,11 +299,10 @@ async function findDuplicateAttendance(query) {
     if (query.excludeRecordId && doc.id === query.excludeRecordId) {
       continue;
     }
-    const data = doc.data();
-    if (query.subjectId !== undefined && data.subjectId !== query.subjectId) {
-      continue;
-    }
-    return { recordId: doc.id, data };
+    // Daily model: any existing record for this student+date (including
+    // legacy subject-scoped documents) is the duplicate; subjectId in the
+    // query is ignored for backwards compatibility.
+    return { recordId: doc.id, data: doc.data() };
   }
 
   return null;
@@ -2096,7 +2112,7 @@ async function listTeachers(ctx) {
 // Attendance: processAttendance (FIXED)
 // ---------------------------------------------------------------------------
 
-const ATTENDANCE_STATUSES = ["PRESENT", "ABSENT", "LATE"];
+const ATTENDANCE_STATUSES = ["PRESENT", "ABSENT", "LATE", "HALF_DAY"];
 
 function validateAttendanceInput(input) {
   const errors = [];
@@ -2110,19 +2126,17 @@ function validateAttendanceInput(input) {
     errors.push({ field: "date", message: "Date must be a valid YYYY-MM-DD date." });
   }
 
-  // FIX: subjectId is optional (empty/missing canonicalizes to GENERAL, which
-  // is also the deterministic-document-ID component). The original required it.
-  let subjectId = "";
-  if (record.subjectId !== undefined && record.subjectId !== null && record.subjectId !== "") {
-    if (typeof record.subjectId !== "string") {
-      errors.push({ field: "subjectId", message: "Subject ID is required." });
-    } else {
-      subjectId = record.subjectId.trim();
-    }
+  // Daily model: subjects are not part of attendance. A supplied subjectId
+  // is type-checked for backwards compatibility but never stored/used.
+  if (
+    record.subjectId !== undefined &&
+    record.subjectId !== null &&
+    record.subjectId !== "" &&
+    typeof record.subjectId !== "string"
+  ) {
+    errors.push({ field: "subjectId", message: "Subject ID must be a string." });
   }
-  if (!subjectId) {
-    subjectId = "GENERAL";
-  }
+  const subjectId = null;
 
   if (!record.status || !ATTENDANCE_STATUSES.includes(record.status)) {
     errors.push({
@@ -2207,6 +2221,19 @@ async function processAttendance(ctx) {
     }
   }
 
+  // Snapshot student fields (name/roll/trade/batch) onto each daily record.
+  const studentSnapshots = new Map();
+  await Promise.all(
+    validated.map(async (record) => {
+      try {
+        const snap = await adminDb.collection("students").doc(record.studentUid).get();
+        studentSnapshots.set(record.studentUid, snap.exists ? snap.data() || {} : {});
+      } catch {
+        studentSnapshots.set(record.studentUid, {});
+      }
+    }),
+  );
+
   const batch = adminDb.batch();
   const processed = [];
   const skipped = [];
@@ -2220,7 +2247,7 @@ async function processAttendance(ctx) {
       subjectId: record.subjectId,
     });
 
-    const docId = attendanceDocId(record.studentUid, record.date, record.subjectId);
+    const docId = attendanceDocId(record.studentUid, record.date);
 
     if (duplicate || seenDocIds.has(docId)) {
       skipped.push({
@@ -2236,9 +2263,13 @@ async function processAttendance(ctx) {
     const docRef = adminDb.collection("attendance_records").doc(docId);
     const docData = {
       studentUid: record.studentUid,
+      ...studentSnapshotFields(studentSnapshots.get(record.studentUid) || {}),
       date: record.date,
-      subjectId: record.subjectId,
+      subjectId: null,
       status: record.status,
+      checkInTime: null,
+      checkOutTime: null,
+      source: "MANUAL",
       // FIX: always the authenticated caller, never client-supplied.
       markedBy: caller.uid,
       classGroupId: record.classGroupId || null,
@@ -2968,14 +2999,17 @@ async function receiveRfidEvent(ctx) {
 
   // FIX: deterministic document ID with create() semantics. An already-exists
   // race is reported as the duplicate outcome instead of failing the scan.
-  const docId = attendanceDocId(studentDoc.id, eventDate, null);
+  const docId = attendanceDocId(studentDoc.id, eventDate);
   const attendanceRef = adminDb.collection("attendance_records").doc(docId);
   try {
     await attendanceRef.create({
       studentUid: studentDoc.id,
+      ...studentSnapshotFields(student),
       date: eventDate,
       subjectId: null,
       status: "PRESENT",
+      checkInTime: null,
+      checkOutTime: null,
       markedBy: `device:${trimmedDeviceId}`,
       source: "RFID",
       deviceId: trimmedDeviceId,
@@ -3051,16 +3085,8 @@ function validateMachineAttendanceInput(input) {
     errors.push({ field: "source", message: "Source must be one of: MACHINE, PRINCIPAL, TEACHER." });
   }
 
-  if (
-    record.source === "MACHINE" &&
-    !record.checkInTime &&
-    String(record.status) !== "ABSENT"
-  ) {
-    errors.push({
-      field: "checkInTime",
-      message: "Check-in time is required for MACHINE source records.",
-    });
-  }
+  // Missing check-in/out stays null (never invented); format is validated
+  // below only when a value is supplied.
 
   if (record.checkOutTime) {
     const checkOutOk =
@@ -3249,7 +3275,7 @@ async function processMachineAttendance(ctx) {
     subjectId: subjectId || undefined,
     status: bodyStatus !== undefined && bodyStatus !== null ? bodyStatus : "PRESENT",
     markedBy,
-    checkInTime: bodyCheckInTime !== undefined && bodyCheckInTime !== null ? bodyCheckInTime : "08:00:00",
+    checkInTime: bodyCheckInTime !== undefined && bodyCheckInTime !== null ? bodyCheckInTime : null,
     checkOutTime: bodyCheckOutTime !== undefined ? bodyCheckOutTime : null,
     source: "MACHINE",
     classGroupId:
@@ -3284,7 +3310,6 @@ async function processMachineAttendance(ctx) {
   const dupResult = await findDuplicateAttendance({
     studentUid: validated.studentUid,
     date: validated.date,
-    subjectId: validated.subjectId || undefined,
   });
 
   if (dupResult) {
@@ -3309,14 +3334,15 @@ async function processMachineAttendance(ctx) {
     };
   }
 
-  const docId = attendanceDocId(validated.studentUid, validated.date, validated.subjectId);
+  const docId = attendanceDocId(validated.studentUid, validated.date);
   const attendanceRef = adminDb.collection("attendance_records").doc(docId);
 
   try {
     await attendanceRef.create({
       studentUid: validated.studentUid,
+      ...studentSnapshotFields(student),
       date: validated.date,
-      subjectId: validated.subjectId || null,
+      subjectId: null,
       status: validated.status,
       markedBy: validated.markedBy,
       classGroupId: validated.classGroupId,

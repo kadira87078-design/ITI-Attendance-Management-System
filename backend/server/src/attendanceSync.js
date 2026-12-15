@@ -85,10 +85,28 @@ function timeToMinutes(value) {
   return hh * 60 + mm;
 }
 
-// Deterministic attendance document id, identical to attendanceDocId() used by
-// the manual and machine attendance paths.
-function attendanceDocId(studentUid, date, subjectId) {
-  return `${studentUid}_${date}_${subjectId || "GENERAL"}`;
+// Deterministic daily attendance document id: one record per student per
+// day, identical across manual, machine and Excel-sync writers. Subjects
+// are not part of the daily attendance model (legacy subject-suffixed
+// documents are still found and updated in place by the sync writer).
+function attendanceDocId(studentUid, date) {
+  return `${studentUid}_${date}`;
+}
+
+// Snapshot fields copied from the student document onto attendance records
+// so daily records are self-describing (trade/batch history at write time).
+function studentSnapshotFields(student = {}) {
+  return {
+    studentName: typeof student.name === "string" ? student.name : null,
+    rollNumber: typeof student.rollNumber === "string" ? student.rollNumber : "",
+    tradeId: typeof student.tradeId === "string" ? student.tradeId : "",
+    batchId:
+      student.batchId !== undefined && student.batchId !== null
+        ? student.batchId
+        : student.classGroupId !== undefined && student.classGroupId !== null
+          ? student.classGroupId
+          : null,
+  };
 }
 
 /**
@@ -279,13 +297,15 @@ function validateSyncRecord(record) {
     errors.push(`at least one punch is required for status ${status}.`);
   }
 
-  let subjectId = null;
+  // Subjects are not part of the daily attendance model: a supplied
+  // subjectId is still format-validated for backwards compatibility, but
+  // it never affects identity and is stored as null.
   if (input.subjectId !== undefined && input.subjectId !== null && String(input.subjectId).trim() !== "") {
-    subjectId = String(input.subjectId).trim();
-    if (!SUBJECT_ID_REGEX.test(subjectId)) {
+    if (!SUBJECT_ID_REGEX.test(String(input.subjectId).trim())) {
       errors.push("subjectId may only contain letters, numbers, dot, underscore or hyphen.");
     }
   }
+  const subjectId = null;
 
   let rowId = null;
   if (isNonEmptyString(input.rowId)) {
@@ -640,6 +660,7 @@ async function processSyncBatch({ db, device, records, audit, now, newBatchId })
     const timestamp = clock();
     try {
       await attendanceRef.update({
+        ...studentSnapshotFields(studentDoc.data() || {}),
         checkInTime: record.inTime,
         checkOutTime: record.outTime,
         punches: record.punches,
@@ -720,7 +741,7 @@ async function processSyncBatch({ db, device, records, audit, now, newBatchId })
       continue;
     }
 
-    const docId = attendanceDocId(studentDoc.id, record.date, record.subjectId);
+    const docId = attendanceDocId(studentDoc.id, record.date);
 
     // De-duplicate inside the same request first.
     if (seenDocIds.has(docId)) {
@@ -736,7 +757,8 @@ async function processSyncBatch({ db, device, records, audit, now, newBatchId })
     }
     seenDocIds.add(docId);
 
-    const attendanceRef = db.collection("attendance_records").doc(docId);
+    let attendanceRef = db.collection("attendance_records").doc(docId);
+    let resolvedDocId = docId;
 
     // Manual/teacher records are never touched. Records created by this Excel
     // sync path may be updated when a later export contains additional
@@ -751,6 +773,35 @@ async function processSyncBatch({ db, device, records, audit, now, newBatchId })
       // A failed pre-read is not fatal: create() below is the atomic guard.
     }
 
+    if (!existingData) {
+      // Legacy daily documents used subject-suffixed ids
+      // ({studentUid}_{date}_GENERAL or _{subjectId}). One record per day
+      // must hold historically too: plan against (and update in place) the
+      // legacy document instead of creating a second daily record.
+      try {
+        const legacySnap = await db
+          .collection("attendance_records")
+          .where("studentUid", "==", studentDoc.id)
+          .where("date", "==", record.date)
+          .limit(10)
+          .get();
+        const legacyDocs = [...((legacySnap && legacySnap.docs) || [])].sort((a, b) =>
+          String(a.id).localeCompare(String(b.id)),
+        );
+        const preferred =
+          legacyDocs.find((doc) => doc.id === `${studentDoc.id}_${record.date}_GENERAL`) ||
+          legacyDocs[0];
+        if (preferred) {
+          existingData = preferred.data() || {};
+          resolvedDocId = preferred.id;
+          attendanceRef =
+            preferred.ref || db.collection("attendance_records").doc(preferred.id);
+        }
+      } catch {
+        // Legacy lookup is best-effort; create() below remains the guard.
+      }
+    }
+
     if (existingData) {
       const plan = planExistingRecord(existingData, record);
       if (plan.kind === "updated") {
@@ -758,14 +809,14 @@ async function processSyncBatch({ db, device, records, audit, now, newBatchId })
           attendanceRef,
           studentDoc,
           record,
-          docId,
+          resolvedDocId,
         );
         if (outcome === "updated") {
           counts.updated += 1;
           results.push(
             makeResult(index, record.rowId, "updated", {
               studentUid: studentDoc.id,
-              attendanceRecordId: docId,
+              attendanceRecordId: resolvedDocId,
               reason: plan.reason,
             }),
           );
@@ -774,7 +825,7 @@ async function processSyncBatch({ db, device, records, audit, now, newBatchId })
           results.push(
             makeResult(index, record.rowId, "error", {
               studentUid: studentDoc.id,
-              attendanceRecordId: docId,
+              attendanceRecordId: resolvedDocId,
               reason: "Failed to update attendance. The row will be retried.",
             }),
           );
@@ -787,7 +838,7 @@ async function processSyncBatch({ db, device, records, audit, now, newBatchId })
       results.push(
         makeResult(index, record.rowId, plan.kind, {
           studentUid: studentDoc.id,
-          attendanceRecordId: docId,
+          attendanceRecordId: resolvedDocId,
           reason: plan.reason,
         }),
       );
@@ -797,7 +848,7 @@ async function processSyncBatch({ db, device, records, audit, now, newBatchId })
     const timestamp = clock();
     const docData = {
       studentUid: studentDoc.id,
-      studentName: typeof student.name === "string" ? student.name : null,
+      ...studentSnapshotFields(student),
       machineUserId: record.machineUserId,
       date: record.date,
       subjectId: record.subjectId,
@@ -1073,6 +1124,7 @@ module.exports = {
   isValidDateString,
   normalizeTime,
   attendanceDocId,
+  studentSnapshotFields,
   validateSyncRecord,
   authenticateSyncDevice,
   resolveStudent,

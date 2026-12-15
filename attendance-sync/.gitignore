@@ -1,0 +1,7 @@
+# Local runtime state and secrets for the sync program.
+.env
+sync_state.json
+sync_state.json.tmp
+logs/
+__pycache__/
+*.pyc
