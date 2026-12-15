@@ -12,6 +12,7 @@ import { HttpsError } from "firebase-functions/v2/https";
 import { adminDb } from "../utils/admin";
 import { logAudit, AuditAction } from "../utils/auditLogger";
 import { hasDuplicateAttendance } from "../attendance/preventDuplicates";
+import { DEFAULT_SUBJECT_ID } from "../attendance/validateAttendance";
 
 export interface ReceiveRfidEventRequest {
   deviceId: string;
@@ -120,6 +121,7 @@ export const receiveRfidEvent = onCall<ReceiveRfidEventRequest>(
     const duplicate = await hasDuplicateAttendance({
       studentUid: studentDoc.id,
       date: eventDate,
+      subjectId: DEFAULT_SUBJECT_ID,
     });
 
     if (duplicate) {
@@ -136,7 +138,7 @@ export const receiveRfidEvent = onCall<ReceiveRfidEventRequest>(
     await attendanceRef.set({
       studentUid: studentDoc.id,
       date: eventDate,
-      subjectId: null,
+      subjectId: DEFAULT_SUBJECT_ID,
       status: "PRESENT",
       markedBy: `device:${deviceId}`,
       source: "RFID",

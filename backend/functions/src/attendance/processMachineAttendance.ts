@@ -5,6 +5,7 @@ import { getCallerUser, requireTeacherOrAbove } from "../utils/authz";
 import { hasPermission } from "../utils/permissions";
 import { logAudit, AuditAction } from "../utils/auditLogger";
 import { validateMachineAttendanceInput } from "../attendance/validateMachineAttendance";
+import { DEFAULT_SUBJECT_ID } from "../attendance/validateAttendance";
 import { findDuplicateAttendance } from "../attendance/preventDuplicates";
 import type { AttendanceMachineRecordInput } from "../attendance/validateMachineAttendance";
 import type { DuplicateMatch } from "../attendance/preventDuplicates";
@@ -109,7 +110,7 @@ export const processMachineAttendance = onCall(
     const dupResult = await findDuplicateAttendance({
       studentUid: validated.studentUid,
       date: validated.date,
-      subjectId: validated.subjectId || undefined,
+      subjectId: validated.subjectId || DEFAULT_SUBJECT_ID,
     });
 
     let duplicateMatch: DuplicateMatch | null = null;
@@ -139,7 +140,7 @@ export const processMachineAttendance = onCall(
     await attendanceRef.set({
       studentUid: validated.studentUid,
       date: validated.date,
-      subjectId: validated.subjectId || undefined,
+      subjectId: validated.subjectId || DEFAULT_SUBJECT_ID,
       status: validated.status,
       markedBy: validated.markedBy,
       classGroupId: validated.classGroupId,
@@ -163,7 +164,7 @@ export const processMachineAttendance = onCall(
         studentUid: validated.studentUid,
         date: validated.date,
         status: validated.status,
-        subjectId: validated.subjectId || undefined,
+        subjectId: validated.subjectId || DEFAULT_SUBJECT_ID,
       },
     });
 

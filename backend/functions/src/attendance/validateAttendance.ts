@@ -13,7 +13,7 @@ export const ATTENDANCE_STATUSES: AttendanceStatus[] = [
 export interface AttendanceRecordInput {
   studentUid: string;
   date: string; // YYYY-MM-DD
-  subjectId: string;
+  subjectId?: string; // Optional, defaults to "DAILY"
   status: AttendanceStatus;
   markedBy: string;
   classGroupId?: string;
@@ -27,6 +27,9 @@ export interface ValidationError {
 
 const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 const UID_REGEX = /^[a-zA-Z0-9_-]{6,}$/;
+
+/** Shared default attendance key used when a caller omits subjectId. */
+export const DEFAULT_SUBJECT_ID = "DAILY";
 
 /**
  * Validates and normalizes a single attendance record input.
@@ -45,9 +48,10 @@ export function validateAttendanceInput(input: unknown): AttendanceRecordInput {
     errors.push({ field: "date", message: "Date must be a valid YYYY-MM-DD date." });
   }
 
-  if (!record.subjectId || typeof record.subjectId !== "string" || record.subjectId.trim().length === 0) {
-    errors.push({ field: "subjectId", message: "Subject ID is required." });
-  }
+  // subjectId is optional - default to "DAILY" if not provided or empty
+  const subjectId = typeof record.subjectId === "string" && record.subjectId.trim().length > 0
+    ? record.subjectId.trim()
+    : DEFAULT_SUBJECT_ID;
 
   if (!record.status || !ATTENDANCE_STATUSES.includes(record.status as AttendanceStatus)) {
     errors.push({
@@ -72,7 +76,7 @@ export function validateAttendanceInput(input: unknown): AttendanceRecordInput {
   return {
     studentUid: record.studentUid as string,
     date: record.date as string,
-    subjectId: (record.subjectId as string).trim(),
+    subjectId,
     status: record.status as AttendanceStatus,
     markedBy: record.markedBy as string,
     classGroupId: record.classGroupId ? String(record.classGroupId) : undefined,

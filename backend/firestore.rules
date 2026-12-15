@@ -210,19 +210,6 @@ service cloud.firestore {
     }
 
     // ------------------------------------------------------------------
-    // subjects - subject records
-    // ------------------------------------------------------------------
-    match /subjects/{subjectId} {
-      allow read: if isPrincipal()
-                  || (isTeacher() && teacherHasTrade(resource.data.tradeId));
-      // Create/update/deactivate are audited trusted-backend operations
-      // only (clients must not write audit entries); Admin bypass unaffected.
-      allow create: if false;
-      allow update: if false;
-      allow delete: if false;
-    }
-
-    // ------------------------------------------------------------------
     // trades - trade records (readable by every active user for reference)
     // Create/update intentionally go through the trusted backend only:
     // both operations write audit_logs, and audit integrity requires that

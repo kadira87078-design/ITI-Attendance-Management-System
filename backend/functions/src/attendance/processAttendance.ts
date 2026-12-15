@@ -22,6 +22,7 @@ import {
   validateAttendanceInput,
   AttendanceRecordInput,
   AttendanceStatus,
+  DEFAULT_SUBJECT_ID,
 } from "./validateAttendance";
 import { hasDuplicateAttendance } from "./preventDuplicates";
 
@@ -91,18 +92,19 @@ export const processAttendance = onCall<ProcessAttendanceRequest>(
     const today = new Date().toISOString().slice(0, 10);
 
     for (const record of validated) {
+      const subjectId = record.subjectId || DEFAULT_SUBJECT_ID;
       const duplicate = await hasDuplicateAttendance({
         studentUid: record.studentUid,
         date: record.date,
-        subjectId: record.subjectId,
+        subjectId,
       });
 
       if (duplicate) {
         skipped.push({
           studentUid: record.studentUid,
           date: record.date,
-          subjectId: record.subjectId,
-          reason: "Attendance record already exists for this student, date and subject.",
+          subjectId,
+          reason: "Attendance record already exists for this student and date.",
         });
         continue;
       }
@@ -111,7 +113,7 @@ export const processAttendance = onCall<ProcessAttendanceRequest>(
       batch.set(docRef, {
         studentUid: record.studentUid,
         date: record.date,
-        subjectId: record.subjectId,
+        subjectId,
         status: record.status,
         markedBy: record.markedBy,
         classGroupId: record.classGroupId ?? null,
@@ -123,7 +125,7 @@ export const processAttendance = onCall<ProcessAttendanceRequest>(
       processed.push({
         studentUid: record.studentUid,
         date: record.date,
-        subjectId: record.subjectId,
+        subjectId,
         status: record.status,
         recordId: docRef.id,
         duplicate: false,

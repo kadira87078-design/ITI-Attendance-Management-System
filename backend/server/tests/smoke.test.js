@@ -53,4 +53,53 @@ describeSmoke("backend HTTP smoke (BACKEND_SMOKE_URL set)", () => {
     assert.equal(res.status, 204);
     assert.equal(res.headers.get("access-control-allow-origin"), "http://127.0.0.1:5173");
   });
+
+  for (const name of ["createSubject", "listSubjects", "updateSubject", "deactivateSubject"]) {
+    it(`removed function ${name} is 404 NOT_FOUND`, async () => {
+      const res = await fetch(`${BASE}/call/${name}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ data: {} }),
+      });
+      assert.equal(res.status, 404);
+      const body = await res.json();
+      assert.deepEqual(body, {
+        error: { status: "NOT_FOUND", message: "Function not found." },
+      });
+    });
+  }
+});
+
+// In-process checks: run even when BACKEND_SMOKE_URL is not set. No Firestore
+// access happens because dispatch rejects unknown handlers before auth.
+describe("removed subject functions (in-process dispatch)", () => {
+  const { dispatch } = require("../server");
+  const { handlers } = require("../src/handlers");
+  const REMOVED = ["createSubject", "listSubjects", "updateSubject", "deactivateSubject"];
+
+  for (const name of REMOVED) {
+    it(`${name} is not registered and dispatch returns 404 NOT_FOUND`, async () => {
+      assert.equal(Object.prototype.hasOwnProperty.call(handlers, name), false);
+
+      let statusCode = null;
+      let payload = null;
+      const res = {
+        status(code) {
+          statusCode = code;
+          return this;
+        },
+        json(body) {
+          payload = body;
+          return this;
+        },
+      };
+
+      await dispatch({ method: "POST", headers: {}, body: { data: {} } }, res, name);
+
+      assert.equal(statusCode, 404);
+      assert.deepEqual(payload, {
+        error: { status: "NOT_FOUND", message: "Function not found." },
+      });
+    });
+  }
 });

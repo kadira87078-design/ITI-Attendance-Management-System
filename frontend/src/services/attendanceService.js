@@ -44,7 +44,6 @@ const mapRecord = (record) => ({
   date: recordDate(record),
   status: fromAttendanceStatus(record.status),
   backendStatus: record.status,
-  subjectId: record.subjectId || '',
   markedBy: record.markedBy || '',
   classGroupId: record.classGroupId || null,
   notes: record.notes || ''
