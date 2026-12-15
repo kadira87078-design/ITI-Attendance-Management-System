@@ -1,0 +1,10 @@
+{
+  "headerScanRows": 20,
+  "aliases": {
+    "machine user id": ["Badge No", "Badge Number"],
+    "student name": ["Employee Name"],
+    "attendance date": ["Day"],
+    "punch time": ["Moment"],
+    "direction": ["Kind"]
+  }
+}

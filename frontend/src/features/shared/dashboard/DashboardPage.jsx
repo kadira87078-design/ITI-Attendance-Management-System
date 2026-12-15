@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AlertTriangle, CalendarDays, CheckCircle2, ClipboardList, GraduationCap } from 'lucide-react';
 import { useAuth } from '../../../app/providers/AuthProvider';
@@ -6,6 +6,8 @@ import { useHolidays } from '../../../contexts/HolidayContext';
 import { useRequests } from '../../../contexts/RequestContext';
 import { useNotifications } from '../../../contexts/NotificationContext';
 import { attendanceService } from '../../../services/attendanceService';
+import { toStudentAttendanceRows } from '../../../services/attendanceRecord';
+import { DataTable } from '../../../components/common/DataTable';
 import { reportService } from '../../../services/reportService';
 import { studentService } from '../../../services/studentService';
 import { StatCard } from '../../../components/common/StatCard';
@@ -39,9 +41,13 @@ export const DashboardPage = () => {
   const [topBottom, setTopBottom] = useState({ top5: [], bottom5: [] });
   const [watchlist, setWatchlist] = useState([]);
   const [last7, setLast7] = useState([]);
+  const [liveRecords, setLiveRecords] = useState([]);
+  const [liveError, setLiveError] = useState('');
+  const [liveReady, setLiveReady] = useState(false);
 
   const today = todayKey();
   const isStudent = user?.role === 'student';
+  const studentUid = isStudent ? user?.studentId || user?.uid || '' : '';
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -101,6 +107,49 @@ export const DashboardPage = () => {
     load();
   }, [load]);
 
+  // Latest load() for the realtime subscription below (which must not become
+  // a dependency of the subscribe effect and resubscribe on every reload).
+  const loadRef = useRef(load);
+  useEffect(() => {
+    loadRef.current = load;
+  }, [load]);
+
+  // Phase 4: one realtime listener for the signed-in student's own records.
+  // New/updated Excel-sync writes appear here without a manual refresh.
+  useEffect(() => {
+    if (!isStudent || !studentUid) return undefined;
+    setLiveReady(false);
+    setLiveError('');
+    let isFirstSnapshot = true;
+    const unsubscribe = attendanceService.subscribeToStudentRecords(
+      studentUid,
+      (records) => {
+        setLiveRecords(
+          toStudentAttendanceRows(records, {
+            studentUid,
+            fallbackName: user?.name || '',
+            limit: 10
+          })
+        );
+        setLiveReady(true);
+        // The table above updates from this listener directly; refresh the
+        // one-shot KPI/month aggregates too so the whole dashboard reflects
+        // newly synced records without a manual reload. The initial snapshot
+        // is skipped because load() already ran on mount.
+        if (isFirstSnapshot) {
+          isFirstSnapshot = false;
+        } else if (loadRef.current) {
+          loadRef.current();
+        }
+      },
+      (err) => {
+        setLiveError(err.message || 'Could not load your attendance records.');
+        setLiveReady(true);
+      }
+    );
+    return unsubscribe;
+  }, [isStudent, studentUid, user?.name]);
+
   const pendingRequests = useMemo(
     () => requests.filter((r) => r.status === REQUEST_STATUSES.PENDING),
     [requests]
@@ -147,6 +196,32 @@ export const DashboardPage = () => {
 
   const donutPresent = summary?.percent ?? 0;
   const selectedIsHoliday = isHoliday(selected);
+
+  const attendanceColumns = [
+    {
+      key: 'studentName',
+      label: 'Student Name',
+      sortable: true,
+      render: (row) => (
+        <span style={{ fontWeight: 600, color: 'var(--navy)' }}>
+          {row.studentName || user?.name || '—'}
+        </span>
+      )
+    },
+    {
+      key: 'date',
+      label: 'Date',
+      sortable: true,
+      render: (row) => fmtDate(row.date)
+    },
+    { key: 'inLabel', label: 'In Time' },
+    { key: 'outLabel', label: 'Out Time' },
+    {
+      key: 'status',
+      label: 'Status',
+      render: (row) => <StatusPill status={row.status} />
+    }
+  ];
 
   const hbRow = (t) => (
     <div key={t.code} className="hbar-row">
@@ -257,6 +332,27 @@ export const DashboardPage = () => {
               </div>
             )}
           </div>
+        </div>
+      )}
+
+      {isStudent && (
+        <div className="card" style={{ padding: '18px 20px', marginTop: 16 }}>
+          <h3 className="section-title">My attendance records</h3>
+          <p className="section-sub">Latest synced attendance · updates automatically</p>
+          {liveError && (
+            <div className="error-banner" role="alert">
+              {liveError}
+            </div>
+          )}
+          {!liveReady ? (
+            <Loader label="Loading attendance…" />
+          ) : (
+            <DataTable
+              columns={attendanceColumns}
+              rows={liveRecords}
+              emptyMessage="No attendance records yet."
+            />
+          )}
         </div>
       )}
 

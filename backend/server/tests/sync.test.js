@@ -1,0 +1,1230 @@
+"use strict";
+
+/**
+ * Tests for the Excel/eSSL attendance sync endpoint.
+ *
+ * The real processor (validate -> map student -> preserve manual -> atomic
+ * create -> audit) runs against an in-memory Firestore-compatible fake, so no
+ * emulator, credentials or production data are involved. The fake implements
+ * only the operations the sync code uses: collection/doc/get/create,
+ * where(field == value).limit(n).get(), and create() already-exists semantics.
+ */
+
+process.env.FIRESTORE_EMULATOR_HOST =
+  process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8080";
+
+const { describe, it, beforeEach } = require("node:test");
+const assert = require("node:assert/strict");
+
+const { HttpError } = require("../src/authz");
+const {
+  createSyncAttendanceHandler,
+  createPreviewSyncMappingHandler,
+  previewStudentMapping,
+  processSyncBatch,
+  authenticateSyncDevice,
+  resolveStudent,
+  validateSyncRecord,
+  sha256Hex,
+  attendanceDocId,
+  MAX_RECORDS_PER_BATCH,
+} = require("../src/attendanceSync");
+
+// ---------------------------------------------------------------------------
+// Minimal in-memory Firestore fake
+// ---------------------------------------------------------------------------
+
+function clone(value) {
+  if (value instanceof Date) return new Date(value.getTime());
+  return structuredClone(value);
+}
+
+class FakeDocRef {
+  constructor(store, id) {
+    this.store = store;
+    this.id = id;
+  }
+
+  async get() {
+    const exists = this.store.docs.has(this.id);
+    return {
+      id: this.id,
+      exists,
+      data: () => (exists ? clone(this.store.docs.get(this.id)) : undefined),
+      ref: this,
+    };
+  }
+
+  async create(data) {
+    if (this.store.docs.has(this.id)) {
+      const err = new Error(`Document already exists: ${this.id}`);
+      err.code = 6;
+      throw err;
+    }
+    this.store.docs.set(this.id, clone(data));
+  }
+
+  async set(data) {
+    this.store.docs.set(this.id, clone(data));
+  }
+
+  async update(data) {
+    if (!this.store.docs.has(this.id)) {
+      const err = new Error(`Document not found: ${this.id}`);
+      err.code = 5;
+      throw err;
+    }
+    const current = this.store.docs.get(this.id);
+    this.store.docs.set(this.id, clone({ ...current, ...data }));
+  }
+}
+
+class FakeQuery {
+  constructor(store, filters, max) {
+    this.store = store;
+    this.filters = filters;
+    this.max = max;
+  }
+
+  where(field, op, value) {
+    assert.equal(op, "==", "fake supports only equality filters");
+    return new FakeQuery(this.store, [...this.filters, { field, value }], this.max);
+  }
+
+  limit(n) {
+    return new FakeQuery(this.store, this.filters, n);
+  }
+
+  async get() {
+    const docs = [];
+    for (const [id, data] of this.store.docs.entries()) {
+      const matches = this.filters.every(({ field, value }) => data[field] === value);
+      if (!matches) continue;
+      docs.push({
+        id,
+        exists: true,
+        data: () => clone(data),
+        ref: new FakeDocRef(this.store, id),
+      });
+      if (this.max && docs.length >= this.max) break;
+    }
+    return {
+      empty: docs.length === 0,
+      size: docs.length,
+      docs,
+    };
+  }
+}
+
+class FakeCollection {
+  constructor(store) {
+    this.store = store;
+  }
+
+  doc(id) {
+    return new FakeDocRef(this.store, id);
+  }
+
+  where(field, op, value) {
+    return new FakeQuery(this.store, [{ field, value }], null);
+  }
+}
+
+class FakeDb {
+  constructor() {
+    this.collections = new Map();
+  }
+
+  collection(name) {
+    if (!this.collections.has(name)) {
+      this.collections.set(name, { docs: new Map() });
+    }
+    return new FakeCollection(this.collections.get(name));
+  }
+
+  seed(name, id, data) {
+    this.collection(name).doc(id).set(data);
+  }
+
+  read(name, id) {
+    const collection = this.collections.get(name);
+    if (!collection || !collection.docs.has(id)) return undefined;
+    return clone(collection.docs.get(id));
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Fixtures
+// ---------------------------------------------------------------------------
+
+const DEVICE_ID = "sync-pc-1";
+const DEVICE_KEY = "test-sync-key-not-a-real-secret";
+const KEY_HASH = sha256Hex(DEVICE_KEY);
+
+const STUDENT_A = "studentA0001";
+const STUDENT_B = "studentB0002";
+const STUDENT_INACTIVE = "studentInactive3";
+
+function seedBase(db) {
+  db.seed("device_registrations", DEVICE_ID, {
+    name: "College Attendance PC",
+    isActive: true,
+    purpose: "EXCEL_SYNC",
+    deviceKeyHash: KEY_HASH,
+  });
+
+  db.seed("students", STUDENT_A, {
+    uid: STUDENT_A,
+    name: "Aarav Sharma",
+    rollNumber: "ITI2024001",
+    deviceUserId: "ESSL-1001",
+    classGroupId: "BATCH-1",
+    status: "ACTIVE",
+  });
+
+  db.seed("students", STUDENT_B, {
+    uid: STUDENT_B,
+    name: "Diya Patel",
+    rollNumber: "ITI2024002",
+    deviceUserId: null,
+    classGroupId: "BATCH-2",
+    status: "ACTIVE",
+  });
+
+  db.seed("students", STUDENT_INACTIVE, {
+    uid: STUDENT_INACTIVE,
+    name: "Inactive Student",
+    rollNumber: "ITI2099",
+    deviceUserId: "ESSL-2000",
+    status: "INACTIVE",
+  });
+}
+
+function makeCtx({ deviceId, key, records }) {
+  return {
+    req: { headers: { "x-sync-device-id": deviceId, "x-sync-key": key } },
+    data: { records },
+    hasBearerToken: false,
+  };
+}
+
+async function run(handler, records, key = DEVICE_KEY) {
+  return handler(makeCtx({ deviceId: DEVICE_ID, key, records }));
+}
+
+function validRow(overrides = {}) {
+  return {
+    machineUserId: "ESSL-1001",
+    studentName: "Ignored Name",
+    date: "2026-12-01",
+    inTime: "09:02",
+    outTime: "16:45",
+    rowId: "row-1",
+    ...overrides,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Validation
+// ---------------------------------------------------------------------------
+
+describe("validateSyncRecord", () => {
+  it("accepts a valid row and normalizes times/status", () => {
+    const result = validateSyncRecord(validRow());
+    assert.equal(result.ok, true);
+    assert.equal(result.value.machineUserId, "ESSL-1001");
+    assert.equal(result.value.status, "PRESENT");
+    assert.equal(result.value.inTime, "09:02:00");
+    assert.equal(result.value.outTime, "16:45:00");
+    assert.equal(result.value.subjectId, null);
+  });
+
+  it("accepts an explicit ABSENT row with no times", () => {
+    const result = validateSyncRecord(
+      validRow({ status: "absent", inTime: "", outTime: "" }),
+    );
+    assert.equal(result.ok, true);
+    assert.equal(result.value.status, "ABSENT");
+    assert.equal(result.value.inTime, null);
+  });
+
+  it("rejects invalid dates, times, ordering and missing ids", () => {
+    assert.equal(validateSyncRecord(validRow({ date: "2026-02-30" })).ok, false);
+    assert.equal(validateSyncRecord(validRow({ date: "01-12-2026" })).ok, false);
+    assert.equal(validateSyncRecord(validRow({ inTime: "25:00" })).ok, false);
+    assert.equal(validateSyncRecord(validRow({ inTime: "9am" })).ok, false);
+    assert.equal(validateSyncRecord(validRow({ outTime: "08:00" })).ok, false);
+    assert.equal(validateSyncRecord(validRow({ machineUserId: "" })).ok, false);
+    assert.equal(validateSyncRecord(validRow({ inTime: "", status: "" })).ok, false);
+    assert.equal(validateSyncRecord(validRow({ status: "MAYBE" })).ok, false);
+    assert.equal(
+      validateSyncRecord(validRow({ status: "ABSENT", inTime: "09:00" })).ok,
+      false,
+    );
+    assert.equal(
+      validateSyncRecord(validRow({ status: "ABSENT", inTime: "", outTime: "16:00" })).ok,
+      false,
+    );
+    assert.equal(
+      validateSyncRecord(validRow({ status: "PRESENT", inTime: "" })).ok,
+      false,
+    );
+  });
+
+  it("rejects unsafe subject ids", () => {
+    assert.equal(validateSyncRecord(validRow({ subjectId: "A/B" })).ok, false);
+    assert.equal(validateSyncRecord(validRow({ subjectId: "SUB-1" })).ok, true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Authentication
+// ---------------------------------------------------------------------------
+
+describe("authenticateSyncDevice", () => {
+  let db;
+  beforeEach(() => {
+    db = new FakeDb();
+    seedBase(db);
+  });
+
+  it("accepts the registered device with the correct key", async () => {
+    const device = await authenticateSyncDevice(
+      makeCtx({ deviceId: DEVICE_ID, key: DEVICE_KEY, records: [] }),
+      db,
+      { HttpError },
+    );
+    assert.equal(device.deviceId, DEVICE_ID);
+  });
+
+  it("trims surrounding whitespace from presented credentials", async () => {
+    const device = await authenticateSyncDevice(
+      makeCtx({
+        deviceId: `  ${DEVICE_ID}  `,
+        key: `  ${DEVICE_KEY}  `,
+        records: [],
+      }),
+      db,
+      { HttpError },
+    );
+    assert.equal(device.deviceId, DEVICE_ID);
+  });
+
+  it("rejects missing, unknown, wrong-key, wrong-purpose and inactive devices", async () => {
+    await assert.rejects(
+      authenticateSyncDevice(makeCtx({ deviceId: "", key: "", records: [] }), db, {
+        HttpError,
+      }),
+      (err) => err.code === "unauthenticated",
+    );
+    await assert.rejects(
+      authenticateSyncDevice(
+        makeCtx({ deviceId: "nope", key: DEVICE_KEY, records: [] }),
+        db,
+        { HttpError },
+      ),
+      (err) => err.code === "unauthenticated",
+    );
+    await assert.rejects(
+      authenticateSyncDevice(
+        makeCtx({ deviceId: DEVICE_ID, key: "wrong", records: [] }),
+        db,
+        { HttpError },
+      ),
+      (err) => err.code === "unauthenticated",
+    );
+
+    db.seed("device_registrations", "wrong-purpose", {
+      isActive: true,
+      purpose: "RFID_READER",
+      deviceKeyHash: KEY_HASH,
+    });
+    await assert.rejects(
+      authenticateSyncDevice(
+        makeCtx({ deviceId: "wrong-purpose", key: DEVICE_KEY, records: [] }),
+        db,
+        { HttpError },
+      ),
+      (err) => err.code === "permission-denied",
+    );
+
+    db.seed("device_registrations", "inactive", {
+      isActive: false,
+      purpose: "EXCEL_SYNC",
+      deviceKeyHash: KEY_HASH,
+    });
+    await assert.rejects(
+      authenticateSyncDevice(
+        makeCtx({ deviceId: "inactive", key: DEVICE_KEY, records: [] }),
+        db,
+        { HttpError },
+      ),
+      (err) => err.code === "permission-denied",
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Processing
+// ---------------------------------------------------------------------------
+
+describe("syncAttendance handler", () => {
+  let db;
+  let handler;
+  let audits;
+
+  beforeEach(() => {
+    db = new FakeDb();
+    seedBase(db);
+    audits = [];
+    handler = createSyncAttendanceHandler({
+      db,
+      audit: async (entry) => audits.push(entry),
+      HttpError,
+      now: () => new Date("2026-12-05T10:00:00.000Z"),
+      newBatchId: () => "batch-test-1",
+    });
+  });
+
+  it("maps by deviceUserId and writes the existing attendance schema", async () => {
+    const result = await run(handler, [validRow()]);
+
+    assert.equal(result.success, true);
+    assert.equal(result.batchId, "batch-test-1");
+    assert.equal(result.received, 1);
+    assert.equal(result.synced, 1);
+    assert.equal(result.results[0].status, "synced");
+
+    const docId = attendanceDocId(STUDENT_A, "2026-12-01", null);
+    assert.equal(result.results[0].attendanceRecordId, docId);
+
+    const written = db.read("attendance_records", docId);
+    assert.equal(written.studentUid, STUDENT_A);
+    assert.equal(written.studentName, "Aarav Sharma");
+    assert.equal(written.machineUserId, "ESSL-1001");
+    assert.equal(written.date, "2026-12-01");
+    assert.equal(written.subjectId, null);
+    assert.equal(written.status, "PRESENT");
+    assert.equal(written.source, "MACHINE");
+    assert.equal(written.ingestion, "EXCEL_SYNC");
+    assert.equal(written.deviceId, DEVICE_ID);
+    assert.equal(written.markedBy, `device:${DEVICE_ID}`);
+    assert.equal(written.checkInTime, "09:02:00");
+    assert.equal(written.checkOutTime, "16:45:00");
+    assert.equal(written.classGroupId, "BATCH-1");
+    assert.equal(written.syncBatchId, "batch-test-1");
+    assert.ok(written.createdAt instanceof Date);
+    assert.equal(audits.length, 1);
+    assert.equal(audits[0].details.result, "EXCEL_SYNC");
+  });
+
+  it("falls back to the unique roll number and never matches by name", async () => {
+    const byRoll = await run(handler, [
+      validRow({
+        machineUserId: "iti2024002",
+        studentName: "Aarav Sharma",
+        date: "2026-12-02",
+      }),
+    ]);
+    assert.equal(byRoll.synced, 1);
+    assert.equal(byRoll.results[0].studentUid, STUDENT_B);
+
+    const byNameOnly = await run(handler, [
+      validRow({
+        machineUserId: "AaravSharma",
+        studentName: "Aarav Sharma",
+        date: "2026-12-03",
+      }),
+    ]);
+    assert.equal(byNameOnly.unknownStudents, 1);
+    assert.equal(
+      db.read(
+        "attendance_records",
+        attendanceDocId("AaravSharma", "2026-12-03", null),
+      ),
+      undefined,
+    );
+  });
+
+  it("reports unknown, ambiguous, inactive and invalid rows without stopping the batch", async () => {
+    db.seed("students", "dup1", {
+      name: "Dup One",
+      status: "ACTIVE",
+      deviceUserId: "DUP-1",
+      rollNumber: "D1",
+    });
+    db.seed("students", "dup2", {
+      name: "Dup Two",
+      status: "ACTIVE",
+      deviceUserId: "DUP-1",
+      rollNumber: "D2",
+    });
+
+    const result = await run(handler, [
+      validRow(),
+      validRow({ machineUserId: "ESSL-9999", date: "2026-12-02" }),
+      validRow({ machineUserId: "DUP-1", date: "2026-12-02" }),
+      validRow({ machineUserId: "ESSL-2000", date: "2026-12-02" }),
+      validRow({ date: "bad-date", rowId: "bad" }),
+      validRow({ machineUserId: "ITI2024002", date: "2026-12-02", rowId: "good-2" }),
+    ]);
+
+    assert.equal(result.received, 6);
+    assert.equal(result.synced, 2);
+    assert.equal(result.unknownStudents, 1);
+    assert.equal(result.ambiguousStudents, 1);
+    assert.equal(result.inactiveStudents, 1);
+    assert.equal(result.invalid, 1);
+
+    const statuses = result.results.map((entry) => entry.status);
+    assert.deepEqual(statuses, [
+      "synced",
+      "unknown_student",
+      "ambiguous_student",
+      "inactive_student",
+      "invalid",
+      "synced",
+    ]);
+  });
+
+  it("de-duplicates within a batch and across repeated runs", async () => {
+    const batch = await run(handler, [
+      validRow(),
+      validRow({ rowId: "row-1-copy" }),
+    ]);
+    assert.equal(batch.synced, 1);
+    assert.equal(batch.duplicates, 1);
+
+    const again = await run(handler, [validRow()]);
+    assert.equal(again.synced, 0);
+    assert.equal(again.duplicates, 1);
+    assert.equal(again.results[0].status, "duplicate");
+
+    const docId = attendanceDocId(STUDENT_A, "2026-12-01", null);
+    assert.equal(db.read("attendance_records", docId).syncBatchId, "batch-test-1");
+  });
+
+  it("preserves manually marked attendance and never overwrites it", async () => {
+    const docId = attendanceDocId(STUDENT_A, "2026-12-01", null);
+    db.seed("attendance_records", docId, {
+      studentUid: STUDENT_A,
+      date: "2026-12-01",
+      subjectId: null,
+      status: "LATE",
+      markedBy: "teacher-uid",
+      notes: "Marked by teacher",
+    });
+
+    const result = await run(handler, [validRow()]);
+    assert.equal(result.synced, 0);
+    assert.equal(result.manualConflicts, 1);
+    assert.equal(result.results[0].status, "manual_conflict");
+
+    const preserved = db.read("attendance_records", docId);
+    assert.equal(preserved.status, "LATE");
+    assert.equal(preserved.markedBy, "teacher-uid");
+    assert.equal(preserved.notes, "Marked by teacher");
+    assert.equal(preserved.source, undefined);
+  });
+
+  it("treats an existing machine record as a duplicate (not a conflict)", async () => {
+    const docId = attendanceDocId(STUDENT_B, "2026-12-02", null);
+    db.seed("attendance_records", docId, {
+      studentUid: STUDENT_B,
+      date: "2026-12-02",
+      status: "PRESENT",
+      source: "MACHINE",
+    });
+
+    const result = await run(handler, [
+      validRow({ machineUserId: "ITI2024002", date: "2026-12-02" }),
+    ]);
+    assert.equal(result.duplicates, 1);
+    assert.equal(result.manualConflicts, 0);
+  });
+
+  it("supports subjects and explicit statuses", async () => {
+    const result = await run(handler, [
+      validRow({ subjectId: "SUB-1", status: "HALF_DAY", outTime: "12:30" }),
+    ]);
+    assert.equal(result.synced, 1);
+    const docId = attendanceDocId(STUDENT_A, "2026-12-01", "SUB-1");
+    const written = db.read("attendance_records", docId);
+    assert.equal(written.subjectId, "SUB-1");
+    assert.equal(written.status, "HALF_DAY");
+    assert.equal(written.checkOutTime, "12:30:00");
+  });
+
+  it("rejects missing, empty and oversized batches", async () => {
+    await assert.rejects(handler(makeCtx({ deviceId: DEVICE_ID, key: DEVICE_KEY, records: [] })), {
+      code: "invalid-argument",
+    });
+    const tooMany = Array.from({ length: MAX_RECORDS_PER_BATCH + 1 }, () => validRow());
+    await assert.rejects(run(handler, tooMany), { code: "invalid-argument" });
+  });
+
+  it("rejects unauthenticated callers before touching attendance", async () => {
+    await assert.rejects(
+      handler(makeCtx({ deviceId: DEVICE_ID, key: "wrong", records: [validRow()] })),
+      (err) => err.code === "unauthenticated",
+    );
+    assert.equal(db.read("attendance_records", attendanceDocId(STUDENT_A, "2026-12-01", null)), undefined);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Phase 2: multi-punch processing
+// ---------------------------------------------------------------------------
+
+describe("validateSyncRecord (multi-punch)", () => {
+  it("sorts, de-duplicates and derives check-in/check-out from punches", () => {
+    const result = validateSyncRecord({
+      machineUserId: "ESSL-1001",
+      date: "2026-12-01",
+      punches: ["16:45", "09:02", "09:02", "12:30"],
+      rowId: "multi-1",
+    });
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.value.punches, ["09:02:00", "12:30:00", "16:45:00"]);
+    assert.equal(result.value.punchCount, 3);
+    assert.equal(result.value.inTime, "09:02:00");
+    assert.equal(result.value.outTime, "16:45:00");
+    assert.equal(result.value.status, "PRESENT");
+  });
+
+  it("keeps a single punch as check-in without inventing a check-out", () => {
+    const result = validateSyncRecord({
+      machineUserId: "ESSL-1001",
+      date: "2026-12-01",
+      punches: ["09:02"],
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.value.inTime, "09:02:00");
+    assert.equal(result.value.outTime, null);
+    assert.equal(result.value.punchCount, 1);
+  });
+
+  it("accepts an empty punch list only for ABSENT", () => {
+    const absent = validateSyncRecord({
+      machineUserId: "ESSL-1001",
+      date: "2026-12-01",
+      status: "ABSENT",
+      punches: [],
+    });
+    assert.equal(absent.ok, true);
+    assert.deepEqual(absent.value.punches, []);
+    assert.equal(absent.value.punchCount, 0);
+
+    const present = validateSyncRecord({
+      machineUserId: "ESSL-1001",
+      date: "2026-12-01",
+      punches: [],
+    });
+    assert.equal(present.ok, false);
+  });
+
+  it("rejects inconsistent, malformed and oversized punch lists", () => {
+    const base = { machineUserId: "ESSL-1001", date: "2026-12-01" };
+    assert.equal(
+      validateSyncRecord({ ...base, punches: ["09:02", "16:45"], inTime: "09:00" }).ok,
+      false,
+    );
+    assert.equal(
+      validateSyncRecord({ ...base, punches: ["09:02", "16:45"], outTime: "16:00" }).ok,
+      false,
+    );
+    assert.equal(
+      validateSyncRecord({ ...base, punches: ["09:02"], outTime: "16:00" }).ok,
+      false,
+    );
+    assert.equal(
+      validateSyncRecord({ ...base, status: "ABSENT", punches: ["09:02"] }).ok,
+      false,
+    );
+    assert.equal(
+      validateSyncRecord({ ...base, punches: ["9am"] }).ok,
+      false,
+    );
+    assert.equal(validateSyncRecord({ ...base, punches: "09:02" }).ok, false);
+    assert.equal(
+      validateSyncRecord({ ...base, punches: [9.02] }).ok,
+      false,
+    );
+    assert.equal(
+      validateSyncRecord({
+        ...base,
+        punches: Array.from({ length: 65 }, (_, i) => `0${Math.floor(i / 60)}:00`),
+      }).ok,
+      false,
+    );
+  });
+});
+
+describe("syncAttendance handler (multi-punch)", () => {
+  let db;
+  let handler;
+  let audits;
+
+  beforeEach(() => {
+    db = new FakeDb();
+    seedBase(db);
+    audits = [];
+    handler = createSyncAttendanceHandler({
+      db,
+      audit: async (entry) => audits.push(entry),
+      HttpError,
+      now: () => new Date("2026-12-05T10:00:00.000Z"),
+      newBatchId: () => "batch-multi-1",
+    });
+  });
+
+  it("writes the punch history while keeping check-in/check-out as its ends", async () => {
+    const result = await run(handler, [
+      {
+        machineUserId: "ESSL-1001",
+        date: "2026-12-01",
+        inTime: "09:02",
+        outTime: "16:45",
+        punches: ["16:45", "09:02", "12:30", "12:30"],
+        rowId: "multi-1",
+      },
+    ]);
+
+    assert.equal(result.synced, 1);
+    const docId = attendanceDocId(STUDENT_A, "2026-12-01", null);
+    const written = db.read("attendance_records", docId);
+    assert.deepEqual(written.punches, ["09:02:00", "12:30:00", "16:45:00"]);
+    assert.equal(written.punchCount, 3);
+    assert.equal(written.checkInTime, "09:02:00");
+    assert.equal(written.checkOutTime, "16:45:00");
+  });
+
+  it("stores a single punch with no check-out time", async () => {
+    const result = await run(handler, [
+      {
+        machineUserId: "ESSL-1001",
+        date: "2026-12-01",
+        punches: ["09:02"],
+        rowId: "single-1",
+      },
+    ]);
+    assert.equal(result.synced, 1);
+    const written = db.read(
+      "attendance_records",
+      attendanceDocId(STUDENT_A, "2026-12-01", null),
+    );
+    assert.equal(written.checkInTime, "09:02:00");
+    assert.equal(written.checkOutTime, null);
+    assert.equal(written.punchCount, 1);
+  });
+
+  it("updates an Excel-synced record when a later upload adds punches", async () => {
+    const docId = attendanceDocId(STUDENT_A, "2026-12-01", null);
+    const createdAt = new Date("2026-12-01T00:00:00.000Z");
+    db.seed("attendance_records", docId, {
+      studentUid: STUDENT_A,
+      date: "2026-12-01",
+      subjectId: null,
+      status: "PRESENT",
+      source: "MACHINE",
+      ingestion: "EXCEL_SYNC",
+      deviceId: DEVICE_ID,
+      markedBy: `device:${DEVICE_ID}`,
+      checkInTime: "09:02:00",
+      checkOutTime: "16:45:00",
+      punches: ["09:02:00", "16:45:00"],
+      punchCount: 2,
+      createdAt,
+      updatedAt: createdAt,
+    });
+
+    const result = await run(handler, [
+      {
+        machineUserId: "ESSL-1001",
+        date: "2026-12-01",
+        punches: ["09:02", "12:30", "16:45", "17:10"],
+        rowId: "multi-update-1",
+      },
+    ]);
+
+    assert.equal(result.updated, 1);
+    assert.equal(result.synced, 0);
+    assert.equal(result.duplicates, 0);
+    assert.equal(result.results[0].status, "updated");
+
+    const written = db.read("attendance_records", docId);
+    assert.deepEqual(written.punches, [
+      "09:02:00",
+      "12:30:00",
+      "16:45:00",
+      "17:10:00",
+    ]);
+    assert.equal(written.punchCount, 4);
+    assert.equal(written.checkOutTime, "17:10:00");
+    assert.equal(written.createdAt.getTime(), createdAt.getTime());
+    assert.equal(written.updatedAt.toISOString(), "2026-12-05T10:00:00.000Z");
+    assert.equal(written.syncBatchId, "batch-multi-1");
+    assert.equal(audits.length, 1);
+    assert.equal(audits[0].details.result, "EXCEL_SYNC_UPDATE");
+    assert.equal(audits[0].details.punchCount, 4);
+  });
+
+  it("treats the same or a smaller punch set as a duplicate and never downgrades", async () => {
+    const docId = attendanceDocId(STUDENT_A, "2026-12-01", null);
+    db.seed("attendance_records", docId, {
+      studentUid: STUDENT_A,
+      date: "2026-12-01",
+      subjectId: null,
+      status: "PRESENT",
+      source: "MACHINE",
+      ingestion: "EXCEL_SYNC",
+      deviceId: DEVICE_ID,
+      checkInTime: "09:02:00",
+      checkOutTime: "16:45:00",
+      punches: ["09:02:00", "12:30:00", "16:45:00"],
+      punchCount: 3,
+      updatedAt: new Date("2026-12-02T00:00:00.000Z"),
+    });
+
+    const same = await run(handler, [
+      {
+        machineUserId: "ESSL-1001",
+        date: "2026-12-01",
+        punches: ["09:02", "12:30", "16:45"],
+        rowId: "same-1",
+      },
+    ]);
+    assert.equal(same.duplicates, 1);
+    assert.equal(same.updated, 0);
+
+    const smaller = await run(handler, [
+      {
+        machineUserId: "ESSL-1001",
+        date: "2026-12-01",
+        punches: ["09:02", "16:45"],
+        rowId: "smaller-1",
+      },
+    ]);
+    assert.equal(smaller.duplicates, 1);
+    assert.equal(smaller.updated, 0);
+
+    const written = db.read("attendance_records", docId);
+    assert.equal(written.punchCount, 3);
+    assert.equal(written.checkOutTime, "16:45:00");
+    assert.equal(
+      written.updatedAt.toISOString(),
+      "2026-12-02T00:00:00.000Z",
+    );
+  });
+
+  it("never updates manually marked attendance, even with new punches", async () => {
+    const docId = attendanceDocId(STUDENT_A, "2026-12-01", null);
+    db.seed("attendance_records", docId, {
+      studentUid: STUDENT_A,
+      date: "2026-12-01",
+      status: "LATE",
+      markedBy: "teacher-uid",
+      notes: "Manual",
+      createdAt: new Date("2026-12-01T00:00:00.000Z"),
+    });
+
+    const result = await run(handler, [
+      {
+        machineUserId: "ESSL-1001",
+        date: "2026-12-01",
+        punches: ["09:02", "12:30", "16:45"],
+        rowId: "manual-1",
+      },
+    ]);
+    assert.equal(result.manualConflicts, 1);
+    assert.equal(result.updated, 0);
+
+    const written = db.read("attendance_records", docId);
+    assert.equal(written.status, "LATE");
+    assert.equal(written.markedBy, "teacher-uid");
+    assert.equal(written.punches, undefined);
+  });
+
+  it("does not update RFID or other machine records", async () => {
+    const docId = attendanceDocId(STUDENT_A, "2026-12-01", null);
+    db.seed("attendance_records", docId, {
+      studentUid: STUDENT_A,
+      date: "2026-12-01",
+      status: "PRESENT",
+      source: "RFID",
+      checkInTime: "09:00:00",
+      checkOutTime: "16:00:00",
+      updatedAt: new Date("2026-12-02T00:00:00.000Z"),
+    });
+
+    const result = await run(handler, [
+      {
+        machineUserId: "ESSL-1001",
+        date: "2026-12-01",
+        punches: ["09:02", "12:30", "16:45"],
+        rowId: "rfid-1",
+      },
+    ]);
+    assert.equal(result.duplicates, 1);
+    assert.equal(result.updated, 0);
+    assert.equal(result.manualConflicts, 0);
+
+    const written = db.read("attendance_records", docId);
+    assert.equal(written.source, "RFID");
+    assert.equal(written.checkOutTime, "16:00:00");
+    assert.equal(written.punches, undefined);
+  });
+
+  it("de-duplicates two records for the same document inside one batch", async () => {
+    const result = await run(handler, [
+      {
+        machineUserId: "ESSL-1001",
+        date: "2026-12-01",
+        punches: ["09:02", "12:30"],
+        rowId: "batch-a",
+      },
+      {
+        machineUserId: "ESSL-1001",
+        date: "2026-12-01",
+        punches: ["09:02", "12:30", "16:45"],
+        rowId: "batch-b",
+      },
+    ]);
+    assert.equal(result.synced, 1);
+    assert.equal(result.duplicates, 1);
+    assert.equal(result.updated, 0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Direct processor (dependency-injection contract)
+// ---------------------------------------------------------------------------
+
+describe("processSyncBatch", () => {
+  it("requires an authenticated device", async () => {
+    const db = new FakeDb();
+    await assert.rejects(
+      processSyncBatch({ db, device: null, records: [validRow()] }),
+      /authenticated device/,
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Phase 3: punch direction preservation
+// ---------------------------------------------------------------------------
+
+describe("Phase 3 punch directions", () => {
+  let db;
+  let handler;
+
+  beforeEach(() => {
+    db = new FakeDb();
+    seedBase(db);
+    handler = createSyncAttendanceHandler({
+      db,
+      audit: async () => {},
+      HttpError,
+      now: () => new Date("2026-12-05T10:00:00.000Z"),
+      newBatchId: () => "batch-phase3-1",
+    });
+  });
+
+  it("validates and normalizes explicit IN/OUT directions", () => {
+    const result = validateSyncRecord(
+      validRow({
+        punches: ["09:02", "12:30", "16:45"],
+        punchDirections: { "09:02": "in", "16:45:00": "OUT" },
+      }),
+    );
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.value.punchDirections, {
+      "09:02:00": "IN",
+      "16:45:00": "OUT",
+    });
+    // Partial direction metadata is allowed; it is never invented for the
+    // punch that has no direction.
+    assert.equal(result.value.punchDirections["12:30:00"], undefined);
+  });
+
+  it("rejects unknown, mismatched, conflicting and ABSENT directions", () => {
+    const punches = ["09:02", "16:45"];
+    assert.equal(
+      validateSyncRecord(
+        validRow({ punches, punchDirections: { "10:00:00": "IN" } }),
+      ).ok,
+      false,
+    );
+    assert.equal(
+      validateSyncRecord(
+        validRow({ punches, punchDirections: { "09:02:00": "SIDEWAYS" } }),
+      ).ok,
+      false,
+    );
+    assert.equal(
+      validateSyncRecord(
+        validRow({
+          punches,
+          punchDirections: { "09:02": "IN", "09:02:00": "OUT" },
+        }),
+      ).ok,
+      false,
+    );
+    assert.equal(
+      validateSyncRecord(
+        validRow({
+          status: "ABSENT",
+          inTime: "",
+          outTime: "",
+          punches: [],
+          punchDirections: { "09:02:00": "IN" },
+        }),
+      ).ok,
+      false,
+    );
+    assert.equal(
+      validateSyncRecord(validRow({ punches, punchDirections: ["IN"] })).ok,
+      false,
+    );
+  });
+
+  it("stores directions on create and on a punch-superset update", async () => {
+    const created = await run(handler, [
+      {
+        machineUserId: "ESSL-1001",
+        date: "2026-12-01",
+        punches: ["09:02", "16:45"],
+        punchDirections: { "09:02:00": "IN", "16:45:00": "OUT" },
+        rowId: "dir-create",
+      },
+    ]);
+    assert.equal(created.synced, 1);
+    const docId = attendanceDocId(STUDENT_A, "2026-12-01", null);
+    assert.deepEqual(db.read("attendance_records", docId).punchDirections, {
+      "09:02:00": "IN",
+      "16:45:00": "OUT",
+    });
+
+    const updated = await run(handler, [
+      {
+        machineUserId: "ESSL-1001",
+        date: "2026-12-01",
+        punches: ["09:02", "12:30", "16:45"],
+        punchDirections: {
+          "09:02:00": "IN",
+          "12:30:00": "OUT",
+          "16:45:00": "IN",
+        },
+        rowId: "dir-update",
+      },
+    ]);
+    assert.equal(updated.updated, 1);
+    assert.deepEqual(db.read("attendance_records", docId).punchDirections, {
+      "09:02:00": "IN",
+      "12:30:00": "OUT",
+      "16:45:00": "IN",
+    });
+  });
+
+  it("applies a direction-only update for identical punches, then dedupes", async () => {
+    const docId = attendanceDocId(STUDENT_A, "2026-12-01", null);
+    db.seed("attendance_records", docId, {
+      studentUid: STUDENT_A,
+      date: "2026-12-01",
+      subjectId: null,
+      status: "PRESENT",
+      source: "MACHINE",
+      ingestion: "EXCEL_SYNC",
+      deviceId: DEVICE_ID,
+      checkInTime: "09:02:00",
+      checkOutTime: "16:45:00",
+      punches: ["09:02:00", "16:45:00"],
+      punchCount: 2,
+      updatedAt: new Date("2026-12-02T00:00:00.000Z"),
+    });
+
+    const record = {
+      machineUserId: "ESSL-1001",
+      date: "2026-12-01",
+      punches: ["09:02", "16:45"],
+      punchDirections: { "09:02:00": "IN", "16:45:00": "OUT" },
+      rowId: "dir-only",
+    };
+    const first = await run(handler, [record]);
+    assert.equal(first.updated, 1);
+    assert.equal(first.duplicates, 0);
+    const written = db.read("attendance_records", docId);
+    assert.deepEqual(written.punches, ["09:02:00", "16:45:00"]);
+    assert.deepEqual(written.punchDirections, {
+      "09:02:00": "IN",
+      "16:45:00": "OUT",
+    });
+
+    const replay = await run(handler, [record]);
+    assert.equal(replay.duplicates, 1);
+    assert.equal(replay.updated, 0);
+  });
+
+  it("never applies punch directions to manual attendance", async () => {
+    const docId = attendanceDocId(STUDENT_A, "2026-12-01", null);
+    db.seed("attendance_records", docId, {
+      studentUid: STUDENT_A,
+      date: "2026-12-01",
+      status: "LATE",
+      markedBy: "teacher-uid",
+      notes: "Manual",
+      createdAt: new Date("2026-12-01T00:00:00.000Z"),
+    });
+
+    const result = await run(handler, [
+      {
+        machineUserId: "ESSL-1001",
+        date: "2026-12-01",
+        punches: ["09:02", "12:30", "16:45"],
+        punchDirections: { "09:02:00": "IN", "16:45:00": "OUT" },
+        rowId: "dir-manual",
+      },
+    ]);
+    assert.equal(result.manualConflicts, 1);
+    assert.equal(result.updated, 0);
+    const written = db.read("attendance_records", docId);
+    assert.equal(written.status, "LATE");
+    assert.equal(written.punchDirections, undefined);
+    assert.equal(written.punches, undefined);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Phase 3: mapping resolution and read-only preview
+// ---------------------------------------------------------------------------
+
+describe("Phase 3 student mapping preview", () => {
+  let db;
+  beforeEach(() => {
+    db = new FakeDb();
+    seedBase(db);
+  });
+
+  it("detects cross-field and duplicate-roll ambiguity", async () => {
+    // STUDENT_B has rollNumber ITI2024002 (deviceUserId null). This other
+    // student claims that same value as a deviceUserId, so the uppercased
+    // machine id resolves to two different students.
+    db.seed("students", "studentEdge", {
+      uid: "studentEdge",
+      name: "Edge",
+      rollNumber: "EDGE-1",
+      deviceUserId: "ITI2024002",
+      status: "ACTIVE",
+    });
+    const crossField = await resolveStudent(db, "ITI2024002");
+    assert.equal(crossField.status, "ambiguous_student");
+    assert.equal(crossField.field, "deviceUserId/rollNumber");
+
+    db.seed("students", "dupRoll1", {
+      name: "Dup Roll One",
+      rollNumber: "DUPROLL1",
+      deviceUserId: null,
+      status: "ACTIVE",
+    });
+    db.seed("students", "dupRoll2", {
+      name: "Dup Roll Two",
+      rollNumber: "DUPROLL1",
+      deviceUserId: null,
+      status: "ACTIVE",
+    });
+    const dupRoll = await resolveStudent(db, "duproll1");
+    assert.equal(dupRoll.status, "ambiguous_student");
+    assert.equal(dupRoll.field, "rollNumber");
+  });
+
+  it("previews matched/unmatched/ambiguous/inactive/invalid read-only", async () => {
+    db.seed("students", "studentEdge", {
+      uid: "studentEdge",
+      name: "Edge",
+      rollNumber: "EDGE-1",
+      deviceUserId: "ITI2024002",
+      status: "ACTIVE",
+    });
+    const beforeA = db.read("students", STUDENT_A);
+
+    const preview = await previewStudentMapping({
+      db,
+      machineUserIds: [
+        "ESSL-1001", // deviceUserId -> STUDENT_A
+        "iti2024002", // lowercase device miss, roll -> STUDENT_B
+        "ESSL-9999", // unknown
+        "ESSL-2000", // inactive student
+        "ITI2024002", // cross-field ambiguous
+        "BAD ID!", // invalid characters (space and '!')
+        "ESSL-1001", // duplicate input, ignored
+      ],
+    });
+
+    assert.equal(preview.success, true);
+    assert.equal(preview.total, 6);
+    assert.equal(preview.ignoredDuplicates, 1);
+    assert.deepEqual(preview.summary, {
+      matched: 2,
+      unmatched: 1,
+      ambiguous: 1,
+      inactive: 1,
+      invalid: 1,
+    });
+    const byId = Object.fromEntries(
+      preview.results.map((entry) => [entry.machineUserId, entry]),
+    );
+    assert.equal(byId["ESSL-1001"].status, "matched");
+    assert.equal(byId["ESSL-1001"].field, "deviceUserId");
+    assert.equal(byId["ESSL-1001"].studentUid, STUDENT_A);
+    assert.equal(byId["iti2024002"].status, "matched");
+    assert.equal(byId["iti2024002"].field, "rollNumber");
+    assert.equal(byId["ESSL-9999"].status, "unknown_student");
+    assert.equal(byId["ESSL-2000"].status, "inactive");
+    assert.equal(byId["ITI2024002"].status, "ambiguous_student");
+    assert.equal(byId["BAD ID!"].status, "invalid");
+
+    // Read-only: nothing was written and student records are untouched.
+    assert.deepEqual(db.read("students", STUDENT_A), beforeA);
+    assert.equal(
+      db.read(
+        "attendance_records",
+        attendanceDocId(STUDENT_A, "2026-12-01", null),
+      ),
+      undefined,
+    );
+  });
+
+  it("preview rejects bad input and requires device authentication", async () => {
+    await assert.rejects(
+      previewStudentMapping({ db, machineUserIds: [] }),
+      (err) => err.code === "invalid-argument",
+    );
+    await assert.rejects(
+      previewStudentMapping({ db, machineUserIds: ["ok", 42] }),
+      (err) => err.code === "invalid-argument",
+    );
+    await assert.rejects(
+      previewStudentMapping({
+        db,
+        machineUserIds: Array.from({ length: 1001 }, (_, i) => `ID-${i}`),
+      }),
+      (err) => err.code === "invalid-argument",
+    );
+
+    const previewHandler = createPreviewSyncMappingHandler({ db, HttpError });
+    const ctx = (key) => ({
+      req: {
+        headers: { "x-sync-device-id": DEVICE_ID, "x-sync-key": key },
+      },
+      data: { machineUserIds: ["ESSL-1001"] },
+      hasBearerToken: false,
+    });
+    await assert.rejects(
+      previewHandler(ctx("wrong-key")),
+      (err) => err.code === "unauthenticated",
+    );
+    const ok = await previewHandler(ctx(DEVICE_KEY));
+    assert.equal(ok.success, true);
+    assert.equal(ok.summary.matched, 1);
+  });
+});

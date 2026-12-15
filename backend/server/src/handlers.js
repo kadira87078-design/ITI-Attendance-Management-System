@@ -28,6 +28,10 @@ const {
 } = require("./authz");
 const { logAudit, AuditAction } = require("./audit");
 const {
+  createSyncAttendanceHandler,
+  createPreviewSyncMappingHandler,
+} = require("./attendanceSync");
+const {
   getTeacherScope,
   hasTeacherScope,
   matchesTeacherScope,
@@ -3600,6 +3604,20 @@ async function updateTeacher(ctx) {
   };
 }
 
+// Excel/eSSL attendance sync. The handler is built with the Admin SDK handle
+// and the existing audit logger; see src/attendanceSync.js for the logic.
+const syncAttendance = createSyncAttendanceHandler({
+  db: adminDb,
+  audit: logAudit,
+  HttpError,
+});
+
+// Read-only machine-id mapping preview for the sync program's --mapping-report.
+const previewSyncMapping = createPreviewSyncMappingHandler({
+  db: adminDb,
+  HttpError,
+});
+
 // Re-exported so server.js can resolve callers without importing authz twice.
 module.exports = {
   handlers: null, // populated below
@@ -3641,6 +3659,8 @@ module.exports = {
   authenticateDevice,
   receiveRfidEvent,
   processMachineAttendance,
+  syncAttendance,
+  previewSyncMapping,
 };
 
 // The frontend bulk-import service calls this endpoint `importStudents`
@@ -3680,6 +3700,8 @@ module.exports.handlers = {
   authenticateDevice,
   receiveRfidEvent,
   processMachineAttendance,
+  syncAttendance,
+  previewSyncMapping,
   healthCheck,
 };
 

@@ -1,6 +1,7 @@
-import { collection, getDocs, query, where } from 'firebase/firestore';
+import { collection, getDocs, onSnapshot, query, where } from 'firebase/firestore';
 import { db } from '../firebase/client';
 import { getSessionRole, getSessionUid } from '../firebase/session';
+import { normalizeAttendanceRecord, summarizeDayTimes } from './attendanceRecord';
 import {
   eachDayOfMonth,
   isFixedHoliday,
@@ -30,25 +31,9 @@ const aggregateRecords = (records) => {
   }, null);
 };
 
-const recordDate = (record) => {
-  if (typeof record.date === 'string') return record.date;
-  if (record.date?.toDate) {
-    return record.date.toDate().toISOString().slice(0, 10);
-  }
-  return '';
-};
-
-const mapRecord = (record) => ({
-  id: record.id,
-  studentUid: record.studentUid,
-  date: recordDate(record),
-  status: fromAttendanceStatus(record.status),
-  backendStatus: record.status,
-  subjectId: record.subjectId || '',
-  markedBy: record.markedBy || '',
-  classGroupId: record.classGroupId || null,
-  notes: record.notes || ''
-});
+// Mapping/display normalization (including checkIn/checkOut times) lives in
+// attendanceRecord.js so it stays unit-testable without Firebase.
+const mapRecord = (record) => normalizeAttendanceRecord(record);
 
 const fetchStudentRecords = async (studentUid) => {
   try {
@@ -102,15 +87,18 @@ const fetchRangeRecords = async (start, end) => {
   }
 };
 
-const rowFor = (student, date, status) => ({
-  ...student,
-  date,
-  status: status || 'No record',
-  inTime: null,
-  outTime: null,
-  inLabel: '—',
-  outLabel: '—'
-});
+const rowFor = (student, date, status, dayRecords = []) => {
+  const times = summarizeDayTimes(dayRecords);
+  return {
+    ...student,
+    date,
+    status: status || 'No record',
+    inTime: times.inTime,
+    outTime: times.outTime,
+    inLabel: times.inLabel,
+    outLabel: times.outLabel
+  };
+};
 
 const groupByStudent = (records) => {
   const byStudent = new Map();
@@ -125,6 +113,42 @@ export const attendanceService = {
   /** Raw records for one student (rules allow owner, principal and teacher). */
   async getStudentRecords(studentUid) {
     return fetchStudentRecords(studentUid);
+  },
+
+  /**
+   * Realtime subscription to one student's attendance_records documents.
+   * Firestore rules only allow a student to read their own records, so the
+   * requested uid must be the signed-in user's uid; anything else is
+   * rejected locally before subscribing. Returns the unsubscribe function.
+   * This is the ONLY attendance listener in the app: callers must not add
+   * polling or a second listener for the same student.
+   */
+  subscribeToStudentRecords(studentUid, onData, onError) {
+    const sessionUid = getSessionUid();
+    if (!studentUid || !sessionUid || studentUid !== sessionUid) {
+      const err = new Error('You can only subscribe to your own attendance records.');
+      err.code = 'permission-denied';
+      if (onError) onError(normalizeError(err, 'Could not subscribe to attendance records.'));
+      return () => {};
+    }
+    const recordsQuery = query(
+      collection(db, 'attendance_records'),
+      where('studentUid', '==', studentUid)
+    );
+    return onSnapshot(
+      recordsQuery,
+      (snapshot) => {
+        const records = snapshot.docs
+          .map((docSnap) => mapRecord({ id: docSnap.id, ...docSnap.data() }))
+          .filter((record) => record.studentUid === studentUid);
+        if (onData) onData(records);
+      },
+      (err) => {
+        if (onError) {
+          onError(normalizeError(err, 'Could not subscribe to attendance records.'));
+        }
+      }
+    );
   },
 
   /** Raw records for a date range, or the signed-in student's own records. */
@@ -154,7 +178,7 @@ export const attendanceService = {
       }
       const records = await fetchStudentDateRecords(uid, key);
       const status = aggregateRecords(records) || (isOffDay(key, extraHolidays) ? 'Holiday' : null);
-      return [rowFor(student, key, status)];
+      return [rowFor(student, key, status, records)];
     }
 
     const [students, records] = await Promise.all([
@@ -165,23 +189,29 @@ export const attendanceService = {
     const byStudent = groupByStudent(records);
 
     return students.map((student) => {
+      const dayRecords = byStudent.get(student.uid) || [];
       const status =
-        aggregateRecords(byStudent.get(student.uid) || []) ||
+        aggregateRecords(dayRecords) ||
         (isOffDay(key, extraHolidays) ? 'Holiday' : null);
-      return rowFor(student, key, status);
+      return rowFor(student, key, status, dayRecords);
     });
   },
 
   async getStudentDay(student, key, extraHolidays = []) {
     const records = await fetchStudentDateRecords(student.uid, key);
     const status = aggregateRecords(records) || (isOffDay(key, extraHolidays) ? 'Holiday' : null);
+    const times = summarizeDayTimes(records);
     return {
       studentId: student.id,
       roll: student.rollNumber,
+      studentName: student.name || records[0]?.studentName || '',
       date: key,
       status: status || 'No record',
-      inTime: null,
-      outTime: null
+      inTime: times.inTime,
+      outTime: times.outTime,
+      inLabel: times.inLabel,
+      outLabel: times.outLabel,
+      recorded: records.length > 0
     };
   },
 
@@ -205,11 +235,14 @@ export const attendanceService = {
         const status =
           aggregateRecords(dayRecords) ||
           (isOffDay(day, extraHolidays) ? 'Holiday' : 'No record');
+        const times = summarizeDayTimes(dayRecords);
         return {
           date: day,
           status,
-          inTime: null,
-          outTime: null,
+          inTime: times.inTime,
+          outTime: times.outTime,
+          inLabel: times.inLabel,
+          outLabel: times.outLabel,
           recorded: dayRecords.length > 0
         };
       });

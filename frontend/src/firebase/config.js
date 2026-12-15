@@ -26,7 +26,11 @@ export const emulatorPorts = {
 };
 
 // The backend emulator project is fixed by the running Emulator Suite.
-export const EMULATOR_PROJECT_ID = 'iti-attendance-system-dd901';
+// Local development sets VITE_FIREBASE_EMULATOR_PROJECT_ID (e.g. demo-iti in
+// frontend/.env.local) to match the `--project` the Emulator Suite was
+// started with; the previous fixed id remains the default for compatibility.
+export const EMULATOR_PROJECT_ID =
+  envValue(env.VITE_FIREBASE_EMULATOR_PROJECT_ID) || 'iti-attendance-system-dd901';
 
 const projectId = useEmulators
   ? EMULATOR_PROJECT_ID

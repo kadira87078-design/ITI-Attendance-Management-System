@@ -13,6 +13,7 @@ import { Calendar } from '../../../components/common/Calendar';
 import { StatusPill } from '../../../components/common/StatusPill';
 import { Button } from '../../../components/common/Button';
 import { Loader } from '../../../components/common/Loader';
+import { DataTable } from '../../../components/common/DataTable';
 import { fmtDate, todayKey } from '../../../utils/dateUtils';
 import { downloadCsv, INSTITUTE } from '../../../utils/csv';
 
@@ -103,8 +104,13 @@ export const StudentDetailPage = () => {
       `Roll: ${student.rollNumber} · Trade: ${student.tradeId}`,
       ''
     ];
-    const cols = ['Date', 'Status'];
-    const body = monthData.days.map((d) => [d.date, d.status]);
+    const cols = ['Date', 'Status', 'In Time', 'Out Time'];
+    const body = monthData.days.map((d) => [
+      d.date,
+      d.status,
+      d.inLabel || '—',
+      d.outLabel || '—'
+    ]);
     downloadCsv(`attendance-${student.rollNumber}-${monthRef.slice(0, 7)}.csv`, [
       ...header,
       cols,
@@ -135,6 +141,54 @@ export const StudentDetailPage = () => {
   }
 
   const percent = monthData?.percent ?? 0;
+
+  const dayTimes = dayRecord ? (
+    <div className="kv-grid" style={{ marginTop: 4 }}>
+      <div className="kv">
+        <div className="k">In Time</div>
+        <div className="v">{dayRecord.inLabel || '—'}</div>
+      </div>
+      <div className="kv">
+        <div className="k">Out Time</div>
+        <div className="v">{dayRecord.outLabel || '—'}</div>
+      </div>
+    </div>
+  ) : null;
+
+  const monthColumns = [
+    {
+      key: 'studentName',
+      label: 'Student Name',
+      sortable: true,
+      render: (row) => (
+        <span style={{ fontWeight: 600, color: 'var(--navy)' }}>{row.studentName || '—'}</span>
+      )
+    },
+    {
+      key: 'date',
+      label: 'Date',
+      sortable: true,
+      render: (row) => fmtDate(row.date)
+    },
+    { key: 'inLabel', label: 'In Time' },
+    { key: 'outLabel', label: 'Out Time' },
+    {
+      key: 'status',
+      label: 'Status',
+      render: (row) => <StatusPill status={row.status} />
+    }
+  ];
+
+  const monthRows = (monthData?.days || [])
+    .filter((d) => d.recorded)
+    .map((d) => ({
+      id: d.date,
+      studentName: student.name,
+      date: d.date,
+      inLabel: d.inLabel || '—',
+      outLabel: d.outLabel || '—',
+      status: d.status
+    }));
 
   return (
     <div>
@@ -282,11 +336,15 @@ export const StudentDetailPage = () => {
               ) : dayRecord.status === 'Absent' ? (
                 <p style={{ color: 'var(--muted)', margin: 0 }}>Marked absent for this day.</p>
               ) : dayRecord.status === 'Late' ? (
-                <p style={{ color: 'var(--muted)', margin: 0 }}>Marked late by the attendance device or staff.</p>
+                <>
+                  <p style={{ color: 'var(--muted)', margin: 0 }}>Marked late by the attendance device or staff.</p>
+                  {dayTimes}
+                </>
               ) : dayRecord.status === 'Present' ? (
-                <p style={{ color: 'var(--muted)', margin: 0 }}>
-                  Present. The backend does not store in/out clock times for this record.
-                </p>
+                <>
+                  <p style={{ color: 'var(--muted)', margin: 0 }}>Present.</p>
+                  {dayTimes}
+                </>
               ) : (
                 <p style={{ color: 'var(--muted)', margin: 0 }}>No attendance record for this date.</p>
               )}
@@ -298,6 +356,16 @@ export const StudentDetailPage = () => {
             <p style={{ color: 'var(--muted)' }}>No record for this date.</p>
           )}
         </div>
+      </div>
+
+      <div className="card" style={{ padding: '20px 22px', marginTop: 16 }}>
+        <h3 className="section-title">Attendance this month</h3>
+        <p className="section-sub">Recorded days with in/out times</p>
+        <DataTable
+          columns={monthColumns}
+          rows={monthRows}
+          emptyMessage="No attendance records this month."
+        />
       </div>
     </div>
   );
