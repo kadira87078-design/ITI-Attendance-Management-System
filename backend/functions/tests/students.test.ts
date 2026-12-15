@@ -10,6 +10,7 @@ jest.mock("../src/utils/admin", () => ({
     setCustomUserClaims: jest.fn(),
     deleteUser: jest.fn(),
     updateUser: jest.fn(),
+    getUserByEmail: jest.fn(),
   },
   adminDb: {
     collection: jest.fn(),
@@ -30,6 +31,7 @@ const mockedAuth = adminAuth as unknown as {
   setCustomUserClaims: jest.Mock;
   deleteUser: jest.Mock;
   updateUser: jest.Mock;
+  getUserByEmail: jest.Mock;
 };
 const mockedDb = adminDb as unknown as {
   collection: jest.Mock;
@@ -217,6 +219,9 @@ beforeEach(() => {
   mockedAuth.setCustomUserClaims.mockResolvedValue(undefined);
   mockedAuth.deleteUser.mockResolvedValue(undefined);
   mockedAuth.updateUser.mockResolvedValue(undefined);
+  mockedAuth.getUserByEmail.mockImplementation(() =>
+    Promise.reject(Object.assign(new Error("not found"), { code: "auth/user-not-found" })),
+  );
 });
 
 describe("Students - Cloud Functions", () => {
@@ -248,7 +253,16 @@ describe("Students - Cloud Functions", () => {
       seedStudent("student-9", { rollNumber: "S1234" });
       await expect(
         createStudent.run(
-          requestWith({ name: "A", tradeId: "TRADE1", batchId: "BATCH1", rollNumber: "S1234" }),
+          requestWith({
+            name: "A",
+            tradeId: "TRADE1",
+            batchId: "BATCH1",
+            rollNumber: "S1234",
+            email: "a@b.com",
+            username: "abc",
+            password: "Sup3rSecret!",
+            confirmPassword: "Sup3rSecret!",
+          }),
         ),
       ).rejects.toThrow("A student with roll number S1234 already exists.");
     });
@@ -261,6 +275,10 @@ describe("Students - Cloud Functions", () => {
           tradeId: "TRADE1",
           batchId: "BATCH1",
           rollNumber: "S1234",
+          email: "test.student@example.edu",
+          username: "test.student",
+          password: "Sup3rSecret!",
+          confirmPassword: "Sup3rSecret!",
           status: "ACTIVE",
         }),
       );
@@ -268,6 +286,14 @@ describe("Students - Cloud Functions", () => {
       expect(result.rollNumber).toBe("S1234");
       expect(result.status).toBe("ACTIVE");
       expect(result.name).toBe("Test Student");
+      expect(result.email).toBe("test.student@example.edu");
+      expect(result.username).toBe("test.student");
+      expect(mockedAuth.createUser).toHaveBeenCalledWith(
+        expect.objectContaining({
+          email: "test.student@example.edu",
+          password: "Sup3rSecret!",
+        }),
+      );
       expect(mockedAuth.setCustomUserClaims).toHaveBeenCalledWith("student-1", {
         role: "STUDENT",
       });
@@ -277,6 +303,158 @@ describe("Students - Cloud Functions", () => {
           targetUid: "student-1",
         }),
       );
+    });
+
+    it("rejects missing email", async () => {
+      await expect(
+        createStudent.run(
+          requestWith({
+            name: "A",
+            tradeId: "TRADE1",
+            batchId: "BATCH1",
+            rollNumber: "S1234",
+            username: "abc",
+            password: "Sup3rSecret!",
+            confirmPassword: "Sup3rSecret!",
+          }),
+        ),
+      ).rejects.toThrow("A valid email is required.");
+    });
+
+    it("rejects invalid email", async () => {
+      await expect(
+        createStudent.run(
+          requestWith({
+            name: "A",
+            tradeId: "TRADE1",
+            batchId: "BATCH1",
+            rollNumber: "S1234",
+            email: "not-an-email",
+            username: "abc",
+            password: "Sup3rSecret!",
+            confirmPassword: "Sup3rSecret!",
+          }),
+        ),
+      ).rejects.toThrow("A valid email is required.");
+    });
+
+    it("rejects duplicate email", async () => {
+      mockedAuth.getUserByEmail.mockResolvedValue({ uid: "existing" } as any);
+      await expect(
+        createStudent.run(
+          requestWith({
+            name: "A",
+            tradeId: "TRADE1",
+            batchId: "BATCH1",
+            rollNumber: "S1234",
+            email: "dup@iti.edu",
+            username: "abc",
+            password: "Sup3rSecret!",
+            confirmPassword: "Sup3rSecret!",
+          }),
+        ),
+      ).rejects.toThrow("already exists");
+    });
+
+    it("rejects missing username", async () => {
+      await expect(
+        createStudent.run(
+          requestWith({
+            name: "A",
+            tradeId: "TRADE1",
+            batchId: "BATCH1",
+            rollNumber: "S1234",
+            email: "a@b.com",
+            password: "Sup3rSecret!",
+            confirmPassword: "Sup3rSecret!",
+          }),
+        ),
+      ).rejects.toThrow("Username is required.");
+    });
+
+    it("rejects invalid username", async () => {
+      await expect(
+        createStudent.run(
+          requestWith({
+            name: "A",
+            tradeId: "TRADE1",
+            batchId: "BATCH1",
+            rollNumber: "S1234",
+            email: "a@b.com",
+            username: "IN",
+            password: "Sup3rSecret!",
+            confirmPassword: "Sup3rSecret!",
+          }),
+        ),
+      ).rejects.toThrow("Username must be 3-32 characters");
+    });
+
+    it("rejects duplicate username", async () => {
+      usersData = { uid: "existing-1", username: "abc", role: "TEACHER", status: "ACTIVE" };
+      await expect(
+        createStudent.run(
+          requestWith({
+            name: "A",
+            tradeId: "TRADE1",
+            batchId: "BATCH1",
+            rollNumber: "S1234",
+            email: "a@b.com",
+            username: "abc",
+            password: "Sup3rSecret!",
+            confirmPassword: "Sup3rSecret!",
+          }),
+        ),
+      ).rejects.toThrow('Username "abc" is already taken');
+    });
+
+    it("rejects missing password", async () => {
+      await expect(
+        createStudent.run(
+          requestWith({
+            name: "A",
+            tradeId: "TRADE1",
+            batchId: "BATCH1",
+            rollNumber: "S1234",
+            email: "a@b.com",
+            username: "abc",
+            confirmPassword: "Sup3rSecret!",
+          }),
+        ),
+      ).rejects.toThrow("Password is required.");
+    });
+
+    it("rejects password mismatch", async () => {
+      await expect(
+        createStudent.run(
+          requestWith({
+            name: "A",
+            tradeId: "TRADE1",
+            batchId: "BATCH1",
+            rollNumber: "S1234",
+            email: "a@b.com",
+            username: "abc",
+            password: "Sup3rSecret!",
+            confirmPassword: "Different1!",
+          }),
+        ),
+      ).rejects.toThrow("Password and confirm password must match.");
+    });
+
+    it("rejects a password shorter than Firebase's minimum", async () => {
+      await expect(
+        createStudent.run(
+          requestWith({
+            name: "A",
+            tradeId: "TRADE1",
+            batchId: "BATCH1",
+            rollNumber: "S1234",
+            email: "a@b.com",
+            username: "abc",
+            password: "short",
+            confirmPassword: "short",
+          }),
+        ),
+      ).rejects.toThrow("Password must be at least 6 characters.");
     });
   });
 

@@ -16,6 +16,7 @@ import { Input, Select } from '../../../components/common/Input';
 import { Loader } from '../../../components/common/Loader';
 import { todayKey } from '../../../utils/dateUtils';
 import { downloadCsv, INSTITUTE } from '../../../utils/csv';
+import { buildCredentialText } from '../../../utils/credentials';
 import {
   buildImportPreview,
   buildImportTemplateRows,
@@ -33,7 +34,10 @@ const emptyValues = {
   batchId: '',
   rollNumber: '',
   status: 'Active',
+  email: '',
   username: '',
+  password: '',
+  confirmPassword: '',
   phone: '',
   address: '',
   dateOfBirth: '',
@@ -74,6 +78,11 @@ export const StudentsPage = () => {
   const [deleteHard, setDeleteHard] = useState(false);
   const [formError, setFormError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  // Credentials for the immediate post-creation confirmation only. The
+  // password is held in component memory, never persisted, and cleared when
+  // the dialog closes or the page unmounts.
+  const [createdCredentials, setCreatedCredentials] = useState(null);
+  const [copyState, setCopyState] = useState('idle');
   const [showImport, setShowImport] = useState(false);
   const [importPreview, setImportPreview] = useState(null);
   const [importResults, setImportResults] = useState(null);
@@ -290,6 +299,13 @@ export const StudentsPage = () => {
     if (!form.tradeId) return setFormError('Select a trade.');
     if (!form.batchId) return setFormError('Select a batch. Create a batch first if none exist.');
     if (!form.rollNumber.trim()) return setFormError('Roll number is required.');
+    if (!editing) {
+      if (!form.email.trim()) return setFormError('Email is required.');
+      if (!form.username.trim()) return setFormError('Username is required.');
+      if (!form.password) return setFormError('Password is required.');
+      if (form.password.length < 6) return setFormError('Password must be at least 6 characters.');
+      if (form.password !== form.confirmPassword) return setFormError('Passwords do not match.');
+    }
 
     setSubmitting(true);
     try {
@@ -303,15 +319,17 @@ export const StudentsPage = () => {
         );
       } else {
         const result = await studentService.createStudent(form);
-        setNotice(
-          [
-            `Student created. Login email: ${result.email}.`,
-            'The backend does not return the temporary password; use “Forgot password” on the sign-in page to set one.',
-            result.profileWarning
-          ]
-            .filter(Boolean)
-            .join(' ')
-        );
+        setCreatedCredentials({
+          name: result.name || form.name,
+          email: result.email || form.email,
+          username: result.username || form.username,
+          password: form.password,
+          profileWarning: result.profileWarning || ''
+        });
+        // Clear the password from form state as soon as the account exists;
+        // it is only displayed in the transient confirmation dialog below.
+        setForm(emptyValues);
+        setNotice('');
       }
       setShowForm(false);
       load();
@@ -319,6 +337,22 @@ export const StudentsPage = () => {
       setFormError(err.message || 'Could not save the student.');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const closeCredentials = () => {
+    setCreatedCredentials(null);
+    setCopyState('idle');
+  };
+
+  const copyCredentials = async () => {
+    if (!createdCredentials) return;
+    const text = buildCredentialText(createdCredentials);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopyState('copied');
+    } catch {
+      setCopyState('failed');
     }
   };
 
@@ -787,11 +821,11 @@ export const StudentsPage = () => {
         </div>
         <div className="form-row">
           <Input
-            label="Username (optional)"
+            label="Username"
             name="username"
             value={form.username}
             onChange={(e) => setForm({ ...form, username: e.target.value.toLowerCase() })}
-            placeholder="e.g. s9601 (derived from roll if blank)"
+            placeholder="e.g. s9601"
           />
           <Input
             label="Phone (optional)"
@@ -801,6 +835,41 @@ export const StudentsPage = () => {
             placeholder="Phone number"
           />
         </div>
+        {!editing && (
+          <>
+            <div className="form-row">
+              <Input
+                label="Email"
+                name="email"
+                value={form.email}
+                onChange={(e) => setForm({ ...form, email: e.target.value })}
+                placeholder="student@example.edu"
+              />
+            </div>
+            <div className="form-row">
+              <Input
+                label="Password"
+                name="password"
+                type="password"
+                autoComplete="new-password"
+                value={form.password}
+                onChange={(e) => setForm({ ...form, password: e.target.value })}
+                placeholder="Initial password (at least 6 characters)"
+              />
+            </div>
+            <div className="form-row">
+              <Input
+                label="Confirm password"
+                name="confirmPassword"
+                type="password"
+                autoComplete="new-password"
+                value={form.confirmPassword}
+                onChange={(e) => setForm({ ...form, confirmPassword: e.target.value })}
+                placeholder="Confirm password"
+              />
+            </div>
+          </>
+        )}
         <div className="form-row">
           <Input
             label="Date of birth (optional)"
@@ -847,10 +916,86 @@ export const StudentsPage = () => {
           </p>
         ) : (
           <p style={{ color: 'var(--muted)', fontSize: 12.5, margin: 0 }}>
-            The backend generates the login email from the roll number
-            (student-&lt;roll&gt;@iti.edu) and returns it after creation. The temporary password is
-            not returned; use “Forgot password” to set one.
+            The login email and username are entered when the account is created.
+            The password entered here is used for the Firebase Auth account.
           </p>
+        )}
+      </Modal>
+
+      <Modal
+        open={!!createdCredentials}
+        onClose={closeCredentials}
+        title="Student account created"
+        footer={
+          <>
+            <Button onClick={copyCredentials}>
+              {copyState === 'copied' ? 'Copied' : 'Copy credentials'}
+            </Button>
+            <Button variant="primary" onClick={closeCredentials}>
+              Done
+            </Button>
+          </>
+        }
+      >
+        {createdCredentials && (
+          <div>
+            <p style={{ marginTop: 0 }}>
+              <strong>{createdCredentials.name}</strong> can now sign in with either the email
+              address or the username below.
+            </p>
+            <div
+              style={{
+                border: '1px solid var(--border, #d9dee7)',
+                borderRadius: 10,
+                padding: '12px 14px',
+                display: 'grid',
+                gap: 8
+              }}
+            >
+              {[
+                ['Name', createdCredentials.name],
+                ['Email', createdCredentials.email],
+                ['Username', createdCredentials.username],
+                ['Password', createdCredentials.password]
+              ].map(([label, value]) => (
+                <div
+                  key={label}
+                  style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}
+                >
+                  <span style={{ color: 'var(--muted)' }}>{label}</span>
+                  <strong
+                    style={{
+                      textAlign: 'right',
+                      wordBreak: 'break-all',
+                      fontFamily: label === 'Password' ? 'monospace' : 'inherit'
+                    }}
+                  >
+                    {value}
+                  </strong>
+                </div>
+              ))}
+            </div>
+            <p style={{ color: '#b45309', fontSize: 12.5, marginBottom: 0 }}>
+              This password is shown only once and is not stored in the database or in browser
+              storage. Give these details to the student now; closing this dialog clears them from
+              memory.
+            </p>
+            {copyState === 'copied' && (
+              <p role="status" style={{ fontSize: 12.5, marginBottom: 0 }}>
+                Copied to clipboard.
+              </p>
+            )}
+            {copyState === 'failed' && (
+              <p role="alert" style={{ fontSize: 12.5, marginBottom: 0 }}>
+                Could not copy automatically. Select the text above and copy it manually.
+              </p>
+            )}
+            {createdCredentials.profileWarning && (
+              <div className="error-banner" role="alert" style={{ marginTop: 10, marginBottom: 0 }}>
+                {createdCredentials.profileWarning}
+              </div>
+            )}
+          </div>
         )}
       </Modal>
 

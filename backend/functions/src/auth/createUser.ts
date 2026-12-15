@@ -39,11 +39,13 @@ export interface CreateUserRequest {
   name: string;
   role: string;
   status?: string;
+  username?: string;
 }
 
 export interface CreateUserResponse {
   uid: string;
   email: string;
+  username: string;
   name: string;
   role: Role;
   status: string;
@@ -51,6 +53,7 @@ export interface CreateUserResponse {
 }
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const USERNAME_REGEX = /^[a-z0-9._-]{3,32}$/;
 const DEFAULT_TEMP_PASSWORD_LENGTH = 12;
 
 /**
@@ -84,7 +87,7 @@ export const createUser = onCall<CreateUserRequest>(
     // 2. Validate input. Never trust frontend-supplied roles beyond the
     //    allowed set; PRINCIPAL creation is blocked here.
     // ------------------------------------------------------------------
-    const { email, name, role, status } = request.data;
+    const { email, name, role, status, username } = request.data;
 
     if (!email || typeof email !== "string" || !EMAIL_REGEX.test(email)) {
       throw new HttpsError("invalid-argument", "A valid email is required.");
@@ -145,6 +148,33 @@ export const createUser = onCall<CreateUserRequest>(
     }
 
     // ------------------------------------------------------------------
+    // Resolve the username: explicit, or default to the email local part.
+    // ------------------------------------------------------------------
+    let normalizedUsername: string;
+    if (username === undefined || username === null || String(username).trim() === "") {
+      normalizedUsername = normalizedEmail.split("@")[0];
+    } else {
+      normalizedUsername = String(username).trim().toLowerCase();
+    }
+    if (!USERNAME_REGEX.test(normalizedUsername)) {
+      throw new HttpsError(
+        "invalid-argument",
+        "Username must be 3-32 characters using lowercase letters, numbers, dot, underscore or hyphen.",
+      );
+    }
+    const usernameSnapshot = await adminDb
+      .collection("users")
+      .where("username", "==", normalizedUsername)
+      .limit(5)
+      .get();
+    if (!usernameSnapshot.empty) {
+      throw new HttpsError(
+        "already-exists",
+        `Username "${normalizedUsername}" is already taken.`,
+      );
+    }
+
+    // ------------------------------------------------------------------
     // 4. Create the Firebase Authentication user.
     // ------------------------------------------------------------------
     const tempPassword = generateTempPassword();
@@ -177,6 +207,7 @@ export const createUser = onCall<CreateUserRequest>(
         uid: userRecord.uid,
         name: normalizedName,
         email: normalizedEmail,
+        username: normalizedUsername,
         role,
         status: userStatus,
         createdAt: now,
@@ -198,11 +229,12 @@ export const createUser = onCall<CreateUserRequest>(
       return {
         uid: userRecord.uid,
         email: normalizedEmail,
+        username: normalizedUsername,
         name: normalizedName,
         role,
         status: userStatus,
         notice:
-          "Account created. Share the temporary password with the user through a secure channel.",
+          "Account created. Use 'Forgot password' on the login page to set a password.",
       };
     } catch (err) {
       try {

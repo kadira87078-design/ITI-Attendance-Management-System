@@ -51,6 +51,10 @@ export const studentService = {
       tradeId: clean(data.tradeId),
       batchId: clean(data.batchId),
       rollNumber: clean(data.rollNumber).toUpperCase(),
+      email: clean(data.email),
+      username: clean(data.username).toLowerCase(),
+      password: clean(data.password),
+      confirmPassword: clean(data.confirmPassword),
       status: toBackendStatus(data.status || 'Active')
     };
     if (data.deviceUserId) payload.deviceUserId = clean(data.deviceUserId);

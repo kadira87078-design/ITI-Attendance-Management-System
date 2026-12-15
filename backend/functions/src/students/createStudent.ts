@@ -7,9 +7,9 @@
  *
  * Flow:
  *   1. Authorize the caller as PRINCIPAL.
- *   2. Validate input (name, trade, batch, rollNumber, deviceUserId).
+ *   2. Validate input (name, trade, batch, rollNumber, email, username, password, deviceUserId).
  *   3. Check for duplicate roll numbers.
- *   4. Create the Firebase Authentication user with a temporary password.
+ *   4. Create the Firebase Authentication user with the provided password.
  *   5. Set the custom claim `role: "STUDENT"`.
  *   6. Atomically create the students document and the authoritative
  *      users/{uid} profile required by authorization and login.
@@ -23,7 +23,6 @@
 import * as admin from "firebase-admin";
 import { onCall } from "firebase-functions/v2/https";
 import { HttpsError } from "firebase-functions/v2/https";
-import { randomBytes } from "crypto";
 import { adminAuth, adminDb } from "../utils/admin";
 import {
   isValidRole,
@@ -39,9 +38,12 @@ export interface CreateStudentRequest {
   tradeId: string;
   batchId: string;
   rollNumber: string;
+  email: string;
+  username: string;
+  password: string;
+  confirmPassword: string;
   deviceUserId?: string; // eTimeTrackLite user ID for future integration
   status?: string;
-  username?: string;
   phone?: string;
   address?: string;
   dateOfBirth?: string;
@@ -80,18 +82,6 @@ function validateDateField(value: unknown, label: string): string {
 }
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const DEFAULT_TEMP_PASSWORD_LENGTH = 12;
-
-function generateTempPassword(length = DEFAULT_TEMP_PASSWORD_LENGTH): string {
-  const charset =
-    "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%^&*";
-  const bytes = randomBytes(length);
-  let password = "";
-  for (let i = 0; i < length; i++) {
-    password += charset[bytes[i] % charset.length];
-  }
-  return password;
-}
 
 export const createStudent = onCall<CreateStudentRequest>(
   async (request): Promise<CreateStudentResponse> => {
@@ -116,9 +106,12 @@ export const createStudent = onCall<CreateStudentRequest>(
       tradeId,
       batchId,
       rollNumber,
+      email,
+      username,
+      password,
+      confirmPassword,
       deviceUserId,
       status,
-      username,
       phone,
       address,
       dateOfBirth,
@@ -146,6 +139,49 @@ export const createStudent = onCall<CreateStudentRequest>(
     }
 
     const normalizedRollNumber = rollNumber.trim().toUpperCase();
+
+    if (!email || typeof email !== "string" || !EMAIL_REGEX.test(email.trim())) {
+      throw new HttpsError("invalid-argument", "A valid email is required.");
+    }
+    const normalizedEmail = email.trim().toLowerCase();
+
+    try {
+      await adminAuth.getUserByEmail(normalizedEmail);
+      throw new HttpsError(
+        "already-exists",
+        `An account with email ${normalizedEmail} already exists.`,
+      );
+    } catch (err) {
+      if (err instanceof HttpsError) {
+        throw err;
+      }
+      const authErr = err as { code?: string };
+      if (authErr.code === "auth/user-not-found") {
+        // Email is available.
+      } else if (authErr.code === "auth/email-already-exists") {
+        throw new HttpsError(
+          "already-exists",
+          `An account with email ${normalizedEmail} already exists.`,
+        );
+      } else {
+        throw err;
+      }
+    }
+
+    if (!username || typeof username !== "string" || username.trim().length === 0) {
+      throw new HttpsError("invalid-argument", "Username is required.");
+    }
+    const normalizedUsername = username.trim().toLowerCase();
+
+    if (!password || typeof password !== "string") {
+      throw new HttpsError("invalid-argument", "Password is required.");
+    }
+    if (password.length < 6) {
+      throw new HttpsError("invalid-argument", "Password must be at least 6 characters.");
+    }
+    if (confirmPassword !== password) {
+      throw new HttpsError("invalid-argument", "Password and confirm password must match.");
+    }
 
     if (deviceUserId && typeof deviceUserId !== "string") {
       throw new HttpsError("invalid-argument", "Device user ID must be a string.");
@@ -181,16 +217,6 @@ export const createStudent = onCall<CreateStudentRequest>(
     // ------------------------------------------------------------------
     // 4. Create the Firebase Authentication user.
     // ------------------------------------------------------------------
-    // Sanitize the derived email local part: real Firebase Auth rejects
-    // rolls containing characters such as "/" or spaces. Normal rolls
-    // (alphanumeric, dash, dot, underscore) are unaffected.
-    const emailRoll =
-      normalizedRollNumber.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") ||
-      "student";
-    const normalizedUsername =
-      username !== undefined && username !== null && String(username).trim() !== ""
-        ? String(username).trim().toLowerCase()
-        : emailRoll;
     if (!USERNAME_REGEX.test(normalizedUsername)) {
       throw new HttpsError(
         "invalid-argument",
@@ -235,34 +261,13 @@ export const createStudent = onCall<CreateStudentRequest>(
         if (value.trim()) optionalFields[field] = value.trim();
       }
     }
-    // Loose phone validation (same rule as bulk import): digits, +, spaces,
-    // dashes and parentheses, with 7-15 digits in total.
-    const assertLoosePhone = (v: string, label: string) => {
-      if (!/^\+?[0-9\s\-()]+$/.test(v)) {
-        throw new HttpsError(
-          "invalid-argument",
-          `${label} must contain digits, +, spaces or dashes (7-15 digits).`,
-        );
-      }
-      const digits = v.replace(/\D/g, "");
-      if (digits.length < 7 || digits.length > 15) {
-        throw new HttpsError("invalid-argument", `${label} must contain 7-15 digits.`);
-      }
-    };
-    if (optionalFields.phone) assertLoosePhone(optionalFields.phone, "Phone");
-    if (optionalFields.parentGuardianPhone) {
-      assertLoosePhone(optionalFields.parentGuardianPhone, "Parent/guardian phone");
-    }
-    const normalizedEmail = `student-${emailRoll}@iti.edu`;
-    const tempPassword = generateTempPassword();
-
     let userRecord: admin.auth.UserRecord;
     try {
       userRecord = await adminAuth.createUser({
         email: normalizedEmail,
         emailVerified: false,
         displayName: normalizedName,
-        password: tempPassword,
+        password: password,
         disabled: false,
       });
     } catch (err) {
@@ -369,8 +374,7 @@ export const createStudent = onCall<CreateStudentRequest>(
       tradeId: tradeId.trim(),
       batchId: batchId.trim(),
       status: userStatus,
-      notice:
-        "Account created. Credential delivery is not configured; the user cannot sign in until a password reset is issued.",
+      notice: "Account created.",
     };
   },
 );

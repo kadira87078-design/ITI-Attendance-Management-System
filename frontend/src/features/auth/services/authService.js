@@ -103,7 +103,7 @@ const readUserProfile = async (firebaseUser) => {
     const student = studentSnap.data() || {};
     profile.name = student.name || profile.name;
     profile.email = student.email || profile.email;
-    profile.username = student.email || profile.username;
+    profile.username = student.username || profile.username;
     profile.roll = student.rollNumber || '';
     profile.rollNumber = student.rollNumber || '';
     profile.tradeId = student.tradeId || '';
