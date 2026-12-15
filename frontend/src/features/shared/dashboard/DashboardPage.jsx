@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AlertTriangle, CalendarDays, CheckCircle2, ClipboardList, GraduationCap } from 'lucide-react';
 import { useAuth } from '../../../app/providers/AuthProvider';
@@ -39,6 +39,13 @@ export const DashboardPage = () => {
   const [topBottom, setTopBottom] = useState({ top5: [], bottom5: [] });
   const [watchlist, setWatchlist] = useState([]);
   const [last7, setLast7] = useState([]);
+  // Column balance: measured at natural height; when the columns differ by
+  // more than ~40px on desktop the Top 5 card moves up into the left column,
+  // then both columns stretch to equal height.
+  const leftColRef = useRef(null);
+  const rightColRef = useRef(null);
+  const [top5InLeft, setTop5InLeft] = useState(false);
+  const [balanced, setBalanced] = useState(false);
 
   const today = todayKey();
   const isStudent = user?.role === 'student';
@@ -101,6 +108,23 @@ export const DashboardPage = () => {
     load();
   }, [load]);
 
+  // Re-measure only when the month (and therefore the Top/Bottom data)
+  // changes; day-to-day refreshes keep the stretch so nothing shifts.
+  useEffect(() => {
+    setBalanced(false);
+    setTop5InLeft(false);
+  }, [monthRef]);
+
+  useEffect(() => {
+    if (isStudent || loading || !summary || balanced) return;
+    if (window.innerWidth < 900) return;
+    const left = leftColRef.current?.offsetHeight || 0;
+    const right = rightColRef.current?.offsetHeight || 0;
+    if (!left || !right) return;
+    setTop5InLeft(Math.abs(right - left) > 40);
+    setBalanced(true);
+  }, [isStudent, loading, summary, tradeBars, topBottom.top5, balanced]);
+
   const pendingRequests = useMemo(
     () => requests.filter((r) => r.status === REQUEST_STATUSES.PENDING),
     [requests]
@@ -161,6 +185,34 @@ export const DashboardPage = () => {
     </div>
   );
 
+  const top5Card = (
+    <div className="card dash-card dash-order-top5">
+      <h3 className="section-title">
+        <CheckCircle2 size={16} style={{ verticalAlign: -2, color: '#138454' }} /> Top 5 trades
+      </h3>
+      <p className="section-sub">By attendance % this month</p>
+      {topBottom.top5.length ? (
+        topBottom.top5.map(hbRow)
+      ) : (
+        <p className="dash-empty">No trade data for this month yet.</p>
+      )}
+    </div>
+  );
+
+  const bottom5Card = (
+    <div className="card dash-card dash-order-bottom5">
+      <h3 className="section-title">
+        <AlertTriangle size={16} style={{ verticalAlign: -2, color: '#c33e49' }} /> Bottom 5 trades
+      </h3>
+      <p className="section-sub">By attendance % this month</p>
+      {topBottom.bottom5.length ? (
+        topBottom.bottom5.map(hbRow)
+      ) : (
+        <p className="dash-empty">No trade data for this month yet.</p>
+      )}
+    </div>
+  );
+
   return (
     <div>
       <div className="page-head">
@@ -179,7 +231,9 @@ export const DashboardPage = () => {
         </div>
       )}
 
-      {loading && <Loader label="Refreshing…" />}
+      {loading && summary && (
+        <div className="refresh-bar" role="progressbar" aria-label="Refreshing dashboard" />
+      )}
 
       {!isStudent && summary && (
         <div className="grid-kpi">
@@ -260,86 +314,136 @@ export const DashboardPage = () => {
         </div>
       )}
 
-      <div className="grid-2">
-        <div className="card">
-          <Calendar
-            monthRef={monthRef}
-            selected={selected}
-            onSelect={onSelectDay}
-            onMonthChange={onMonthChange}
-            isHoliday={isHoliday}
-            daySummary={
-              summary && !isStudent ? (
-                <div className="day-stats">
-                  <span className="ds">
-                    Present <b>{summary.present}</b>
-                  </span>
-                  <span className="ds">
-                    Absent <b>{summary.absent}</b>
-                  </span>
-                  <span className="ds">
-                    Late <b>{summary.late}</b>
-                  </span>
-                  <span className="ds">
-                    <b>{summary.percent}%</b> present
-                  </span>
-                  {selectedIsHoliday && <StatusPill status="Holiday" />}
+      {isStudent ? (
+        ownMonth ? (
+          <div className="card dash-card">
+            <Calendar
+              monthRef={monthRef}
+              selected={selected}
+              onSelect={onSelectDay}
+              onMonthChange={onMonthChange}
+              isHoliday={isHoliday}
+            />
+          </div>
+        ) : (
+          !loading && (
+            <div className="card dash-card">
+              <p className="dash-empty">No attendance record found for your account yet.</p>
+            </div>
+          )
+        )
+      ) : (
+        <div className={`grid-2 dash-grid${balanced ? ' stretched' : ''}`}>
+          <div className="dash-col" ref={leftColRef}>
+            <div className="card dash-card dash-order-cal">
+              <Calendar
+                monthRef={monthRef}
+                selected={selected}
+                onSelect={onSelectDay}
+                onMonthChange={onMonthChange}
+                isHoliday={isHoliday}
+                daySummary={
+                  summary ? (
+                    <div className="day-stats">
+                      <span className="ds">
+                        Present <b>{summary.present}</b>
+                      </span>
+                      <span className="ds">
+                        Absent <b>{summary.absent}</b>
+                      </span>
+                      <span className="ds">
+                        Late <b>{summary.late}</b>
+                      </span>
+                      <span className="ds">
+                        <b>{summary.percent}%</b> present
+                      </span>
+                      {selectedIsHoliday && <StatusPill status="Holiday" />}
+                    </div>
+                  ) : null
+                }
+              />
+            </div>
+
+            <div className="card dash-card dash-order-donut grow">
+              <h3 className="section-title">Present vs Absent vs Late</h3>
+              <p className="section-sub">{fmtDate(selected)}</p>
+              {summary && !summary.hasRecords ? (
+                <p className="dash-empty">
+                  {selectedIsHoliday
+                    ? `No data for this day — ${fmtDate(selected)} is a holiday.`
+                    : 'No data for this day.'}
+                </p>
+              ) : (
+                summary && (
+                  <div
+                    style={{
+                      flex: 1,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      justifyContent: 'center'
+                    }}
+                  >
+                    <StudentChart present={summary.present} absent={summary.absent} late={summary.late} />
+                    <div style={{ marginTop: 8 }}>
+                      <DonutLegend
+                        items={[
+                          { label: 'Present', value: summary.present, color: '#169b62' },
+                          { label: 'Absent', value: summary.absent, color: '#d94b55' },
+                          { label: 'Late', value: summary.late, color: '#e8912d' },
+                          ...(summary.leave > 0
+                            ? [{ label: 'Leave', value: summary.leave, color: '#7aa5ef' }]
+                            : [])
+                        ]}
+                      />
+                    </div>
+                  </div>
+                )
+              )}
+            </div>
+
+            {top5InLeft && top5Card}
+          </div>
+
+          <div className="dash-col" ref={rightColRef}>
+            <div className="card dash-card dash-order-trades">
+              <h3 className="section-title">Attendance % per trade</h3>
+              <p className="section-sub">For {fmtDate(selected)} · click a bar to open the trade</p>
+              {selectedIsHoliday ? (
+                <p className="dash-empty">No data for this day — holiday.</p>
+              ) : tradeBars.length === 0 ? (
+                <p className="dash-empty">No trades found yet.</p>
+              ) : (
+                <div className="chart-fill">
+                  <AttendanceChart data={tradeBars} type="bars" fill />
                 </div>
-              ) : null
-            }
-          />
-        </div>
+              )}
+            </div>
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-          <div className="card" style={{ padding: '18px 20px' }}>
-            <h3 className="section-title">Attendance % per trade</h3>
-            <p className="section-sub">For {fmtDate(selected)} · click a bar to open the trade</p>
-            <AttendanceChart data={tradeBars} type="bars" />
-          </div>
-
-          <div className="card" style={{ padding: '18px 20px' }}>
-            <h3 className="section-title">Daily attendance trend</h3>
-            <p className="section-sub">Selected month · holidays shown as gaps</p>
-            <AttendanceChart data={trend} type="line" />
-          </div>
-
-          <div className="card" style={{ padding: '18px 20px' }}>
-            <h3 className="section-title">Present vs Absent vs Late</h3>
-            <p className="section-sub">{fmtDate(selected)}</p>
-            {summary && <StudentChart present={summary.present} absent={summary.absent} late={summary.late} />}
-            {summary && (
-              <div style={{ marginTop: 8 }}>
-                <DonutLegend
-                  items={[
-                    { label: 'Present', value: summary.present, color: '#169b62' },
-                    { label: 'Absent', value: summary.absent, color: '#d94b55' },
-                    { label: 'Late', value: summary.late, color: '#e8912d' }
-                  ]}
-                />
-              </div>
-            )}
+            <div className="card dash-card dash-order-trend grow">
+              <h3 className="section-title">Daily attendance trend</h3>
+              <p className="section-sub">Selected month · Sundays and holidays shown as gaps</p>
+              {trend.length === 0 || trend.every((d) => d.percent == null) ? (
+                <p className="dash-empty">No attendance recorded this month yet.</p>
+              ) : (
+                <div className="chart-fill">
+                  <AttendanceChart data={trend} type="line" fill />
+                </div>
+              )}
+            </div>
           </div>
         </div>
-      </div>
+      )}
 
       {!isStudent && (
         <>
-          <div className="top5-grid" style={{ marginTop: 16 }}>
-            <div className="card" style={{ padding: '18px 20px' }}>
-              <h3 className="section-title">
-                <CheckCircle2 size={16} style={{ verticalAlign: -2, color: '#138454' }} /> Top 5 trades
-              </h3>
-              <p className="section-sub">By attendance % this month</p>
-              {topBottom.top5.map(hbRow)}
+          {top5InLeft ? (
+            <div style={{ marginTop: 16 }}>{bottom5Card}</div>
+          ) : (
+            <div className="top5-grid" style={{ marginTop: 16 }}>
+              {top5Card}
+              {bottom5Card}
             </div>
-            <div className="card" style={{ padding: '18px 20px' }}>
-              <h3 className="section-title">
-                <AlertTriangle size={16} style={{ verticalAlign: -2, color: '#c33e49' }} /> Bottom 5 trades
-              </h3>
-              <p className="section-sub">By attendance % this month</p>
-              {topBottom.bottom5.map(hbRow)}
-            </div>
-          </div>
+          )}
 
           <div className="card" style={{ padding: '18px 20px', marginTop: 16 }}>
             <h3 className="section-title">Low attendance watchlist</h3>

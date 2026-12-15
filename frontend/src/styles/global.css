@@ -256,6 +256,74 @@ table.tbl {
   gap: 16px;
   align-items: start;
 }
+/* Dashboard balanced columns. Scoped to the dashboard so other .grid-2
+   pages keep their start alignment; once heights are measured the
+   .stretched class makes both columns equal height. */
+.dash-grid.stretched {
+  align-items: stretch;
+}
+.dash-col {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+.dash-card {
+  display: flex;
+  flex-direction: column;
+  padding: 18px 20px;
+  min-width: 0;
+}
+.dash-card.grow {
+  flex: 1;
+}
+.chart-fill {
+  flex: 1;
+  min-height: 12.5rem;
+  display: flex;
+  flex-direction: column;
+}
+.dash-empty {
+  color: var(--muted);
+  font-size: 13px;
+  margin: 0;
+  padding: 10px 0;
+}
+/* Thin top progress bar shown while refreshing (previous data stays put). */
+.refresh-bar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  z-index: 60;
+  background: transparent;
+  overflow: hidden;
+}
+.refresh-bar::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 100%;
+  width: 38%;
+  background: var(--blue);
+  animation: refresh-slide 1.1s ease-in-out infinite;
+}
+@keyframes refresh-slide {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(280%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .refresh-bar::after {
+    animation: none;
+    width: 100%;
+  }
+}
 .grid-trades {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
@@ -1148,6 +1216,36 @@ table.tbl {
   }
   .grid-2 {
     grid-template-columns: 1fr;
+  }
+  /* Single column: flatten dashboard columns and order cards as
+     calendar, per-trade, trend, donut, top 5. */
+  .dash-grid .dash-col {
+    display: contents;
+  }
+  .dash-order-cal {
+    order: 1;
+  }
+  .dash-order-trades {
+    order: 2;
+  }
+  .dash-order-trend {
+    order: 3;
+  }
+  .dash-order-donut {
+    order: 4;
+  }
+  .dash-order-top5 {
+    order: 5;
+  }
+  .dash-order-bottom5 {
+    order: 6;
+  }
+  /* Single-column cards are content-height sized, so a percentage-height
+     chart container collapses to 0 and Recharts never renders. Give the
+     chart area a definite height at this breakpoint. */
+  .dash-grid .chart-fill {
+    flex: none;
+    height: 15rem;
   }
   .top5-grid {
     grid-template-columns: 1fr;

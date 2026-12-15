@@ -1,0 +1,108 @@
+[
+  {
+    "role": "principal",
+    "scenario": "normal",
+    "width": 768,
+    "cols": [
+      0,
+      0
+    ],
+    "diff": 0,
+    "hScroll": false,
+    "sw": 768,
+    "iw": 768,
+    "error": null
+  },
+  {
+    "role": "principal",
+    "scenario": "holiday",
+    "width": 768,
+    "cols": [
+      0,
+      0
+    ],
+    "diff": 0,
+    "hScroll": false,
+    "sw": 768,
+    "iw": 768,
+    "error": null
+  },
+  {
+    "role": "principal",
+    "scenario": "empty-month",
+    "width": 768,
+    "cols": [
+      0,
+      0
+    ],
+    "diff": 0,
+    "hScroll": false,
+    "sw": 768,
+    "iw": 768,
+    "error": null
+  },
+  {
+    "role": "student",
+    "scenario": "normal",
+    "width": 768,
+    "cols": [],
+    "diff": null,
+    "hScroll": false,
+    "sw": 768,
+    "iw": 768,
+    "error": null
+  },
+  {
+    "role": "principal",
+    "scenario": "normal",
+    "width": 390,
+    "cols": [
+      0,
+      0
+    ],
+    "diff": 0,
+    "hScroll": false,
+    "sw": 390,
+    "iw": 390,
+    "error": null
+  },
+  {
+    "role": "principal",
+    "scenario": "holiday",
+    "width": 390,
+    "cols": [
+      0,
+      0
+    ],
+    "diff": 0,
+    "hScroll": false,
+    "sw": 390,
+    "iw": 390,
+    "error": null
+  },
+  {
+    "role": "principal",
+    "scenario": "empty-month",
+    "width": 390,
+    "cols": [
+      0,
+      0
+    ],
+    "diff": 0,
+    "hScroll": false,
+    "sw": 390,
+    "iw": 390,
+    "error": null
+  },
+  {
+    "role": "student",
+    "scenario": "normal",
+    "width": 390,
+    "cols": [],
+    "diff": null,
+    "hScroll": false,
+    "sw": 390,
+    "iw": 390,
+    "error": null
+  }
+]

@@ -1,0 +1,18 @@
+[
+  {
+    "mode": "refresh",
+    "width": 1280,
+    "colsFirst": [
+      1159,
+      1159
+    ],
+    "colsAfterReload": [
+      1159,
+      1159
+    ],
+    "diffFirst": 0,
+    "diffAfter": 0,
+    "maxShiftPx": 0,
+    "hScroll": false
+  }
+]
