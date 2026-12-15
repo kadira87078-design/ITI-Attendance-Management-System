@@ -146,7 +146,10 @@ export const studentService = {
     });
   },
 
-  async deleteStudent(id) {
+  async deleteStudent(id, hard = false) {
+    if (hard) {
+      return callFunction('deleteStudent', { studentUid: id });
+    }
     return callFunction('softDeleteStudent', { studentUid: id });
   },
 

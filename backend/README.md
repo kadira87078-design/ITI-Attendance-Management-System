@@ -246,6 +246,7 @@ supplied roles are never trusted.
 | `createStudent` | Callable (onCall) | PRINCIPAL | Creates a student record with unique roll number, assigns trade and batch, stores eTimeTrackLite deviceUserId, validates capacity, and writes audit log. |
 | `getStudent` | Callable (onCall) | PRINCIPAL, TEACHER | Retrieves a student record by UID. TEACHER can read students within their assigned trade/batch; STUDENT can read only their own record. |
 | `listStudents` | Callable (onCall) | PRINCIPAL, TEACHER | Lists students with pagination and optional filters (trade, batch, status). TEACHER sees only students within their assigned trade/batch. |
+| `deleteStudent` | Callable (onCall) | PRINCIPAL | Permanently deletes a student: removes the student profile, `users/{uid}`, the Firebase Auth account (already-missing Auth user ignored), and all `attendance_records`, `device_registrations`, and `device_sessions` documents keyed by `studentUid` (deleted in chunked batches of 450); writes a `USER_DELETED` audit log. |
 | `createTeacher` | Callable (onCall) | PRINCIPAL | Creates a teacher profile with optional initial trade/batch assignment, sets TEACHER role as custom claim, and writes audit log. |
 | `listTeachers` | Callable (onCall) | PRINCIPAL | Lists all teachers with optional status filtering. |
 | `createTrade` | Callable (onCall) | PRINCIPAL | Creates a trade with code, name, full name, level, and capacity. Capacity is validated against existing student records. |

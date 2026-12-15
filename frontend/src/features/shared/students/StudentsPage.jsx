@@ -71,6 +71,7 @@ export const StudentsPage = () => {
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(emptyValues);
   const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleteHard, setDeleteHard] = useState(false);
   const [formError, setFormError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [showImport, setShowImport] = useState(false);
@@ -325,9 +326,14 @@ export const StudentsPage = () => {
     if (!deleteTarget) return;
     setSubmitting(true);
     try {
-      await studentService.deleteStudent(deleteTarget.uid);
+      await studentService.deleteStudent(deleteTarget.uid, deleteHard);
       setDeleteTarget(null);
-      setNotice(`Student ${deleteTarget.name} was soft-deleted and their sign-in account disabled.`);
+      setDeleteHard(false);
+      if (deleteHard) {
+        setNotice(`Student ${deleteTarget.name} was permanently deleted. All associated data removed.`);
+      } else {
+        setNotice(`Student ${deleteTarget.name} was soft-deleted and their sign-in account disabled.`);
+      }
       load();
     } catch (err) {
       setNotice(err.message || 'Could not delete the student.');
@@ -557,6 +563,7 @@ export const StudentsPage = () => {
                     aria-label={`Delete ${row.name}`}
                     onClick={(e) => {
                       e.stopPropagation();
+                      setDeleteHard(false);
                       setDeleteTarget(row);
                     }}
                   >
@@ -1230,11 +1237,24 @@ export const StudentsPage = () => {
 
       <Modal
         open={!!deleteTarget}
-        onClose={() => !submitting && setDeleteTarget(null)}
+        onClose={() => {
+          if (!submitting) {
+            setDeleteTarget(null);
+            setDeleteHard(false);
+          }
+        }}
         title="Delete student"
         footer={
           <>
-            <Button onClick={() => setDeleteTarget(null)} disabled={submitting}>Cancel</Button>
+            <Button
+              onClick={() => {
+                setDeleteTarget(null);
+                setDeleteHard(false);
+              }}
+              disabled={submitting}
+            >
+              Cancel
+            </Button>
             <Button variant="danger" onClick={confirmDelete} disabled={submitting}>
               <Trash2 size={14} style={{ verticalAlign: -2 }} /> {submitting ? 'Deleting…' : 'Delete'}
             </Button>
@@ -1242,8 +1262,29 @@ export const StudentsPage = () => {
         }
       >
         <p style={{ margin: 0 }}>
-          Soft-delete <strong>{deleteTarget?.name}</strong> ({deleteTarget?.rollNumber})? The record
-          is kept for audit, marked inactive, and the sign-in account is disabled.
+          <label style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <input
+              type="checkbox"
+              checked={deleteHard}
+              onChange={(e) => setDeleteHard(e.target.checked)}
+              style={{ marginRight: 8 }}
+            />
+            <span>
+              {deleteHard ? (
+                <>
+                  Permanently delete <strong>{deleteTarget?.name}</strong> ({deleteTarget?.rollNumber})?
+                  <br />
+                  <strong style={{ color: 'var(--danger)' }}>This cannot be undone.</strong> All student data,
+                  attendance records, device registrations, and the sign-in account will be removed.
+                </>
+              ) : (
+                <>
+                  Soft-delete <strong>{deleteTarget?.name}</strong> ({deleteTarget?.rollNumber})? The record
+                  is kept for audit, marked inactive, and the sign-in account is disabled.
+                </>
+              )}
+            </span>
+          </label>
         </p>
       </Modal>
     </div>

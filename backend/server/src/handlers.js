@@ -1896,6 +1896,76 @@ async function softDeleteStudent(ctx) {
   };
 }
 
+// ---------------------------------------------------------------------------
+// Hard delete (FIX: completely removes student + auth + attendance records)
+// ---------------------------------------------------------------------------
+
+async function deleteStudent(ctx) {
+  const caller = await ctx.requirePrincipal();
+  const { studentUid } = ctx.data || {};
+
+  if (!studentUid || typeof studentUid !== "string" || studentUid.trim().length === 0) {
+    throw new HttpError("invalid-argument", "Student UID is required.");
+  }
+  const trimmedUid = studentUid.trim();
+
+  const studentRef = adminDb.collection("students").doc(trimmedUid);
+  const studentDoc = await studentRef.get();
+  if (!studentDoc.exists) {
+    throw new HttpError("not-found", "Student not found.");
+  }
+
+  // Delete every document keyed to this student (Firestore batches are
+  // capped at 500 writes, so commit in chunks).
+  const deleteByStudentUid = async (collection) => {
+    const snapshot = await adminDb
+      .collection(collection)
+      .where("studentUid", "==", trimmedUid)
+      .get();
+    for (let i = 0; i < snapshot.docs.length; i += 450) {
+      const batch = adminDb.batch();
+      snapshot.docs.slice(i, i + 450).forEach((doc) => batch.delete(doc.ref));
+      await batch.commit();
+    }
+  };
+
+  await deleteByStudentUid("attendance_records");
+  await deleteByStudentUid("device_registrations");
+  await deleteByStudentUid("device_sessions");
+
+  // Delete student document
+  await studentRef.delete();
+
+  // Delete user document
+  const userRef = adminDb.collection("users").doc(trimmedUid);
+  await userRef.delete();
+
+  // Delete the authentication account
+  try {
+    await adminAuth.deleteUser(trimmedUid);
+  } catch (err) {
+    // If the auth account was already deleted, continue
+    if (err.code !== "auth/user-not-found") {
+      throw err;
+    }
+  }
+
+  await logAudit({
+    actorUid: caller.uid,
+    targetUid: trimmedUid,
+    action: AuditAction.USER_DELETED,
+    details: {
+      studentUid: trimmedUid,
+      deletedBy: caller.uid,
+    },
+  });
+
+  return {
+    uid: trimmedUid,
+    notice: "Student permanently deleted. All associated data removed.",
+  };
+}
+
 async function softDeleteTeacher(ctx) {
   const caller = await ctx.requirePrincipal();
   const { teacherUid } = ctx.data || {};
@@ -3700,6 +3770,7 @@ module.exports = {
   assignRole,
   enableDisableUser,
   softDeleteStudent,
+  deleteStudent,
   softDeleteTeacher,
   updateStudent,
   updateTeacher,
@@ -3739,6 +3810,7 @@ module.exports.handlers = {
   assignRole,
   enableDisableUser,
   softDeleteStudent,
+  deleteStudent,
   softDeleteTeacher,
   updateStudent,
   updateTeacher,

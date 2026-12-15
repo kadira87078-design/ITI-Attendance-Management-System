@@ -3,3 +3,4 @@ export { getStudent } from "./getStudent";
 export { listStudents } from "./listStudents";
 export { updateStudent } from "./updateStudent";
 export { softDeleteStudent } from "./softDeleteStudent";
+export { deleteStudent } from "./deleteStudent";
