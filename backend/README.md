@@ -63,9 +63,6 @@ backend/
         │   ├── listTrades.ts
         │   ├── updateTrade.ts
         │   └── [deactivateTrade.ts - upcoming]
-        ├── subjects/
-        │   ├── createSubject.ts
-        │   └── listSubjects.ts
         ├── batches/
         │   ├── createBatch.ts
         │   └── listBatches.ts
@@ -237,7 +234,7 @@ supplied roles are never trusted.
 | `createUser` | Callable (onCall) | PRINCIPAL | Creates an account for TEACHER or STUDENT. Validates email/name/role/status, rejects duplicate emails, generates a temporary password (length from `TEMP_PASSWORD_LENGTH`), sets the Auth custom claim `role` and the Firestore `users/{uid}` document, and writes a `USER_CREATED` audit log. Rolls back the Auth user if provisioning fails partway. PRINCIPAL creation is not allowed via this endpoint. |
 | `assignRole` | Callable (onCall) | PRINCIPAL | Changes another user's role (target must exist in Auth and Firestore). Blocked for self-modification and for setting the target role to PRINCIPAL. Updates the Auth custom claim and the Firestore document, and writes a `ROLE_ASSIGNED` audit log. |
 | `assignTeacher` | Callable (onCall) | PRINCIPAL | Links a TEACHER to a class group by writing `teacherUid` on the `class_groups/{classGroupId}` document. The target must have the TEACHER role; self-assignment is not allowed. Writes a `TEACHER_ASSIGNED` audit log. |
-| `processAttendance` | Callable (onCall) | PRINCIPAL, TEACHER | Validates a batch of attendance records (max 500; valid UID, `YYYY-MM-DD` date, subject, status PRESENT/ABSENT/LATE, marker), skips duplicates (student + date + subject already recorded), and writes new records to `attendance_records` in one batch. Writes an `ATTENDANCE_PROCESSED` audit log. |
+| `processAttendance` | Callable (onCall) | PRINCIPAL, TEACHER | Validates a batch of attendance records (max 500; valid UID, `YYYY-MM-DD` date, optional `subjectId` defaulting to `DAILY`, status PRESENT/ABSENT/LATE, marker), skips duplicates (student + date + attendance key already recorded), and writes new records to `attendance_records` in one batch. Writes an `ATTENDANCE_PROCESSED` audit log. |
 | `receiveRfidEvent` | Callable (onCall) | none (device session token) | Validates the device (registration + session token), resolves the card UID to an ACTIVE student, prevents duplicates for the day, and records a PRESENT attendance record for the event date. Device-level failures and duplicates are audited (`RFID_EVENT_RECEIVED`). |
 | `authenticateDevice` | Callable (onCall) | PRINCIPAL | Verifies a device registration and device key, and returns a short-lived session token (valid for 60 minutes). Failures are audited (`DEVICE_AUTHENTICATED`). |
 | `validateStudentCard` | Callable (onCall) | PRINCIPAL, TEACHER | Validates an RFID card UID against student records (students with that `cardId`); returns the owning student only if the student is ACTIVE. |
@@ -246,13 +243,12 @@ supplied roles are never trusted.
 | `createStudent` | Callable (onCall) | PRINCIPAL | Creates a student record with unique roll number, assigns trade and batch, stores eTimeTrackLite deviceUserId, validates capacity, and writes audit log. |
 | `getStudent` | Callable (onCall) | PRINCIPAL, TEACHER | Retrieves a student record by UID. TEACHER can read students within their assigned trade/batch; STUDENT can read only their own record. |
 | `listStudents` | Callable (onCall) | PRINCIPAL, TEACHER | Lists students with pagination and optional filters (trade, batch, status). TEACHER sees only students within their assigned trade/batch. |
+| `deleteStudent` | Callable (onCall) | PRINCIPAL | Permanently deletes a student: removes the student profile, `users/{uid}`, the Firebase Auth account (already-missing Auth user ignored), and all `attendance_records`, `device_registrations`, and `device_sessions` documents keyed by `studentUid` (deleted in chunked batches of 450); writes a `USER_DELETED` audit log. |
 | `createTeacher` | Callable (onCall) | PRINCIPAL | Creates a teacher profile with optional initial trade/batch assignment, sets TEACHER role as custom claim, and writes audit log. |
 | `listTeachers` | Callable (onCall) | PRINCIPAL | Lists all teachers with optional status filtering. |
 | `createTrade` | Callable (onCall) | PRINCIPAL | Creates a trade with code, name, full name, level, and capacity. Capacity is validated against existing student records. |
 | `listTrades` | Callable (onCall) | PRINCIPAL | Lists trades with optional status filtering. |
 | `updateTrade` | Callable (onCall) | PRINCIPAL | Updates trade details (name, fullName, level, capacity, status). Capacity reductions are validated against current enrollment. |
-| `createSubject` | Callable (onCall) | PRINCIPAL | Creates a subject associated with a trade and optionally a class/batch. Subject codes must be unique. |
-| `listSubjects` | Callable (onCall) | PRINCIPAL, TEACHER | Lists subjects with optional trade and status filtering. TEACHER sees subjects in their assigned trades. |
 | `createBatch` | Callable (onCall) | PRINCIPAL | Creates a class/batch group with optional trade association and academic year. |
 | `listBatches` | Callable (onCall) | PRINCIPAL, TEACHER | Lists batches with optional trade and status filtering. TEACHER sees batches in their assigned trades. |
 | `assignTeacherToTrade` | Callable (onCall) | PRINCIPAL | Assigns a teacher to a trade. Determines which students (by trade) a teacher can access. |
@@ -298,8 +294,6 @@ the wildcard `"*"`):
   Update: owner or PRINCIPAL; delete denied (soft delete via Function).
 - `teachers/{teacherId}`: read by PRINCIPAL all; owner own record only.
   Create denied (via Cloud Function). Update: owner or PRINCIPAL; delete denied.
-- `subjects/{subjectId}`: read by PRINCIPAL all; TEACHER within assigned
-  trade. Create denied (via Cloud Function). Update: PRINCIPAL only.
 - `trades/{tradeId}`: read by all authenticated users. Create denied (via
   Cloud Function). Update/delete by PRINCIPAL only.
 - `batches/{batchId}`: read by PRINCIPAL/TEACHER. Create denied (via Cloud

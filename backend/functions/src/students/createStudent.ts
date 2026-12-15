@@ -234,6 +234,12 @@ export const createStudent = onCall<CreateStudentRequest>(
     if (dateOfBirthValue) optionalFields.dateOfBirth = dateOfBirthValue;
     const admissionDateValue = validateDateField(admissionDate, "Admission date");
     if (admissionDateValue) optionalFields.admissionDate = admissionDateValue;
+    const profileMaxLengths: Record<string, number> = {
+      phone: 32,
+      parentGuardianPhone: 32,
+      address: 500,
+      parentGuardianName: 120,
+    };
     for (const [field, value] of [
       ["phone", phone],
       ["address", address],
@@ -243,6 +249,12 @@ export const createStudent = onCall<CreateStudentRequest>(
       if (value !== undefined && value !== null) {
         if (typeof value !== "string") {
           throw new HttpsError("invalid-argument", `${field} must be a string.`);
+        }
+        if (value.trim().length > profileMaxLengths[field]) {
+          throw new HttpsError(
+            "invalid-argument",
+            `${field} must be at most ${profileMaxLengths[field]} characters.`,
+          );
         }
         if (value.trim()) optionalFields[field] = value.trim();
       }

@@ -5,7 +5,9 @@ import {
   buildImportTemplateRows,
   buildSingleImportPreview,
   buildStudentExportRows,
-  parseCsvText
+  normalizeImportDate,
+  parseCsvText,
+  parsePastedRow
 } from '../src/utils/studentImport.js';
 
 const TRADES = [
@@ -231,8 +233,180 @@ describe('buildSingleImportPreview', () => {
 describe('buildImportTemplateRows', () => {
   it('produces headers plus an example row from the first trade/batch', () => {
     const rows = buildImportTemplateRows(TRADES, BATCHES);
-    assert.deepEqual(rows[0], ['Name', 'Roll Number', 'Trade', 'Batch', 'Status', 'Email']);
+    assert.deepEqual(rows[0], [
+      'Name',
+      'Roll Number',
+      'Trade',
+      'Batch',
+      'Status',
+      'Email',
+      'Phone',
+      'Address',
+      'Date of Birth',
+      'Admission Date',
+      'Parent/Guardian Name',
+      'Parent/Guardian Phone'
+    ]);
     assert.equal(rows[1][2], 'BRWS1');
     assert.equal(rows[1][3], 'BRWS Batch One');
+    // The example row itself must pass the preview pipeline.
+    const preview = buildImportPreview(rows, { trades: TRADES, batches: BATCHES });
+    assert.equal(preview.summary.ready, 1);
+  });
+});
+
+describe('profile columns, dates and phones', () => {
+  const profileHeaders = [
+    'Name',
+    'Roll Number',
+    'Trade',
+    'Batch',
+    'dob',
+    'Admission',
+    'Guardian',
+    'parent_phone',
+    'mobile',
+    'address'
+  ];
+
+  it('accepts a one-data-row file and carries profile fields through (aliases included)', () => {
+    const preview = buildImportPreview(
+      [
+        profileHeaders,
+        [
+          'Profile Student',
+          'S30',
+          'T1',
+          'B_T1',
+          '15-01-2005',
+          '01/07/2024',
+          'Guardian Name',
+          '9876543211',
+          '+91 98765 43210',
+          '1 Example Road'
+        ]
+      ],
+      { trades: TRADES, batches: BATCHES }
+    );
+    assert.equal(preview.summary.total, 1);
+    assert.equal(preview.summary.ready, 1);
+    const student = preview.readyStudents[0];
+    assert.equal(student.dateOfBirth, '2005-01-15');
+    assert.equal(student.admissionDate, '2024-07-01');
+    assert.equal(student.parentGuardianName, 'Guardian Name');
+    assert.equal(student.parentGuardianPhone, '9876543211');
+    assert.equal(student.phone, '+91 98765 43210');
+    assert.equal(student.address, '1 Example Road');
+  });
+
+  it('flags invalid dates as invalid rows, not ready', () => {
+    const preview = buildImportPreview(
+      [
+        profileHeaders,
+        ['Bad Date', 'S31', 'T1', 'B_T1', '2024-13-40', '', '', '', '', '']
+      ],
+      { trades: TRADES, batches: BATCHES }
+    );
+    assert.equal(preview.summary.invalid, 1);
+    assert.match(preview.entries[0].reason, /Invalid date of birth/);
+  });
+
+  it('flags invalid phones as invalid rows', () => {
+    const preview = buildImportPreview(
+      [
+        ['Name', 'Roll Number', 'Trade', 'Batch', 'Phone', 'Parent/Guardian Phone'],
+        ['Bad Phone', 'S32', 'T1', 'B_T1', 'abc-def', '123']
+      ],
+      { trades: TRADES, batches: BATCHES }
+    );
+    assert.equal(preview.summary.invalid, 1);
+    assert.match(preview.entries[0].reason, /Invalid phone number/);
+    assert.match(preview.entries[0].reason, /parent\/guardian phone/);
+  });
+
+  it('suggests the closest trade for a near-miss trade name', () => {
+    const preview = buildImportPreview(
+      [
+        ['Name', 'Roll Number', 'Trade', 'Batch'],
+        ['Typo Student', 'S33', 'Browser Trade on', 'B_T1']
+      ],
+      { trades: TRADES, batches: BATCHES }
+    );
+    assert.equal(preview.summary.invalid, 1);
+    assert.match(preview.entries[0].reason, /Did you mean/);
+  });
+});
+
+describe('normalizeImportDate', () => {
+  it('accepts ISO and day-first formats and Excel serials', () => {
+    assert.equal(normalizeImportDate('2005-01-15'), '2005-01-15');
+    assert.equal(normalizeImportDate('15-01-2005'), '2005-01-15');
+    assert.equal(normalizeImportDate('15/01/2005'), '2005-01-15');
+    assert.equal(normalizeImportDate(45306), '2024-01-15');
+    assert.equal(normalizeImportDate('45306'), '2024-01-15');
+    assert.equal(normalizeImportDate(''), '');
+    assert.equal(normalizeImportDate('31-02-2005'), null);
+    assert.equal(normalizeImportDate('not-a-date'), null);
+  });
+});
+
+describe('single-student import', () => {
+  it('parses a tab-separated pasted row in Single-import column order', () => {
+    const parsed = parsePastedRow(
+      [
+        'Paste Student',
+        'S40',
+        'T1',
+        'B_T1',
+        'ACTIVE',
+        'pastestudent',
+        'paste@example.edu',
+        'DEV40',
+        '9876543210',
+        '2 Paste Lane',
+        '2005-02-20',
+        '2024-07-01',
+        'Paste Guardian',
+        '9876543212'
+      ].join('\t')
+    );
+    assert.equal(parsed.name, 'Paste Student');
+    assert.equal(parsed.rollNumber, 'S40');
+    assert.equal(parsed.username, 'pastestudent');
+    assert.equal(parsed.dateOfBirth, '2005-02-20');
+    assert.equal(parsed.parentGuardianPhone, '9876543212');
+  });
+
+  it('builds a one-entry preview from the single form through the file pipeline', () => {
+    const empty = buildSingleImportPreview(
+      { name: '', rollNumber: '', tradeId: '', batchId: '', status: 'Active' },
+      { trades: TRADES, batches: BATCHES }
+    );
+    assert.equal(empty.entries.length, 0);
+
+    const ready = buildSingleImportPreview(
+      {
+        name: 'Single Student',
+        rollNumber: 's41',
+        tradeId: 'T1',
+        batchId: 'B_T1',
+        status: 'Active',
+        username: '',
+        email: '',
+        deviceUserId: 'DEV41',
+        phone: '9876543210',
+        address: '',
+        dateOfBirth: '2005-03-01',
+        admissionDate: '',
+        parentGuardianName: '',
+        parentGuardianPhone: ''
+      },
+      { trades: TRADES, batches: BATCHES }
+    );
+    assert.equal(ready.entries.length, 1);
+    assert.equal(ready.entries[0].previewStatus, 'ready');
+    assert.equal(ready.readyStudents[0].rollNumber, 'S41');
+    assert.equal(ready.readyStudents[0].deviceUserId, 'DEV41');
+    assert.equal(ready.readyStudents[0].dateOfBirth, '2005-03-01');
   });
 });

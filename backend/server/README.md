@@ -72,7 +72,6 @@ request body.
 | --- | --- | --- |
 | `createTrade`, `updateTrade` | PRINCIPAL | Trade code is the doc ID (uppercased). |
 | `createBatch`, `updateBatch` | PRINCIPAL | Batch doc ID derived from name. |
-| `createSubject`, `updateSubject`, `deactivateSubject` | PRINCIPAL | |
 | `assignTeacherToBatch`, `assignTeacherToTrade`, `removeTeacherAssignment` | PRINCIPAL | Assignment doc + `teachers/{uid}` profile update in ONE WriteBatch (the functions wrote sequentially). |
 | `createStudent` | PRINCIPAL | Derived email `student-<roll>@iti.edu`, temp password (not delivered), STUDENT claim, atomic `students`+`users` create with Auth rollback. |
 | `bulkImportStudents` (alias `importStudents`) | PRINCIPAL | NEW. `{ students: [...] }`, max 1000 rows. Per-row results `{ index, rollNumber, status, reason?, uid?, email? }` + `summary`; one row's failure never aborts the rest. Trade/batch existence and within-file duplicate rolls are `invalid`/`duplicate`; DB duplicates (roll/email) are `duplicate`. |
@@ -80,8 +79,9 @@ request body.
 | `assignRole` | PRINCIPAL | Cannot change own role; cannot assign PRINCIPAL. |
 | `enableDisableUser` | PRINCIPAL | Auth disabled flag + refresh-token revocation + `users`/`students`/`teachers` status mirror in one batch flow. |
 | `softDeleteStudent`, `softDeleteTeacher` | PRINCIPAL | Sets profile INACTIVE **and `users/{uid}.status = INACTIVE` in the same batch** (fix: the functions omitted the users sync, so a soft-deleted user could keep calling until token expiry) and disables the Auth account. |
+| `deleteStudent` | PRINCIPAL | Hard delete. Removes the student profile, `users/{uid}`, the Auth account (already-missing Auth user ignored), and every `attendance_records`, `device_registrations`, and `device_sessions` document with `studentUid == uid` (deleted in batches of 450); writes a `USER_DELETED` audit entry. |
 | `getStudent`, `listStudents`, `listTeachers` | Scoped (see functions) | Teacher scoping via `teacher_assignments`; students see only themselves. |
-| `processAttendance` | PRINCIPAL / TEACHER | FIXED: client `markedBy` is ignored (always the caller); TEACHERs may only mark in-scope students (`permission-denied` listing out-of-scope rolls); deterministic doc ID `{studentUid}_{date}_{subjectId\|GENERAL}` with batch `create` semantics (pre-query + intra-request dedupe; a create race degrades that record to `skipped`). Missing subject canonicalizes to `GENERAL`. |
+| `processAttendance` | PRINCIPAL / TEACHER | FIXED: client `markedBy` is ignored (always the caller); TEACHERs may only mark in-scope students (`permission-denied` listing out-of-scope rolls); deterministic doc ID `{studentUid}_{date}_{subjectId\|DAILY}` with batch `create` semantics (pre-query + intra-request dedupe; a create race degrades that record to `skipped`). Optional `subjectId` defaults to `DAILY` (legacy values still accepted). |
 | `attendancePermissionRequest` | PRINCIPAL / TEACHER | FIXED: `teacherUid` forced to caller; scope checked against `teacher_assignments`; request doc stored with its generated `requestId` field. **Submission only — approval is not implemented.** |
 | `studentAdditionRequest` | PRINCIPAL / TEACHER | FIXED: submission only. Writes a PENDING `student_addition_requests/{requestId}` doc (+ audit) and returns the pending notice. The original function immediately provisioned an Auth account and wrote no request doc. **No approval/provisioning flow exists yet** — approving a request should call the same provisioning logic as `createStudent`. Teacher callers are scope-checked and forced to their own uid; a principal may specify `teacherUid`. |
 | `authenticateDevice` | PRINCIPAL (Bearer) | `{ deviceId, deviceKey }` -> `{ success, authenticated, deviceId, sessionToken, expiresAt }` (60 min). See device registration below. |
@@ -91,7 +91,7 @@ request body.
 
 Ported additionally: `updateStudent`, `updateTeacher` (principal-only,
 audited — the frontend calls both via `callFunction`).
-Not ported (intentionally): `listTrades`, `listSubjects`, `listBatches`
+Not ported (intentionally): `listTrades`, `listBatches`
 (frontend migrated these reads to the Client SDK under Firestore rules),
 `createUser`, `assignTeacher` (legacy Phase-1, unused by the frontend),
 `dailyReport`/`monthlyReport` (frontend computes reports client-side),

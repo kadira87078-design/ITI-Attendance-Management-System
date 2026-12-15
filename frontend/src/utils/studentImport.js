@@ -60,7 +60,26 @@ const HEADER_ALIASES = {
   status: ['status'],
   username: ['username', 'userid', 'loginid'],
   email: ['email', 'emailaddress', 'studentemail'],
-  deviceUserId: ['deviceuserid', 'deviceid']
+  deviceUserId: ['deviceuserid', 'deviceid', 'deviceno', 'etimeTrackLite'.toLowerCase()],
+  phone: ['phone', 'phonenumber', 'mobilenumber', 'mobile', 'contactnumber', 'contact', 'telephone'],
+  address: ['address', 'homeaddress'],
+  dateOfBirth: ['dateofbirth', 'dob', 'birthdate'],
+  admissionDate: ['admissiondate', 'dateofadmission', 'admission'],
+  parentGuardianName: [
+    'parentguardianname',
+    'parentguardian',
+    'guardianname',
+    'guardian',
+    'parentname',
+    'parent'
+  ],
+  parentGuardianPhone: [
+    'parentguardianphone',
+    'parentguardianphonenumber',
+    'guardianphone',
+    'parentphone',
+    'guardianphonenumber'
+  ]
 };
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -78,6 +97,25 @@ const VALID_STATUSES = ['ACTIVE', 'INACTIVE', 'SUSPENDED'];
  * { rowNumber, name, rollNumber, tradeId, batchId, previewStatus, reason, student }
  * and previewStatus is 'ready' | 'invalid' | 'duplicate'.
  */
+const levenshtein = (a, b) => {
+  if (a === b) return 0;
+  if (!a.length) return b.length;
+  if (!b.length) return a.length;
+  let previous = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i += 1) {
+    const current = [i];
+    for (let j = 1; j <= b.length; j += 1) {
+      current[j] = Math.min(
+        previous[j] + 1,
+        current[j - 1] + 1,
+        previous[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)
+      );
+    }
+    previous = current;
+  }
+  return previous[b.length];
+};
+
 export const normalizeImportDate = (value) => {
   if (value === null || value === undefined) return '';
   if (typeof value === 'number' && Number.isFinite(value)) {
@@ -245,6 +283,12 @@ export const buildImportPreview = (rows, { trades = [], batches = [] } = {}) => 
     const usernameRaw = cell(row, 'username');
     const normalizedUsername = usernameRaw.toLowerCase();
     const deviceUserId = cell(row, 'deviceUserId');
+    const phone = cell(row, 'phone');
+    const address = cell(row, 'address');
+    const dateOfBirthRaw = cell(row, 'dateOfBirth');
+    const admissionDateRaw = cell(row, 'admissionDate');
+    const parentGuardianName = cell(row, 'parentGuardianName');
+    const parentGuardianPhone = cell(row, 'parentGuardianPhone');
 
     const reasons = [];
     if (!name) reasons.push('Name is required.');
@@ -272,8 +316,31 @@ export const buildImportPreview = (rows, { trades = [], batches = [] } = {}) => 
         trades.find((t) => normKey(t.fullName) === tradeKey) ||
         null;
       if (!trade) {
+        // Suggest the closest trade so a typo (e.g. "Electrican") is fixable
+        // without leaving the preview.
+        let suggestion = null;
+        let bestDistance = Infinity;
+        for (const candidate of trades) {
+          const keys = [candidate.code, candidate.tradeName, candidate.name, candidate.fullName];
+          for (const key of keys) {
+            const candidateKey = normKey(key);
+            if (!candidateKey) continue;
+            const distance = candidateKey.includes(tradeKey) || tradeKey.includes(candidateKey)
+              ? 0
+              : levenshtein(tradeKey, candidateKey);
+            if (distance < bestDistance) {
+              bestDistance = distance;
+              suggestion = candidate;
+            }
+          }
+        }
+        const threshold = Math.max(2, Math.floor(tradeKey.length / 3));
+        const hint =
+          suggestion && bestDistance <= threshold
+            ? ` Did you mean ${suggestion.code}${suggestion.name ? ` — ${suggestion.name}` : ''}?`
+            : '';
         reasons.push(
-          `Trade "${tradeRaw}" was not found. Use the trade code or exact trade name shown on the Trades page.`
+          `Trade "${tradeRaw}" was not found. Use the trade code or exact trade name shown on the Trades page.${hint}`
         );
       }
     }
@@ -321,6 +388,22 @@ export const buildImportPreview = (rows, { trades = [], batches = [] } = {}) => 
       );
     }
 
+    if (phone && !isLoosePhoneValid(phone)) {
+      reasons.push('Invalid phone number. Use 7-15 digits, optionally starting with +.');
+    }
+    if (parentGuardianPhone && !isLoosePhoneValid(parentGuardianPhone)) {
+      reasons.push('Invalid parent/guardian phone number. Use 7-15 digits, optionally starting with +.');
+    }
+
+    const dateOfBirth = normalizeImportDate(dateOfBirthRaw);
+    if (dateOfBirth === null) {
+      reasons.push(`Invalid date of birth "${dateOfBirthRaw}". Use YYYY-MM-DD.`);
+    }
+    const admissionDate = normalizeImportDate(admissionDateRaw);
+    if (admissionDate === null) {
+      reasons.push(`Invalid admission date "${admissionDateRaw}". Use YYYY-MM-DD.`);
+    }
+
     let previewStatus = 'ready';
     let reason = '';
     if (reasons.length > 0) {
@@ -350,7 +433,13 @@ export const buildImportPreview = (rows, { trades = [], batches = [] } = {}) => 
             status: backendStatus,
             ...(normalizedUsername ? { username: normalizedUsername } : {}),
             ...(emailRaw ? { email: emailRaw } : {}),
-            ...(deviceUserId ? { deviceUserId } : {})
+            ...(deviceUserId ? { deviceUserId } : {}),
+            ...(phone ? { phone } : {}),
+            ...(address ? { address } : {}),
+            ...(dateOfBirth ? { dateOfBirth } : {}),
+            ...(admissionDate ? { admissionDate } : {}),
+            ...(parentGuardianName ? { parentGuardianName } : {}),
+            ...(parentGuardianPhone ? { parentGuardianPhone } : {})
           }
         : null;
 
@@ -384,6 +473,13 @@ export const buildImportPreview = (rows, { trades = [], batches = [] } = {}) => 
   };
 };
 
+/**
+ * Validate one Single-student form through the exact same pipeline as a
+ * file row: when the form is pristine (all blank) the preview is empty
+ * (no entry), otherwise it returns the one-entry preview (Ready /
+ * Invalid / Duplicate) plus the student payload ready to send via
+ * importStudents([student]).
+ */
 export const buildSingleImportPreview = (form, { trades = [], batches = [] } = {}) => {
   const values = SINGLE_IMPORT_FIELDS.map((field) => String(form?.[field] ?? ''));
   // Status defaults to "Active" in the form, so it does not count towards
@@ -406,7 +502,13 @@ export const STUDENT_EXPORT_HEADERS = [
   'Account status',
   'Email',
   'Student ID',
-  'Device User ID'
+  'Device User ID',
+  'Phone',
+  'Address',
+  'Date of Birth',
+  'Admission Date',
+  'Parent/Guardian Name',
+  'Parent/Guardian Phone'
 ];
 
 /**
@@ -427,7 +529,13 @@ export const buildStudentExportRows = (students, batches = []) => {
     row.status || '',
     row.email || '',
     row.uid || row.id || '',
-    row.deviceUserId || ''
+    row.deviceUserId || '',
+    row.phone || '',
+    row.address || '',
+    row.dateOfBirth || '',
+    row.admissionDate || '',
+    row.parentGuardianName || '',
+    row.parentGuardianPhone || ''
   ]);
   return { headers: STUDENT_EXPORT_HEADERS, rows };
 };
@@ -438,8 +546,37 @@ export const buildStudentExportRows = (students, batches = []) => {
  * against the current institute data.
  */
 export const buildImportTemplateRows = (trades = [], batches = []) => {
-  const headers = ['Name', 'Roll Number', 'Trade', 'Batch', 'Status', 'Email'];
+  const headers = [
+    'Name',
+    'Roll Number',
+    'Trade',
+    'Batch',
+    'Status',
+    'Email',
+    'Phone',
+    'Address',
+    'Date of Birth',
+    'Admission Date',
+    'Parent/Guardian Name',
+    'Parent/Guardian Phone'
+  ];
   const exampleTrade = trades[0]?.code || 'TRADE001';
   const exampleBatch = batches[0]?.name || batches[0]?.id || 'Batch Name';
-  return [headers, ['Student Full Name', 'ROLL001', exampleTrade, exampleBatch, 'ACTIVE', '']];
+  return [
+    headers,
+    [
+      'Student Full Name',
+      'ROLL001',
+      exampleTrade,
+      exampleBatch,
+      'ACTIVE',
+      '',
+      '9876543210',
+      '12, Example Street, Example City',
+      '2005-01-15',
+      '2024-07-01',
+      'Parent Full Name',
+      '9876543211'
+    ]
+  ];
 };

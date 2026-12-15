@@ -30,7 +30,7 @@ export interface AttendancePermissionRequestRequest {
   batchId?: string; // Optional: batch this permission applies to
   studentUids: string[]; // Students the teacher wants to mark attendance for
   date: string; // YYYY-MM-DD attendance date
-  subjectId?: string; // Optional: subject for the attendance
+  subjectId?: string; // Optional legacy field; stored as "" when omitted (subjects are not part of the daily attendance model)
   validFrom: string; // YYYY-MM-DD inclusive start of validity window
   validUntil: string; // YYYY-MM-DD inclusive end of validity window
   reason?: string; // Optional reason for the marking
