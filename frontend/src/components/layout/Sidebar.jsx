@@ -9,9 +9,7 @@ import {
   Layers,
   FileText,
   UserRound,
-  ShieldCheck,
-  ScrollText,
-  Database as DatabaseIcon
+  ShieldCheck
 } from 'lucide-react';
 import { useAuth } from '../../app/providers/AuthProvider';
 
@@ -25,8 +23,6 @@ export const MENU_ITEMS = [
   { key: 'batches', label: 'Batches', to: '/batches', icon: Layers, roles: ['admin', 'principal', 'teacher'] },
   { key: 'assignments', label: 'Assignments', to: '/assignments', icon: UserRoundCheck, roles: ['admin', 'principal'] },
   { key: 'requests', label: 'Requests', to: '/requests', icon: FileText, roles: ['principal', 'teacher', 'student'] },
-  { key: 'audit', label: 'Audit Logs', to: '/audit-logs', icon: ScrollText, roles: ['principal'] },
-  { key: 'database', label: 'Database', to: '/database', icon: DatabaseIcon, roles: ['principal'] },
   { key: 'profile', label: 'My Profile', to: '/profile', icon: UserRound, roles: ['admin', 'principal', 'teacher', 'student'] }
 ];
 

@@ -12,8 +12,6 @@ import { TradeDetailPage } from '../../features/shared/trades/TradeDetailPage';
 import { HolidaysPage } from '../../features/shared/holidays/HolidaysPage';
 import { TeachersPage } from '../../features/shared/teachers/TeachersPage';
 import { PrincipalsPage } from '../../features/shared/principals/PrincipalsPage';
-import { AuditLogsPage } from '../../features/shared/audit/AuditLogsPage';
-import { DatabasePage } from '../../features/shared/database/DatabasePage';
 import { BatchesPage } from '../../features/shared/batches/BatchesPage';
 import { AssignmentsPage } from '../../features/shared/assignments/AssignmentsPage';
 import { RequestsPage } from '../../features/shared/requests/RequestsPage';
@@ -41,8 +39,6 @@ export const AppRouter = () => (
       <Route path="holidays" element={<HolidaysPage />} />
       <Route path="teachers" element={<RoleRoute roles={['admin', 'principal']}><TeachersPage /></RoleRoute>} />
       <Route path="principals" element={<RoleRoute roles={['admin']}><PrincipalsPage /></RoleRoute>} />
-      <Route path="audit-logs" element={<RoleRoute roles={['principal']}><AuditLogsPage /></RoleRoute>} />
-      <Route path="database" element={<RoleRoute roles={['principal']}><DatabasePage /></RoleRoute>} />
       <Route path="batches" element={<RoleRoute roles={['admin', 'principal', 'teacher']}><BatchesPage /></RoleRoute>} />
       <Route path="assignments" element={<RoleRoute roles={['admin', 'principal']}><AssignmentsPage /></RoleRoute>} />
       {/* ADMIN has no access to this page (both Holiday Requests and the

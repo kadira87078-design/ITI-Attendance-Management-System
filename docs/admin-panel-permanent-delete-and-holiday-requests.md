@@ -44,11 +44,15 @@ separate student-addition workflow on the same Requests page is unchanged
 accessible to ADMIN for that section only, with the holiday section not
 rendered for ADMIN).
 
-## Database Live View
+## Database Live View & Audit Logs (removed for every role)
 
-Unchanged: read-only, ADMIN/PRINCIPAL-gated, allowlisted sanitized rows.
-`holiday_requests` is deliberately excluded from the database tabs so
-ADMIN gains no indirect read access.
+Both surfaces were subsequently removed for ADMIN and then PRINCIPAL:
+sidebar/routes/permissions/pages are gone, the backend endpoints deny
+every authenticated role (403), and `audit_logs` client reads are denied
+in rules (`allow read: if false`). Backend audit *writing* is unaffected —
+only human in-app read access was withdrawn. Credential exports
+(`exportTradeCredentials`, teacher + student kinds) are ADMIN/PRINCIPAL
+only and audited (`CREDENTIALS_EXPORTED`); TEACHER/STUDENT are denied.
 
 ## Tests
 

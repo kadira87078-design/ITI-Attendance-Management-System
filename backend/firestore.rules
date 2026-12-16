@@ -140,8 +140,9 @@ service cloud.firestore {
     // audit_logs - immutable administrative audit trail
     // ------------------------------------------------------------------
     match /audit_logs/{logId} {
-      // PRINCIPAL-only read (ADMIN removed from Audit Logs surface).
-      allow read: if isPrincipal();
+      // No client reads (Audit Logs surface removed for every role);
+      // backend audit writes via Admin SDK are unaffected.
+      allow read: if false;
       allow create: if false;
       allow update, delete: if false;
     }

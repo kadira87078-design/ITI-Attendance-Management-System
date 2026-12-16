@@ -31,15 +31,15 @@ const MANAGEMENT_PERMISSIONS = [
 
 export const PERMISSIONS = {
   // ADMIN is the highest role: full management including account creation,
-  // credential exports, password resets and audit viewing.
+  // credential exports and password resets.
   admin: [
     ...MANAGEMENT_PERMISSIONS,
     'principal.manage',
     'account.create',
     'credentials.export',
     'password.reset'
-    // NOTE: no 'audit.view' / 'database.view' — Audit Logs and Database
-    // Live View are PRINCIPAL-only surfaces now (backend + rules agree).
+    // NOTE: no 'audit.view' / 'database.view' — both surfaces removed for
+    // every role (backend denies all; audit_logs client reads denied).
   ],
   // PRINCIPAL is read-only management: view/download/report access only.
   // The backend independently enforces this (write handlers require ADMIN).
@@ -57,8 +57,11 @@ export const PERMISSIONS = {
     // and rules enforce PRINCIPAL-only decisions, ADMIN excluded).
     'request.approve',
     'request.reject',
-    'audit.view',
-    'database.view',
+    // Credential sheets (teacher + student) for trades; backend enforces
+    // ADMIN/PRINCIPAL and audits every export.
+    'credentials.export',
+    // NOTE: no 'audit.view' / 'database.view' — both surfaces removed for
+    // every role (backend denies all; audit_logs client reads denied).
     'profile.edit'
   ],
   teacher: [

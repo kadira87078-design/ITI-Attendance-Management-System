@@ -21,6 +21,7 @@ const {
   approveStudentAdditionRequest,
   rejectStudentAdditionRequest,
   studentAdditionRequest,
+  exportTradeCredentials,
 } = require("../src/handlers");
 const {
   requireAnyAuthenticated,
@@ -41,7 +42,46 @@ const ctxFor = (role, data = {}) => {
   };
 };
 
-describe("ADMIN removed: Database Live View + Audit Logs (PRINCIPAL-only)", () => {
+describe("Database + Audit Logs removed for every role (deny-all guards)", () => {
+  it("PRINCIPAL is also denied database and audit endpoints", async () => {
+    await assert.rejects(getDatabaseOverview(ctxFor("PRINCIPAL")), /Insufficient permissions/);
+    await assert.rejects(
+      listDatabaseRecords(ctxFor("PRINCIPAL", { collection: "students" })),
+      /Insufficient permissions/,
+    );
+    await assert.rejects(listAuditLogs(ctxFor("PRINCIPAL")), /Insufficient permissions/);
+  });
+});
+
+describe("credential exports: ADMIN and PRINCIPAL only (both kinds)", () => {
+  it("TEACHER and STUDENT are denied before any data access", async () => {
+    await assert.rejects(
+      exportTradeCredentials(ctxFor("TEACHER", { kind: "teacher", tradeId: "FITS" })),
+      /Insufficient permissions/,
+    );
+    await assert.rejects(
+      exportTradeCredentials(ctxFor("STUDENT", { kind: "student", tradeId: "FITS" })),
+      /Insufficient permissions/,
+    );
+  });
+
+  it("ADMIN and PRINCIPAL pass the role gate (fail later on validation, no DB hit)", async () => {
+    await assert.rejects(
+      exportTradeCredentials(ctxFor("PRINCIPAL", { kind: "bogus", tradeId: "FITS" })),
+      /kind must be/,
+    );
+    await assert.rejects(
+      exportTradeCredentials(ctxFor("ADMIN", { kind: "teacher" })),
+      /Trade ID is required/,
+    );
+    await assert.rejects(
+      exportTradeCredentials(ctxFor("PRINCIPAL", { kind: "student" })),
+      /Trade ID is required/,
+    );
+  });
+});
+
+describe("ADMIN denied: Database Live View + Audit Logs", () => {
   it("ADMIN is denied database overview and records", async () => {
     await assert.rejects(getDatabaseOverview(ctxFor("ADMIN")), /Insufficient permissions/);
     await assert.rejects(

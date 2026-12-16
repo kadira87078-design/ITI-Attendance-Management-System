@@ -204,7 +204,8 @@ describe("Firestore rules (client SDK, emulator)", { skip: !enabled }, () => {
     assert.equal(await fsReq(fx.principal.token, "GET", `/teachers?pageSize=5`), 200);
     assert.equal(await fsReq(fx.principal.token, "GET", `/attendance_records?pageSize=5`), 200);
     assert.equal(await fsReq(fx.principal.token, "GET", `/batches?pageSize=5`), 200);
-    assert.equal(await fsReq(fx.principal.token, "GET", `/audit_logs?pageSize=5`), 200);
+    // Audit Logs removed for every role: principal direct read also denied.
+    assert.equal(await fsReq(fx.principal.token, "GET", `/audit_logs?pageSize=5`), 403);
     assert.equal(
       await fsReq(fx.principal.token, "POST", `/trades?documentId=RULESTITEST`, fields({ name: "X" })),
       403,

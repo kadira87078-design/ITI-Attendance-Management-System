@@ -36,14 +36,14 @@ describe('permission matrix', () => {
     assert.equal(canDo('admin', 'database.view'), false);
   });
 
-  it('PRINCIPAL is read-only plus credential export and audit view', () => {
-    for (const permission of ['dashboard.view', 'student.view', 'teacher.view', 'audit.view', 'database.view']) {
+  it('PRINCIPAL is read-only plus credential export (no audit/database)', () => {
+    for (const permission of ['dashboard.view', 'student.view', 'teacher.view', 'credentials.export']) {
       assert.equal(canDo('principal', permission), true, permission);
     }
     for (const permission of [
       'student.create', 'student.edit', 'teacher.create', 'trade.create',
       'principal.manage', 'account.create', 'password.reset', 'assignment.manage',
-      'credentials.export',
+      'audit.view', 'database.view',
     ]) {
       assert.equal(canDo('principal', permission), false, permission);
     }

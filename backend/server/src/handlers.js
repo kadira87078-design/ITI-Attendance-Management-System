@@ -1693,10 +1693,9 @@ const createPrincipal = async (ctx) => {
 
 async function listAuditLogs(ctx) {
   const caller = await ctx.requireAnyAuthenticated();
-  // Audit Logs are PRINCIPAL-only now (ADMIN removed from this surface).
-  if (caller.role !== "PRINCIPAL") {
-    throw new HttpError("permission-denied", "Insufficient permissions for this operation.");
-  }
+  // Audit Logs access removed for every role (audit writing via the
+  // backend is unaffected; only human read access in-app is withdrawn).
+  throw new HttpError("permission-denied", "Insufficient permissions for this operation.");
   const snapshot = await adminDb
     .collection("audit_logs")
     .orderBy("createdAt", "desc")
@@ -1952,10 +1951,9 @@ const DATABASE_ROW_BUILDERS = {
 const DATABASE_SCAN_CAP = 2000;
 
 function requireDatabaseAccess(caller) {
-  // Database Live View is PRINCIPAL-only now (ADMIN removed from this surface).
-  if (caller.role !== "PRINCIPAL") {
-    throw new HttpError("permission-denied", "Insufficient permissions for this operation.");
-  }
+  // Database Live View is removed for every role (ADMIN and PRINCIPAL
+  // access both withdrawn); the handlers remain registered and deny all.
+  throw new HttpError("permission-denied", "Insufficient permissions for this operation.");
 }
 
 async function getDatabaseOverview(ctx) {
@@ -2135,13 +2133,13 @@ async function listDatabaseRecords(ctx) {
   };
 }
 
-// Credential export rows for one trade. ADMIN only (credential sheets are
-// privileged exports); the exported initial password is the configured
-// policy, never a retrieved secret (Firebase Auth passwords cannot be
-// read back).
+// Credential export rows for one trade. ADMIN and PRINCIPAL only
+// (credential sheets are privileged exports); the exported initial
+// password is the configured policy, never a retrieved secret (Firebase
+// Auth passwords cannot be read back).
 async function exportTradeCredentials(ctx) {
   const caller = await ctx.requireAnyAuthenticated();
-  if (caller.role !== "ADMIN") {
+  if (caller.role !== "ADMIN" && caller.role !== "PRINCIPAL") {
     throw new HttpError("permission-denied", "Insufficient permissions for this operation.");
   }
   const data = ctx.data || {};
