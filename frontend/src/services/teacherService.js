@@ -6,7 +6,9 @@ export const mapTeacher = (teacher) => ({
   uid: teacher.uid,
   teacherId: teacher.teacherId || '',
   joiningYear: teacher.joiningYear || null,
-  loginId: teacher.loginId || '',
+  loginId:
+    teacher.loginId ||
+    (teacher.tradeId && teacher.joiningYear ? `${teacher.tradeId}@${teacher.joiningYear}` : ''),
   name: teacher.name || '',
   email: teacher.email || '',
   username: teacher.username || teacher.email || '',
@@ -74,7 +76,6 @@ export const teacherService = {
     };
     if (data.tradeId) payload.tradeId = clean(data.tradeId);
     if (data.batchId) payload.batchId = clean(data.batchId);
-    if (data.teacherId) payload.teacherId = clean(data.teacherId);
     if (data.joiningYear) payload.joiningYear = clean(data.joiningYear);
     // Login ID is TRADE@JOINING_YEAR; the Auth email is a synthetic unique
     // address derived from both (never shown as the Login ID).
@@ -85,13 +86,6 @@ export const teacherService = {
       payload.password = 'teacher';
       payload.confirmPassword = 'teacher';
     }
-    for (const field of ['username', 'phone', 'address', 'joiningDate', 'designation']) {
-      if (data[field]) {
-        payload[field] =
-          field === 'username' ? clean(data[field]).toLowerCase() : clean(data[field]);
-      }
-    }
-
     const result = await callFunction('createTeacher', payload);
 
     let profileWarning = '';
@@ -130,12 +124,6 @@ export const teacherService = {
     if (data.teacherId) payload.teacherId = clean(data.teacherId);
     if (data.joiningYear) payload.joiningYear = clean(data.joiningYear);
     if (data.status) payload.status = toBackendStatus(data.status);
-    for (const field of ['username', 'phone', 'address', 'joiningDate', 'designation']) {
-      if (data[field]) {
-        payload[field] =
-          field === 'username' ? clean(data[field]).toLowerCase() : clean(data[field]);
-      }
-    }
 
     const result = await callFunction('updateTeacher', payload);
 

@@ -93,6 +93,35 @@ describe("planTeacherPermanentDeletion", () => {
     );
   });
 
+  it("legacy teacher without Login ID confirms via Teacher ID fallback", () => {
+    const plan = planTeacherPermanentDeletion({
+      teacherExists: true,
+      userExists: true,
+      authExists: true,
+      loginId: null,
+      expectedLoginId: "t-legacy-1",
+      fallbackIdentifiers: ["T-LEGACY-1", "legacy@iti.edu"],
+      referenceCounts: { ...EMPTY },
+    });
+    assert.deepEqual(plan.collectionsToDelete, ["teachers", "users"]);
+  });
+
+  it("legacy fallback mismatch is refused", () => {
+    assert.throws(
+      () =>
+        planTeacherPermanentDeletion({
+          teacherExists: true,
+          userExists: true,
+          authExists: true,
+          loginId: null,
+          expectedLoginId: "WRONG@9999",
+          fallbackIdentifiers: ["T-LEGACY-1"],
+          referenceCounts: { ...EMPTY },
+        }),
+      /Confirmation does not match/,
+    );
+  });
+
   it("refuses when the record has no Login ID to confirm against", () => {
     assert.throws(
       () =>

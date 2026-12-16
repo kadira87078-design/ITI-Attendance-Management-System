@@ -27,21 +27,18 @@ import {
 
 const PAGE_SIZE = 25;
 
+// Simplified creation forms: required operational fields + status only.
+// Personal optionals (username/address/DOB/admission/parent-guardian/phone)
+// are no longer collected here; backend tolerates their absence and
+// existing stored values are untouched. Login ID + initial password
+// policy are the login credentials.
 const emptySingleValues = {
   name: '',
   rollNumber: '',
   tradeId: '',
   batchId: '',
   status: 'Active',
-  username: '',
-  email: '',
-  deviceUserId: '',
-  phone: '',
-  address: '',
-  dateOfBirth: '',
-  admissionDate: '',
-  parentGuardianName: '',
-  parentGuardianPhone: ''
+  deviceUserId: ''
 };
 
 const emptyValues = {
@@ -51,15 +48,8 @@ const emptyValues = {
   rollNumber: '',
   status: 'Active',
   email: '',
-  username: '',
   password: '',
-  confirmPassword: '',
-  phone: '',
-  address: '',
-  dateOfBirth: '',
-  admissionDate: '',
-  parentGuardianName: '',
-  parentGuardianPhone: ''
+  confirmPassword: ''
 };
 
 export const StudentsPage = () => {
@@ -227,14 +217,7 @@ export const StudentsPage = () => {
       tradeId: row.tradeId,
       batchId: row.batchId,
       rollNumber: row.rollNumber,
-      status: row.status,
-      username: row.username || '',
-      phone: row.phone || '',
-      address: row.address || '',
-      dateOfBirth: row.dateOfBirth || '',
-      admissionDate: row.admissionDate || '',
-      parentGuardianName: row.parentGuardianName || '',
-      parentGuardianPhone: row.parentGuardianPhone || ''
+      status: row.status
     });
     setFormError('');
     setShowForm(true);
@@ -762,22 +745,6 @@ export const StudentsPage = () => {
             <option>Suspended</option>
           </Select>
         </div>
-        <div className="form-row">
-          <Input
-            label="Username"
-            name="username"
-            value={form.username}
-            onChange={(e) => setForm({ ...form, username: e.target.value.toLowerCase() })}
-            placeholder="e.g. s9601"
-          />
-          <Input
-            label="Phone (optional)"
-            name="phone"
-            value={form.phone}
-            onChange={(e) => setForm({ ...form, phone: e.target.value })}
-            placeholder="Phone number"
-          />
-        </div>
         {!editing && form.rollNumber.trim() && form.tradeId && (
           <p style={{ color: 'var(--muted)', fontSize: 12.5, margin: '0 0 10px' }}>
             Login ID will be{' '}
@@ -785,45 +752,6 @@ export const StudentsPage = () => {
             initial password policy: <strong>students</strong>
           </p>
         )}
-        <div className="form-row">
-          <Input
-            label="Date of birth (optional)"
-            name="dateOfBirth"
-            type="date"
-            value={form.dateOfBirth}
-            onChange={(e) => setForm({ ...form, dateOfBirth: e.target.value })}
-          />
-          <Input
-            label="Admission date (optional)"
-            name="admissionDate"
-            type="date"
-            value={form.admissionDate}
-            onChange={(e) => setForm({ ...form, admissionDate: e.target.value })}
-          />
-        </div>
-        <Input
-          label="Address (optional)"
-          name="address"
-          value={form.address}
-          onChange={(e) => setForm({ ...form, address: e.target.value })}
-          placeholder="Home address"
-        />
-        <div className="form-row">
-          <Input
-            label="Parent/Guardian name (optional)"
-            name="parentGuardianName"
-            value={form.parentGuardianName}
-            onChange={(e) => setForm({ ...form, parentGuardianName: e.target.value })}
-            placeholder="Guardian name"
-          />
-          <Input
-            label="Parent/Guardian phone (optional)"
-            name="parentGuardianPhone"
-            value={form.parentGuardianPhone}
-            onChange={(e) => setForm({ ...form, parentGuardianPhone: e.target.value })}
-            placeholder="Guardian phone"
-          />
-        </div>
         {editing ? (
           <p style={{ color: 'var(--muted)', fontSize: 12.5, margin: 0 }}>
             The backend update API supports trade, batch, roll number and status. The student&apos;s
@@ -986,23 +914,9 @@ export const StudentsPage = () => {
                 <option>Inactive</option>
                 <option>Suspended</option>
               </Select>
-              <Input label="Username (optional)" name="singleUsername" value={singleForm.username} onChange={(e) => setSingleForm({ ...singleForm, username: e.target.value.toLowerCase() })} placeholder="Optional username" />
             </div>
             <div className="form-row">
-              <Input label="Email (optional)" name="singleEmail" value={singleForm.email} onChange={(e) => setSingleForm({ ...singleForm, email: e.target.value })} placeholder="Optional email" />
               <Input label="Device User ID (optional)" name="singleDeviceUserId" value={singleForm.deviceUserId} onChange={(e) => setSingleForm({ ...singleForm, deviceUserId: e.target.value })} placeholder="Optional" />
-            </div>
-            <div className="form-row">
-              <Input label="Phone (optional)" name="singlePhone" value={singleForm.phone} onChange={(e) => setSingleForm({ ...singleForm, phone: e.target.value })} placeholder="Phone number" />
-              <Input label="Address (optional)" name="singleAddress" value={singleForm.address} onChange={(e) => setSingleForm({ ...singleForm, address: e.target.value })} placeholder="Address" />
-            </div>
-            <div className="form-row">
-              <Input label="Date of birth (optional)" name="singleDob" type="date" value={singleForm.dateOfBirth} onChange={(e) => setSingleForm({ ...singleForm, dateOfBirth: e.target.value })} />
-              <Input label="Admission date (optional)" name="singleAdmission" type="date" value={singleForm.admissionDate} onChange={(e) => setSingleForm({ ...singleForm, admissionDate: e.target.value })} />
-            </div>
-            <div className="form-row">
-              <Input label="Parent/Guardian name (optional)" name="singlePgName" value={singleForm.parentGuardianName} onChange={(e) => setSingleForm({ ...singleForm, parentGuardianName: e.target.value })} placeholder="Guardian name" />
-              <Input label="Parent/Guardian phone (optional)" name="singlePgPhone" value={singleForm.parentGuardianPhone} onChange={(e) => setSingleForm({ ...singleForm, parentGuardianPhone: e.target.value })} placeholder="Guardian phone" />
             </div>
           </div>
         )}

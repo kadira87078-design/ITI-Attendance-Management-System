@@ -211,7 +211,8 @@ function generateTempPassword(length = DEFAULT_TEMP_PASSWORD_LENGTH) {
 // Direct creation (createStudent) uses the Principal-entered email and
 // manually entered password so the confirmation dialog hands out working
 // credentials. Bulk import has no credential contract and keeps the
-// generated email plus a temporary password (reset required before sign-in).
+// generated email plus the fixed initial-password policy ("students"),
+// so imported accounts can sign in with their Login ID immediately.
 function resolveStudentCredentials({
   email,
   password,
@@ -230,9 +231,12 @@ function resolveStudentCredentials({
         .replace(/^-+|-+$/g, "") || "student";
     return {
       normalizedEmail: `student-${emailRoll}@iti.edu`,
-      passwordForAuth: generateTempPassword(),
+      // Fixed initial-password policy (same value the UI synthetic flow and
+      // credential sheets use) so bulk-imported accounts can actually sign
+      // in with their Login ID. Never a random, undisclosed password.
+      passwordForAuth: "students",
       credentialNotice:
-        "Account created. Credential delivery is not configured; the user cannot sign in until a password reset is issued.",
+        "Account created with initial credentials (Login ID + initial password policy); distribute via the credential sheet.",
     };
   }
 
@@ -669,8 +673,16 @@ async function provisionTeacher(caller, row) {
     throw invalidStatusError();
   }
 
-  // Teacher Login ID is TRADE@JOINING_YEAR (e.g. ELECTRICAL@2022).
+  // Teacher Login ID is TRADE@JOINING_YEAR (e.g. ELECTRICAL@2022). It is
+  // mandatory now: accounts without one (legacy no-trade flow) could never
+  // sign in by Login ID and blocked permanent deletion confirmation.
   const { canonicalTradeId, joiningYear, loginId: teacherLoginId } = resolveTeacherLoginId(row);
+  if (!teacherLoginId) {
+    throw new HttpError(
+      "invalid-argument",
+      "Trade and joining year are required to generate the teacher Login ID (TRADE@JOINING_YEAR).",
+    );
+  }
   if (teacherLoginId) {
     const byLoginSnap = await adminDb
       .collection("users")
@@ -716,8 +728,12 @@ async function provisionTeacher(caller, row) {
     }
     passwordForAuth = String(password);
   } else {
-    normalizedEmail = `teacher-${normalizedName.toLowerCase().replace(/\s+/g, ".")}@iti.edu`;
-    passwordForAuth = generateTempPassword();
+    // No explicit credentials supplied: derive the same synthetic email +
+    // fixed initial-password policy the UI flow uses, so the account can
+    // sign in immediately with its Login ID. (Random undisclosed temp
+    // passwords, the previous behaviour, produced unusable accounts.)
+    normalizedEmail = `${canonicalTradeId.toLowerCase()}${joiningYear}@lmit.edu`;
+    passwordForAuth = "teacher";
   }
 
   // Username defaults to the derived email local part; availability is
@@ -829,7 +845,7 @@ async function provisionTeacher(caller, row) {
     name: normalizedName,
     status: userStatus,
     notice:
-      "Account created. Credential delivery is not configured; the user cannot sign in until a password reset is issued.",
+      "Account created. Distribute the Login ID and initial password policy via the credential sheet.",
   };
 }
 
@@ -2899,13 +2915,26 @@ function planTeacherPermanentDeletion(input) {
     // Auth-only reconciliation (docs already gone after a partial failure).
     return { collectionsToDelete: [], loginId: snapshotLogin, authOnly: true, blockers: [] };
   }
+  // Legacy teachers may have no stored Login ID (pre-Login-ID accounts).
+  // For those, confirmation may use another stable identifier shown in
+  // the modal (teacherId or email) instead of being permanently blocked.
+  const fallbacks = (input.fallbackIdentifiers || [])
+    .map((v) => String(v || "").trim())
+    .filter(Boolean);
   if (!snapshotLogin) {
-    throw new HttpError(
-      "invalid-argument",
-      "Teacher Login ID is missing on the record; deletion refused.",
-    );
-  }
-  if (snapshotLogin.toUpperCase() !== expected) {
+    if (fallbacks.length === 0) {
+      throw new HttpError(
+        "invalid-argument",
+        "Teacher Login ID is missing on the record; deletion refused.",
+      );
+    }
+    if (!fallbacks.some((v) => v.toUpperCase() === expected)) {
+      throw new HttpError(
+        "invalid-argument",
+        "Confirmation does not match the teacher record; deletion refused.",
+      );
+    }
+  } else if (snapshotLogin.toUpperCase() !== expected && !fallbacks.some((v) => v.toUpperCase() === expected)) {
     throw new HttpError(
       "invalid-argument",
       "Login ID does not match the teacher record; deletion refused.",
@@ -2958,6 +2987,7 @@ async function permanentDeleteTeacher(ctx) {
     authExists,
     loginId: snapshotLoginId,
     expectedLoginId,
+    fallbackIdentifiers: [snapshot.teacherId, snapshot.email],
     referenceCounts,
   });
 
@@ -3312,11 +3342,22 @@ async function listStudents(ctx) {
 
 function teacherToRecord(id, data) {
   const d = data || {};
+  // Derived for legacy records without a stored Login ID (display +
+  // delete-confirmation; mirrors studentToRecord). Never written back here.
+  const derivedYear =
+    d.joiningYear ||
+    (d.joiningDate && /^\d{4}-/.test(String(d.joiningDate))
+      ? String(d.joiningDate).slice(0, 4)
+      : null);
+  const derivedLoginId =
+    d.tradeId && derivedYear
+      ? `${String(d.tradeId).trim().toUpperCase()}@${derivedYear}`
+      : null;
   return {
     uid: id,
     teacherId: d.teacherId || null,
     joiningYear: d.joiningYear || null,
-    loginId: d.loginId || null,
+    loginId: d.loginId || derivedLoginId,
     name: d.name || "",
     email: d.email || "",
     username: d.username || "",

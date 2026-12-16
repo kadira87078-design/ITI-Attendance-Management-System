@@ -93,16 +93,17 @@ describe("resolveStudentCredentials", () => {
     );
   });
 
-  it("keeps generated credentials for bulk import", () => {
+  it("uses the initial-password policy for bulk import (loginable accounts)", () => {
     const result = resolveStudentCredentials({
       normalizedRollNumber: "S 1234/5",
       useProvidedCredentials: false,
     });
 
     assert.equal(result.normalizedEmail, "student-s-1234-5@iti.edu");
-    assert.equal(typeof result.passwordForAuth, "string");
-    assert.ok(result.passwordForAuth.length >= 12);
-    assert.match(result.credentialNotice, /password reset/i);
+    // Fixed policy password (not a random undisclosed temp password), so
+    // bulk-imported students can sign in with Login ID + "students".
+    assert.equal(result.passwordForAuth, "students");
+    assert.match(result.credentialNotice, /initial|policy/i);
   });
 });
 

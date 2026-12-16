@@ -160,7 +160,13 @@ export const createTeacher = onCall<CreateTeacherRequest>(
     // mirroring the server backend's provisionTeacher.
     const { canonicalTradeId, joiningYear, loginId: teacherLoginId } =
       resolveTeacherLoginId(request.data);
-    if (teacherLoginId) {
+    if (!teacherLoginId) {
+      throw new HttpsError(
+        "invalid-argument",
+        "Trade and joining year are required to generate the teacher Login ID (TRADE@JOINING_YEAR).",
+      );
+    }
+    {
       const byLoginSnap = await adminDb
         .collection("users")
         .where("loginId", "==", teacherLoginId)
@@ -193,8 +199,8 @@ export const createTeacher = onCall<CreateTeacherRequest>(
     }
 
     // Credentials supplied by the ADMIN UI (synthetic Auth email + fixed
-    // initial password) are honored; otherwise the legacy generated
-    // email/temp-password flow applies.
+    // initial password) are honored; otherwise derive the same synthetic
+    // email + initial-password policy so the account can sign in by Login ID.
     let normalizedEmail: string;
     let passwordForAuth: string;
     if (email && password) {
@@ -210,8 +216,8 @@ export const createTeacher = onCall<CreateTeacherRequest>(
       }
       passwordForAuth = String(password);
     } else {
-      normalizedEmail = `teacher-${normalizedName.toLowerCase().replace(/\s+/g, ".")}@iti.edu`;
-      passwordForAuth = generateTempPassword();
+      normalizedEmail = `${canonicalTradeId.toLowerCase()}${joiningYear}@lmit.edu`;
+      passwordForAuth = "teacher";
     }
 
     const normalizedUsername =

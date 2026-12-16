@@ -45,6 +45,19 @@ describe("planTeacherPermanentDeletion (mirror)", () => {
     ).toThrow(/1 teacher assignment/);
   });
 
+  it("legacy teacher without Login ID confirms via Teacher ID fallback", () => {
+    const plan = planTeacherPermanentDeletion({
+      teacherExists: true,
+      userExists: true,
+      authExists: true,
+      loginId: null,
+      expectedLoginId: "t-legacy-1",
+      fallbackIdentifiers: ["T-LEGACY-1"],
+      referenceCounts: EMPTY,
+    });
+    expect(plan.collectionsToDelete).toEqual(["teachers", "users"]);
+  });
+
   it("supports the auth-only reconciliation path", () => {
     const plan = planTeacherPermanentDeletion({
       teacherExists: false,

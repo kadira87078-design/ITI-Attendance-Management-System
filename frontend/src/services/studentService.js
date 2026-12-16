@@ -63,7 +63,7 @@ export const studentService = {
     // Login ID is ROLL+TRADE@LMIT; the Auth email is a synthetic unique
     // address derived from both. Explicitly supplied credentials (legacy
     // API callers) still win; otherwise the fixed initial policy applies.
-    const useSynthetic = !clean(data.email);
+    const useSynthetic = !clean(data.email) || !clean(data.password);
     const payload = {
       name: clean(data.name),
       tradeId: clean(data.tradeId),
@@ -76,20 +76,8 @@ export const studentService = {
       status: toBackendStatus(data.status || 'Active')
     };
     if (data.deviceUserId) payload.deviceUserId = clean(data.deviceUserId);
-    for (const field of [
-      'username',
-      'phone',
-      'address',
-      'dateOfBirth',
-      'admissionDate',
-      'parentGuardianName',
-      'parentGuardianPhone'
-    ]) {
-      if (data[field]) {
-        payload[field] =
-          field === 'username' ? clean(data[field]).toLowerCase() : clean(data[field]);
-      }
-    }
+    // Simplified creation: personal optionals (username/phone/address/DOB/
+    // admission/parent-guardian) are no longer collected or sent.
 
     const result = await callFunction('createStudent', payload);
 
@@ -122,20 +110,6 @@ export const studentService = {
     if (data.rollNumber) payload.rollNumber = clean(data.rollNumber).toUpperCase();
     if (data.status) payload.status = toBackendStatus(data.status);
     if (data.deviceUserId !== undefined) payload.deviceUserId = clean(data.deviceUserId);
-    for (const field of [
-      'username',
-      'phone',
-      'address',
-      'dateOfBirth',
-      'admissionDate',
-      'parentGuardianName',
-      'parentGuardianPhone'
-    ]) {
-      if (data[field]) {
-        payload[field] =
-          field === 'username' ? clean(data[field]).toLowerCase() : clean(data[field]);
-      }
-    }
 
     const result = await callFunction('updateStudent', payload);
 

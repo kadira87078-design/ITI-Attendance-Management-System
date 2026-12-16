@@ -15,16 +15,10 @@ import { Loader } from '../../../components/common/Loader';
 
 const emptyForm = {
   name: '',
-  teacherId: '',
   joiningYear: '',
   tradeId: '',
   batchId: '',
-  status: 'Active',
-  username: '',
-  phone: '',
-  address: '',
-  joiningDate: '',
-  designation: ''
+  status: 'Active'
 };
 
 export const TeachersPage = () => {
@@ -107,16 +101,10 @@ export const TeachersPage = () => {
     setEditing(teacher.uid);
     setForm({
       name: teacher.name,
-      teacherId: teacher.teacherId || '',
       joiningYear: teacher.joiningYear ? String(teacher.joiningYear) : '',
       tradeId: teacher.tradeId,
       batchId: teacher.batchId,
-      status: teacher.status || 'Active',
-      username: teacher.username && teacher.username !== teacher.email ? teacher.username : '',
-      phone: teacher.phone || '',
-      address: teacher.address || '',
-      joiningDate: teacher.joiningDate || '',
-      designation: teacher.designation || ''
+      status: teacher.status || 'Active'
     });
     setError('');
     setShowForm(true);
@@ -356,22 +344,13 @@ export const TeachersPage = () => {
           onChange={(e) => setForm({ ...form, name: e.target.value })}
           placeholder="Teacher name"
         />
-        <div className="form-row">
-          <Input
-            label="Teacher ID (optional)"
-            name="teacherId"
-            value={form.teacherId}
-            onChange={(e) => setForm({ ...form, teacherId: e.target.value })}
-            placeholder="Staff identifier"
-          />
-          <Input
-            label="Joining year"
-            name="joiningYear"
-            value={form.joiningYear}
-            onChange={(e) => setForm({ ...form, joiningYear: e.target.value })}
-            placeholder="e.g. 2022"
-          />
-        </div>
+        <Input
+          label="Joining year"
+          name="joiningYear"
+          value={form.joiningYear}
+          onChange={(e) => setForm({ ...form, joiningYear: e.target.value })}
+          placeholder="e.g. 2022"
+        />
         {form.tradeId && /^\d{4}$/.test(String(form.joiningYear || '').trim()) && (
           <p style={{ color: 'var(--muted)', fontSize: 12.5, margin: '0 0 10px' }}>
             Login ID will be <strong>{`${form.tradeId.toUpperCase()}@${String(form.joiningYear).trim()}`}</strong> ·
@@ -411,45 +390,6 @@ export const TeachersPage = () => {
           <option>Inactive</option>
           <option>Suspended</option>
         </Select>
-        <div className="form-row">
-          <Input
-            label="Username (optional)"
-            name="username"
-            value={form.username}
-            onChange={(e) => setForm({ ...form, username: e.target.value.toLowerCase() })}
-            placeholder="e.g. alice.teacher (derived from email if blank)"
-          />
-          <Input
-            label="Phone (optional)"
-            name="phone"
-            value={form.phone}
-            onChange={(e) => setForm({ ...form, phone: e.target.value })}
-            placeholder="Phone number"
-          />
-        </div>
-        <div className="form-row">
-          <Input
-            label="Joining date (optional)"
-            name="joiningDate"
-            type="date"
-            value={form.joiningDate}
-            onChange={(e) => setForm({ ...form, joiningDate: e.target.value })}
-          />
-          <Input
-            label="Designation (optional)"
-            name="designation"
-            value={form.designation}
-            onChange={(e) => setForm({ ...form, designation: e.target.value })}
-            placeholder="e.g. Senior Instructor"
-          />
-        </div>
-        <Input
-          label="Address (optional)"
-          name="address"
-          value={form.address}
-          onChange={(e) => setForm({ ...form, address: e.target.value })}
-          placeholder="Home address"
-        />
         {editing ? (
           <p style={{ color: 'var(--muted)', fontSize: 12.5, margin: 0 }}>
             The backend update API supports trade, batch and status. Use the Assignments page to
@@ -494,8 +434,9 @@ export const TeachersPage = () => {
               onClick={confirmPermanentDelete}
               disabled={
                 permanentBusy ||
-                !permanentTarget?.loginId ||
-                permanentConfirm.trim().toUpperCase() !== String(permanentTarget.loginId).toUpperCase()
+                !(permanentTarget?.loginId || permanentTarget?.teacherId || permanentTarget?.email) ||
+                permanentConfirm.trim().toUpperCase() !==
+                  String(permanentTarget?.loginId || permanentTarget?.teacherId || permanentTarget?.email || '').toUpperCase()
               }
             >
               <Trash2 size={14} style={{ verticalAlign: -2 }} /> {permanentBusy ? 'Deleting…' : 'Delete permanently'}
@@ -514,16 +455,16 @@ export const TeachersPage = () => {
         )}
         <div className="kv-grid" style={{ marginBottom: 12 }}>
           <div className="kv"><div className="k">Teacher name</div><div className="v">{permanentTarget?.name || '—'}</div></div>
-          <div className="kv"><div className="k">Login ID</div><div className="v">{permanentTarget?.loginId || '—'}</div></div>
+          <div className="kv"><div className="k">Login ID</div><div className="v">{permanentTarget?.loginId || permanentTarget?.teacherId || permanentTarget?.email || '—'}</div></div>
           <div className="kv"><div className="k">Trade</div><div className="v">{permanentTarget?.tradeId || '—'}</div></div>
           <div className="kv"><div className="k">Batch</div><div className="v">{batchById.get(permanentTarget?.batchId)?.name || permanentTarget?.batchId || '—'}</div></div>
         </div>
         <Input
-          label={`Type the Login ID (${permanentTarget?.loginId || '—'}) to confirm`}
+          label={`Type the Login ID (${permanentTarget?.loginId || permanentTarget?.teacherId || permanentTarget?.email || '—'}) to confirm`}
           name="permanentTeacherConfirm"
           value={permanentConfirm}
           onChange={(e) => setPermanentConfirm(e.target.value.toUpperCase())}
-          placeholder={permanentTarget?.loginId || ''}
+          placeholder={permanentTarget?.loginId || permanentTarget?.teacherId || permanentTarget?.email || ''}
           autoComplete="off"
         />
       </Modal>

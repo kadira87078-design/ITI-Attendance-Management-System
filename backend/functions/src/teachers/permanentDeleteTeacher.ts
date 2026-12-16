@@ -43,6 +43,7 @@ export function planTeacherPermanentDeletion(input: {
   authExists: boolean;
   loginId?: string | null;
   expectedLoginId?: string | null;
+  fallbackIdentifiers?: Array<string | null | undefined>;
   referenceCounts?: ReferenceCounts;
 }): { collectionsToDelete: string[]; loginId: string | null; authOnly: boolean } {
   const expected = String(input.expectedLoginId || "").trim().toUpperCase();
@@ -68,10 +69,20 @@ export function planTeacherPermanentDeletion(input: {
   if (!input.teacherExists && !input.userExists) {
     return { collectionsToDelete: [], loginId: snapshotLogin, authOnly: true };
   }
+  const fallbacks = (input.fallbackIdentifiers || [])
+    .map((v) => String(v || "").trim())
+    .filter(Boolean);
   if (!snapshotLogin) {
-    throw new HttpsError("invalid-argument", "Teacher Login ID is missing on the record; deletion refused.");
-  }
-  if (snapshotLogin.toUpperCase() !== expected) {
+    if (fallbacks.length === 0) {
+      throw new HttpsError("invalid-argument", "Teacher Login ID is missing on the record; deletion refused.");
+    }
+    if (!fallbacks.some((v) => v.toUpperCase() === expected)) {
+      throw new HttpsError("invalid-argument", "Confirmation does not match the teacher record; deletion refused.");
+    }
+  } else if (
+    snapshotLogin.toUpperCase() !== expected &&
+    !fallbacks.some((v) => v.toUpperCase() === expected)
+  ) {
     throw new HttpsError("invalid-argument", "Login ID does not match the teacher record; deletion refused.");
   }
   const collectionsToDelete: string[] = [];
@@ -147,6 +158,7 @@ export const permanentDeleteTeacher = onCall<PermanentDeleteTeacherRequest>(
       authExists,
       loginId: snapshotLoginId,
       expectedLoginId,
+      fallbackIdentifiers: [snapshot.teacherId as string, snapshot.email as string],
       referenceCounts,
     });
 
