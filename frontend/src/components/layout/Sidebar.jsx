@@ -49,8 +49,14 @@ export const Sidebar = () => {
         {items.map((item) => {
           const Icon = item.icon;
           const to = item.key === 'students' ? studentsTo : item.to;
+          // ADMIN has no Holiday Requests access; this entry reaches only
+          // the pre-existing student-addition workflow on the same page.
           const label =
-            item.key === 'students' && user?.role === 'student' ? item.studentLabel : item.label;
+            item.key === 'requests' && user?.role === 'admin'
+              ? 'Student Addition Requests'
+              : item.key === 'students' && user?.role === 'student'
+                ? item.studentLabel
+                : item.label;
           return (
             <NavLink
               key={item.key}

@@ -23,6 +23,7 @@ const MANAGEMENT_PERMISSIONS = [
   'teacher.create',
   'teacher.edit',
   'teacher.delete',
+  'teacher.permanentDelete',
   'user.enable',
   'request.view',
   'profile.edit'

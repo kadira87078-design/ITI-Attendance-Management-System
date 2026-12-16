@@ -35,6 +35,7 @@ const AuditAction = {
   BATCH_UPDATED: "BATCH_UPDATED",
   BATCH_DELETED: "BATCH_DELETED",
   CREDENTIALS_EXPORTED: "CREDENTIALS_EXPORTED",
+  TEACHER_DELETED: "TEACHER_DELETED",
 };
 
 // Keys that must never be persisted in audit logs.

@@ -42,10 +42,15 @@ export const TeachersPage = () => {
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null);
+  const [permanentTarget, setPermanentTarget] = useState(null);
+  const [permanentConfirm, setPermanentConfirm] = useState('');
+  const [permanentError, setPermanentError] = useState('');
+  const [permanentBusy, setPermanentBusy] = useState(false);
 
   const canCreate = can('teacher.create');
   const canEdit = can('teacher.edit');
   const canDelete = can('teacher.delete');
+  const canPermanentDelete = can('teacher.permanentDelete');
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -190,6 +195,27 @@ export const TeachersPage = () => {
     }
   };
 
+  const confirmPermanentDelete = async () => {
+    if (!permanentTarget) return;
+    setPermanentBusy(true);
+    setPermanentError('');
+    try {
+      const result = await teacherService.permanentDeleteTeacher(
+        permanentTarget.uid,
+        permanentConfirm.trim().toUpperCase(),
+      );
+      setNotice(result.notice || `Teacher ${permanentTarget.name} was permanently deleted.`);
+      setPermanentTarget(null);
+      setPermanentConfirm('');
+      load();
+    } catch (err) {
+      // Backend reference blocks (failed-precondition) are shown verbatim.
+      setPermanentError(err.message || 'Could not permanently delete the teacher.');
+    } finally {
+      setPermanentBusy(false);
+    }
+  };
+
   const columns = [
     {
       key: 'name',
@@ -220,7 +246,7 @@ export const TeachersPage = () => {
       sortable: true,
       render: (teacher) => <StatusPill status={teacher.status} />
     },
-    ...(canEdit || canDelete
+    ...(canEdit || canDelete || canPermanentDelete
       ? [
           {
             key: 'actions',
@@ -236,8 +262,22 @@ export const TeachersPage = () => {
                   </button>
                 )}
                 {canDelete && (
-                  <button type="button" className="btn btn-sm btn-danger" aria-label={`Delete ${teacher.name}`} onClick={() => setDeleteTarget(teacher)}>
-                    <Trash2 size={13} /> Delete
+                  <button type="button" className="btn btn-sm btn-danger" aria-label={`Deactivate ${teacher.name}`} onClick={() => setDeleteTarget(teacher)}>
+                    <Trash2 size={13} /> Deactivate
+                  </button>
+                )}
+                {canPermanentDelete && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-danger"
+                    aria-label={`Permanently delete ${teacher.name}`}
+                    onClick={() => {
+                      setPermanentError('');
+                      setPermanentConfirm('');
+                      setPermanentTarget(teacher);
+                    }}
+                  >
+                    <Trash2 size={13} /> Delete permanently
                   </button>
                 )}
               </span>
@@ -426,20 +466,66 @@ export const TeachersPage = () => {
       <Modal
         open={!!deleteTarget}
         onClose={() => !submitting && setDeleteTarget(null)}
-        title="Delete teacher"
+        title="Deactivate teacher"
         footer={
           <>
             <Button onClick={() => setDeleteTarget(null)} disabled={submitting}>Cancel</Button>
             <Button variant="danger" onClick={confirmDelete} disabled={submitting}>
-              <Trash2 size={14} style={{ verticalAlign: -2 }} /> {submitting ? 'Deleting…' : 'Delete'}
+              <Trash2 size={14} style={{ verticalAlign: -2 }} /> {submitting ? 'Deactivating…' : 'Deactivate'}
             </Button>
           </>
         }
       >
         <p style={{ margin: 0 }}>
-          Soft-delete <strong>{deleteTarget?.name}</strong>? The record is kept for audit, marked
+          Deactivate <strong>{deleteTarget?.name}</strong>? The record is kept for audit, marked
           inactive, and the sign-in account is disabled.
         </p>
+      </Modal>
+
+      <Modal
+        open={!!permanentTarget}
+        onClose={() => !permanentBusy && setPermanentTarget(null)}
+        title="Delete teacher permanently"
+        footer={
+          <>
+            <Button onClick={() => setPermanentTarget(null)} disabled={permanentBusy}>Cancel</Button>
+            <Button
+              variant="danger"
+              onClick={confirmPermanentDelete}
+              disabled={
+                permanentBusy ||
+                !permanentTarget?.loginId ||
+                permanentConfirm.trim().toUpperCase() !== String(permanentTarget.loginId).toUpperCase()
+              }
+            >
+              <Trash2 size={14} style={{ verticalAlign: -2 }} /> {permanentBusy ? 'Deleting…' : 'Delete permanently'}
+            </Button>
+          </>
+        }
+      >
+        <p style={{ margin: '0 0 12px' }}>
+          This permanently deletes the teacher <strong>{permanentTarget?.name}</strong>, their profile,
+          and their login account. This cannot be undone. If any assignment or request record still
+          references this teacher, deletion will be blocked — deactivate the teacher instead.
+          Historical attendance records are never deleted.
+        </p>
+        {permanentError && (
+          <div className="error-banner" role="alert" style={{ marginBottom: 12 }}>{permanentError}</div>
+        )}
+        <div className="kv-grid" style={{ marginBottom: 12 }}>
+          <div className="kv"><div className="k">Teacher name</div><div className="v">{permanentTarget?.name || '—'}</div></div>
+          <div className="kv"><div className="k">Login ID</div><div className="v">{permanentTarget?.loginId || '—'}</div></div>
+          <div className="kv"><div className="k">Trade</div><div className="v">{permanentTarget?.tradeId || '—'}</div></div>
+          <div className="kv"><div className="k">Batch</div><div className="v">{batchById.get(permanentTarget?.batchId)?.name || permanentTarget?.batchId || '—'}</div></div>
+        </div>
+        <Input
+          label={`Type the Login ID (${permanentTarget?.loginId || '—'}) to confirm`}
+          name="permanentTeacherConfirm"
+          value={permanentConfirm}
+          onChange={(e) => setPermanentConfirm(e.target.value.toUpperCase())}
+          placeholder={permanentTarget?.loginId || ''}
+          autoComplete="off"
+        />
       </Modal>
     </div>
   );

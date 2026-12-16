@@ -2860,6 +2860,162 @@ async function softDeleteTeacher(ctx) {
   };
 }
 
+// Permanent teacher deletion (ADMIN only). Deletes ONLY the teachers/{uid}
+// and users/{uid} documents and the Firebase Auth account, and only when no
+// operational record still references the teacher. Historical
+// attendance_records are never deleted or rewritten (a markedBy stamp on
+// attendance does not block: it is not a reporting dimension). Deactivate
+// (softDeleteTeacher above) remains the separate, reversible action.
+//
+// Failure order mirrors permanentDeleteStudent: Firestore documents first,
+// then Auth, with a partialFailure audit entry if Auth removal fails. The
+// authOnly path additionally reconciles the retry case where the documents
+// are already gone but the Auth account remains.
+const TEACHER_REFERENCE_LABELS = [
+  ["teacher_assignments", "teacher assignment(s)"],
+  ["student_addition_requests", "student addition request(s)"],
+  ["attendance_permission_requests", "attendance permission request(s)"],
+];
+
+function planTeacherPermanentDeletion(input) {
+  const expected = String(input.expectedLoginId || "").trim().toUpperCase();
+  if (!expected) {
+    throw new HttpError("invalid-argument", "Login ID confirmation is required; deletion refused.");
+  }
+  const snapshotLogin = input.loginId ? String(input.loginId).trim() : null;
+  if (!input.teacherExists && !input.userExists && !input.authExists) {
+    throw new HttpError("not-found", "Teacher not found.");
+  }
+  const blockers = collectBlockers(input.referenceCounts, TEACHER_REFERENCE_LABELS);
+  if (blockers.length > 0) {
+    const summary = blockers.map((b) => `${b.count} ${b.label}`).join(", ");
+    throw new HttpError(
+      "failed-precondition",
+      `Teacher cannot be permanently deleted because records still reference this teacher: ${summary}. ` +
+        "Remove the assignments/requests or deactivate the teacher instead. Historical attendance records are never deleted.",
+    );
+  }
+  if (!input.teacherExists && !input.userExists) {
+    // Auth-only reconciliation (docs already gone after a partial failure).
+    return { collectionsToDelete: [], loginId: snapshotLogin, authOnly: true, blockers: [] };
+  }
+  if (!snapshotLogin) {
+    throw new HttpError(
+      "invalid-argument",
+      "Teacher Login ID is missing on the record; deletion refused.",
+    );
+  }
+  if (snapshotLogin.toUpperCase() !== expected) {
+    throw new HttpError(
+      "invalid-argument",
+      "Login ID does not match the teacher record; deletion refused.",
+    );
+  }
+  const collectionsToDelete = [];
+  if (input.teacherExists) collectionsToDelete.push("teachers");
+  if (input.userExists) collectionsToDelete.push("users");
+  return { collectionsToDelete, loginId: snapshotLogin, authOnly: false, blockers: [] };
+}
+
+async function permanentDeleteTeacher(ctx) {
+  const caller = await ctx.requireAdmin();
+  const { teacherUid, loginId: expectedLoginId } = ctx.data || {};
+  if (!isNonEmptyString(teacherUid)) {
+    throw new HttpError("invalid-argument", "Teacher UID is required.");
+  }
+  const trimmedUid = teacherUid.trim();
+
+  const teacherRef = adminDb.collection("teachers").doc(trimmedUid);
+  const userRef = adminDb.collection("users").doc(trimmedUid);
+  const [teacherDoc, userDoc] = await Promise.all([teacherRef.get(), userRef.get()]);
+  const snapshot = (teacherDoc.exists && teacherDoc.data()) || (userDoc.exists && userDoc.data()) || {};
+  const snapshotLoginId =
+    snapshot.loginId ||
+    (snapshot.tradeId && snapshot.joiningYear ? `${snapshot.tradeId}@${snapshot.joiningYear}` : null);
+
+  let authExists = false;
+  try {
+    await adminAuth.getUser(trimmedUid);
+    authExists = true;
+  } catch (err) {
+    if (!err || err.code !== "auth/user-not-found") throw err;
+  }
+
+  const referenceCounts = {};
+  if (teacherDoc.exists || userDoc.exists || authExists) {
+    const entries = await Promise.all(
+      TEACHER_REFERENCE_LABELS.map(async ([collection]) => [
+        collection,
+        await countReferences(collection, "teacherUid", trimmedUid),
+      ]),
+    );
+    for (const [collection, count] of entries) referenceCounts[collection] = count;
+  }
+
+  const plan = planTeacherPermanentDeletion({
+    teacherExists: teacherDoc.exists,
+    userExists: userDoc.exists,
+    authExists,
+    loginId: snapshotLoginId,
+    expectedLoginId,
+    referenceCounts,
+  });
+
+  const batch = adminDb.batch();
+  if (plan.collectionsToDelete.includes("teachers")) batch.delete(teacherRef);
+  if (plan.collectionsToDelete.includes("users")) batch.delete(userRef);
+  if (plan.collectionsToDelete.length > 0) await batch.commit();
+
+  let authAlreadyGone = false;
+  try {
+    const removed = await removeStudentAuthUser(adminAuth, trimmedUid);
+    authAlreadyGone = removed.alreadyGone;
+  } catch (err) {
+    await logAudit({
+      actorUid: caller.uid,
+      targetUid: trimmedUid,
+      action: AuditAction.TEACHER_DELETED,
+      details: {
+        teacherUid: trimmedUid,
+        loginId: plan.loginId,
+        tradeId: snapshot.tradeId || "",
+        batchId: snapshot.batchId || "",
+        partialFailure: "AUTH_DELETE_FAILED",
+        deletedBy: caller.uid,
+      },
+    });
+    throw new HttpError(
+      "internal",
+      `Teacher records were deleted but the login account could not be removed (uid ${trimmedUid}). Retry the deletion to reconcile.`,
+    );
+  }
+
+  await logAudit({
+    actorUid: caller.uid,
+    targetUid: trimmedUid,
+    action: AuditAction.TEACHER_DELETED,
+    details: {
+      teacherUid: trimmedUid,
+      loginId: plan.loginId,
+      name: snapshot.name || null,
+      tradeId: snapshot.tradeId || "",
+      batchId: snapshot.batchId || "",
+      authAlreadyGone,
+      authOnlyReconcile: Boolean(plan.authOnly),
+      referenceCounts,
+      deletedBy: caller.uid,
+    },
+  });
+
+  return {
+    uid: trimmedUid,
+    loginId: plan.loginId,
+    deleted: true,
+    authAlreadyGone,
+    notice: "Teacher permanently deleted. Historical attendance records were preserved.",
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Reads: getStudent / listStudents / listTeachers
 // ---------------------------------------------------------------------------
@@ -5047,6 +5203,8 @@ module.exports = {
   planStudentPermanentDeletion,
   removeStudentAuthUser,
   softDeleteTeacher,
+  permanentDeleteTeacher,
+  planTeacherPermanentDeletion,
   updateStudent,
   updateTeacher,
   getStudent,
@@ -5116,6 +5274,8 @@ module.exports.handlers = {
   planStudentPermanentDeletion,
   removeStudentAuthUser,
   softDeleteTeacher,
+  permanentDeleteTeacher,
+  planTeacherPermanentDeletion,
   updateStudent,
   updateTeacher,
   getStudent,

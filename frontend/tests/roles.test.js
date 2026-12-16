@@ -78,6 +78,13 @@ describe('permission matrix', () => {
     }
   });
 
+  it('permanent teacher deletion is ADMIN-only', () => {
+    assert.equal(canDo('admin', 'teacher.permanentDelete'), true);
+    for (const role of ['principal', 'teacher', 'student']) {
+      assert.equal(canDo(role, 'teacher.permanentDelete'), false, role);
+    }
+  });
+
   it('every role has a defined permission list', () => {
     for (const role of ['admin', 'principal', 'teacher', 'student']) {
       assert.ok(Array.isArray(PERMISSIONS[role]), role);

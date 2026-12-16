@@ -123,6 +123,7 @@ export { createTeacher } from "./teachers/createTeacher";
 export { listTeachers } from "./teachers/listTeachers";
 export { updateTeacher } from "./teachers/updateTeacher";
 export { softDeleteTeacher } from "./teachers/softDeleteTeacher";
+export { permanentDeleteTeacher } from "./teachers/permanentDeleteTeacher";
 
 // Phase 2 - Trade Management
 export { createTrade } from "./trades/createTrade";

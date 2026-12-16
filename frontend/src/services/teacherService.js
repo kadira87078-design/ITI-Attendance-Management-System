@@ -211,7 +211,17 @@ export const teacherService = {
     });
   },
 
+  // Deactivate (soft-delete): record kept, account disabled.
   async deleteTeacher(id) {
     return callFunction('softDeleteTeacher', { teacherUid: id });
+  },
+
+  // Permanent deletion (ADMIN only, backend reference-checked): succeeds
+  // only when no assignment/request records reference the teacher.
+  async permanentDeleteTeacher(id, expectedLoginId) {
+    return callFunction('permanentDeleteTeacher', {
+      teacherUid: id,
+      loginId: String(expectedLoginId || '').trim().toUpperCase(),
+    });
   }
 };

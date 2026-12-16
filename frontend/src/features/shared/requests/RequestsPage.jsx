@@ -280,7 +280,7 @@ export const RequestsPage = () => {
   return (
     <div>
       <div className="page-head">
-        <h1>Holiday Requests</h1>
+        <h1>{isAdmin ? 'Student Addition Requests' : 'Holiday Requests'}</h1>
         <p>
           {(isTeacher || isStudent) && 'Apply for a holiday and track your requests'}
           {isPrincipal && 'Review and decide holiday requests'}
