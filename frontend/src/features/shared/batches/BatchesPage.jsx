@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Plus, Pencil, Power } from 'lucide-react';
+import { Plus, Pencil, Power, Trash2 } from 'lucide-react';
 import { useAuth } from '../../../app/providers/AuthProvider';
 import { batchService } from '../../../services/batchService';
 import { tradeService } from '../../../services/tradeService';
@@ -34,9 +34,14 @@ export const BatchesPage = () => {
   const [formError, setFormError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [deactivateTarget, setDeactivateTarget] = useState(null);
+  const [permanentTarget, setPermanentTarget] = useState(null);
+  const [permanentConfirm, setPermanentConfirm] = useState('');
+  const [permanentError, setPermanentError] = useState('');
+  const [permanentBusy, setPermanentBusy] = useState(false);
 
   const canCreate = can('batch.create');
   const canEdit = can('batch.edit');
+  const canPermanentDelete = can('batch.permanentDelete');
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -129,6 +134,24 @@ export const BatchesPage = () => {
     }
   };
 
+  const confirmPermanentDelete = async () => {
+    if (!permanentTarget) return;
+    setPermanentBusy(true);
+    setPermanentError('');
+    try {
+      const result = await batchService.permanentDeleteBatch(permanentTarget.id, permanentConfirm.trim());
+      setNotice(result.notice || `Batch ${permanentTarget.name} was permanently deleted.`);
+      setPermanentTarget(null);
+      setPermanentConfirm('');
+      load();
+    } catch (err) {
+      // Backend reference blocks (failed-precondition) are shown verbatim.
+      setPermanentError(err.message || 'Could not permanently delete the batch.');
+    } finally {
+      setPermanentBusy(false);
+    }
+  };
+
   const columns = [
     {
       key: 'name',
@@ -171,6 +194,20 @@ export const BatchesPage = () => {
                     onClick={() => setDeactivateTarget(batch)}
                   >
                     <Power size={13} /> Deactivate
+                  </button>
+                )}
+                {canPermanentDelete && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-danger"
+                    aria-label={`Permanently delete ${batch.name}`}
+                    onClick={() => {
+                      setPermanentError('');
+                      setPermanentConfirm('');
+                      setPermanentTarget(batch);
+                    }}
+                  >
+                    <Trash2 size={13} /> Delete permanently
                   </button>
                 )}
               </span>
@@ -310,6 +347,42 @@ export const BatchesPage = () => {
           Deactivate <strong>{deactivateTarget?.name}</strong>? The batch and its students are kept,
           and the batch can be reactivated by editing its status.
         </p>
+      </Modal>
+
+      <Modal
+        open={!!permanentTarget}
+        onClose={() => !permanentBusy && setPermanentTarget(null)}
+        title="Delete batch permanently"
+        footer={
+          <>
+            <Button onClick={() => setPermanentTarget(null)} disabled={permanentBusy}>Cancel</Button>
+            <Button
+              variant="danger"
+              onClick={confirmPermanentDelete}
+              disabled={permanentBusy || permanentConfirm.trim() !== (permanentTarget?.id || '')}
+            >
+              <Trash2 size={14} style={{ verticalAlign: -2 }} /> {permanentBusy ? 'Deleting…' : 'Delete permanently'}
+            </Button>
+          </>
+        }
+      >
+        <p style={{ margin: '0 0 12px' }}>
+          This permanently deletes the batch <strong>{permanentTarget?.name}</strong> ({permanentTarget?.id}).
+          This cannot be undone. If any student, teacher, assignment, request, or historical attendance
+          record still references this batch, deletion will be blocked — deactivate the batch instead.
+          Historical attendance is never deleted.
+        </p>
+        {permanentError && (
+          <div className="error-banner" role="alert" style={{ marginBottom: 12 }}>{permanentError}</div>
+        )}
+        <Input
+          label={`Type the batch ID (${permanentTarget?.id || ''}) to confirm`}
+          name="permanentBatchConfirm"
+          value={permanentConfirm}
+          onChange={(e) => setPermanentConfirm(e.target.value)}
+          placeholder={permanentTarget?.id || ''}
+          autoComplete="off"
+        />
       </Modal>
     </div>
   );

@@ -9,9 +9,11 @@ const MANAGEMENT_PERMISSIONS = [
   'trade.create',
   'trade.edit',
   'trade.delete',
+  'trade.permanentDelete',
   'batch.view',
   'batch.create',
   'batch.edit',
+  'batch.permanentDelete',
   'assignment.view',
   'assignment.manage',
   'holiday.view',
@@ -23,8 +25,6 @@ const MANAGEMENT_PERMISSIONS = [
   'teacher.delete',
   'user.enable',
   'request.view',
-  'request.approve',
-  'request.reject',
   'profile.edit'
 ];
 
@@ -52,6 +52,10 @@ export const PERMISSIONS = {
     'assignment.view',
     'holiday.view',
     'request.view',
+    // Sole holiday-request approver (narrow exception to read-only; backend
+    // and rules enforce PRINCIPAL-only decisions, ADMIN excluded).
+    'request.approve',
+    'request.reject',
     'audit.view',
     'database.view',
     'profile.edit'
@@ -67,7 +71,7 @@ export const PERMISSIONS = {
     'request.view',
     'profile.edit'
   ],
-  student: ['dashboard.view', 'student.viewOwn', 'trade.view', 'holiday.view', 'profile.edit']
+  student: ['dashboard.view', 'student.viewOwn', 'trade.view', 'holiday.view', 'request.create', 'request.view', 'profile.edit']
 };
 
 export const canDo = (role, permission) =>

@@ -97,7 +97,7 @@ export const updateBatch = onCall<UpdateBatchRequest>(
     await logAudit({
       actorUid: caller.uid,
       targetUid: normalizedBatchId,
-      action: AuditAction.USER_STATUS_CHANGED,
+      action: AuditAction.BATCH_UPDATED,
       details: {
         batchId: normalizedBatchId,
         updatedFields: Object.keys(request.data),

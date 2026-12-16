@@ -221,7 +221,7 @@ describe("Trades - Cloud Functions", () => {
       expect(auditLogAddMock.mock.calls[0][0]).toMatchObject({
         actorUid: "admin-1",
         targetUid: "TRADE1",
-        action: "USER_CREATED",
+        action: "TRADE_CREATED",
         details: { tradeCode: "TRADE1", requestedCapacity: 30 },
       });
     });

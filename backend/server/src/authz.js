@@ -201,6 +201,10 @@ function requireAdminOrTeacher(user) {
   return requireRole(user, ["ADMIN", "TEACHER"]);
 }
 
+function requireTeacherOrStudent(user) {
+  return requireRole(user, ["TEACHER", "STUDENT"]);
+}
+
 function requireTeacherOrAbove(user) {
   return requireRole(user, ["PRINCIPAL", "TEACHER"]);
 }
@@ -227,6 +231,7 @@ module.exports = {
   requirePrincipalOrAbove,
   requireAdmin,
   requireAdminOrTeacher,
+  requireTeacherOrStudent,
   requireTeacherOrAbove,
   requireAnyAuthenticated,
 };

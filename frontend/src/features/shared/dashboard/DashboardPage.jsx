@@ -19,12 +19,11 @@ import { StatusPill } from '../../../components/common/StatusPill';
 import { Loader } from '../../../components/common/Loader';
 import { fmtDate, fmtShort, todayKey, monthKey, addDays, parseKey } from '../../../utils/dateUtils';
 import { REQUEST_STATUSES } from '../../../constants/statuses';
-import { rangeKeys } from '../../../utils/dateUtils';
 import { Button } from '../../../components/common/Button';
 
 export const DashboardPage = () => {
   const { user } = useAuth();
-  const { extraHolidays, addHoliday, isHoliday } = useHolidays();
+  const { extraHolidays, isHoliday } = useHolidays();
   const { requests, decideRequest, pendingCount } = useRequests();
   const { push: pushNotification } = useNotifications();
   const navigate = useNavigate();
@@ -195,25 +194,17 @@ export const DashboardPage = () => {
 
   const decide = async (req, decision) => {
     const remark = decision === REQUEST_STATUSES.REJECTED ? window.prompt('Remark for rejection (optional):') || '' : '';
-    const decided = decideRequest(req.id, decision, remark, user.name);
-    if (decision === REQUEST_STATUSES.APPROVED && decided) {
-      for (const d of rangeKeys(decided.fromDate, decided.toDate)) {
-        await addHoliday(d, req.reason || 'College holiday');
-      }
-      pushNotification({
-        title: `Your holiday request for ${fmtShort(req.fromDate)} was approved`,
-        body: req.reason,
-        link: '/requests',
-        audienceUserId: req.teacherId
-      });
-    } else if (decision === REQUEST_STATUSES.REJECTED && decided) {
-      pushNotification({
-        title: `Your holiday request for ${fmtShort(req.fromDate)} was rejected`,
-        body: remark || req.reason,
-        link: '/requests',
-        audienceUserId: req.teacherId
-      });
+    try {
+      await decideRequest(req.id, decision, remark);
+    } catch {
+      return;
     }
+    pushNotification({
+      title: `Your holiday request for ${fmtShort(req.fromDate)} was ${decision.toLowerCase()}`,
+      body: remark || req.reason,
+      link: '/requests',
+      audienceUserId: req.requesterUid,
+    });
   };
 
   if (loading && !summary) return <Loader label="Loading dashboard…" />;
@@ -529,7 +520,7 @@ export const DashboardPage = () => {
             )}
           </div>
 
-          {(user.role === 'principal' || user.role === 'admin') && pendingRequests.length > 0 && (
+          {user.role === 'principal' && pendingRequests.length > 0 && (
             <div className="card" style={{ padding: '18px 20px', marginTop: 16 }}>
               <h3 className="section-title">
                 <ClipboardList size={16} style={{ verticalAlign: -2 }} /> Pending holiday requests ({pendingCount})
@@ -538,7 +529,7 @@ export const DashboardPage = () => {
               {pendingRequests.slice(0, 5).map((r) => (
                 <div key={r.id} className="watchlist-row" style={{ cursor: 'default' }}>
                   <span>
-                    <strong style={{ color: 'var(--navy)' }}>{r.teacherName}</strong>{' '}
+                    <strong style={{ color: 'var(--navy)' }}>{r.requesterName}</strong>{' '}
                     <span style={{ color: 'var(--muted)' }}>
                       · {fmtShort(r.fromDate)}
                       {r.toDate !== r.fromDate ? ` → ${fmtShort(r.toDate)}` : ''} · {r.reason}
@@ -548,16 +539,12 @@ export const DashboardPage = () => {
                     <Button size="sm" onClick={() => navigate('/requests')}>
                       Review
                     </Button>
-                    {user.role === 'admin' && (
-                      <>
-                        <Button size="sm" variant="primary" onClick={() => decide(r, REQUEST_STATUSES.APPROVED)}>
-                          Approve
-                        </Button>
-                        <Button size="sm" variant="danger" onClick={() => decide(r, REQUEST_STATUSES.REJECTED)}>
-                          Reject
-                        </Button>
-                      </>
-                    )}
+                    <Button size="sm" variant="primary" onClick={() => decide(r, REQUEST_STATUSES.APPROVED)}>
+                      Approve
+                    </Button>
+                    <Button size="sm" variant="danger" onClick={() => decide(r, REQUEST_STATUSES.REJECTED)}>
+                      Reject
+                    </Button>
                   </span>
                 </div>
               ))}

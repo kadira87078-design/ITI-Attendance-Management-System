@@ -100,7 +100,7 @@ export const updateTrade = onCall<UpdateTradeRequest>(
     await logAudit({
       actorUid: caller.uid,
       targetUid: normalizedTradeId,
-      action: AuditAction.USER_CREATED,
+      action: AuditAction.TRADE_UPDATED,
       details: {
         tradeId: normalizedTradeId,
         updatedFields: Object.keys(request.data),

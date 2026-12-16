@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Check, X } from 'lucide-react';
 import { useAuth } from '../../../app/providers/AuthProvider';
-import { useHolidays } from '../../../contexts/HolidayContext';
 import { useRequests } from '../../../contexts/RequestContext';
 import { useNotifications } from '../../../contexts/NotificationContext';
 import { Button } from '../../../components/common/Button';
@@ -10,9 +9,8 @@ import { Modal } from '../../../components/common/Modal';
 import { StatusPill } from '../../../components/common/StatusPill';
 import { DataTable } from '../../../components/common/DataTable';
 import { EmptyState } from '../../../components/common/Loader';
-import { TRADES } from '../../../constants/trades';
 import { REQUEST_STATUSES } from '../../../constants/statuses';
-import { fmtDate, fmtShort, todayKey, rangeKeys } from '../../../utils/dateUtils';
+import { fmtDate, fmtShort, todayKey } from '../../../utils/dateUtils';
 import { studentService } from '../../../services/studentService';
 import { teacherService } from '../../../services/teacherService';
 import { tradeService } from '../../../services/tradeService';
@@ -21,14 +19,18 @@ import { BACKEND_API_URL } from '../../../firebase/config';
 
 export const RequestsPage = () => {
   const { user, can } = useAuth();
-  const { addHoliday } = useHolidays();
   const { requests, createRequest, decideRequest } = useRequests();
   const { push: pushNotification } = useNotifications();
 
   const today = todayKey();
   const isTeacher = user?.role === 'teacher';
+  const isStudent = user?.role === 'student';
   const isPrincipal = user?.role === 'principal';
   const isAdmin = user?.role === 'admin';
+  // Holiday requests: TEACHER/STUDENT submit, PRINCIPAL decides, ADMIN none.
+  // (The student-addition section below is a separate pre-existing workflow
+  // and keeps its current ADMIN-approval behaviour unchanged.)
+  const showHolidays = !isAdmin;
 
   const [fromDate, setFromDate] = useState(today);
   const [toDate, setToDate] = useState(today);
@@ -67,15 +69,19 @@ export const RequestsPage = () => {
 
   useEffect(() => {
     if (!BACKEND_API_URL) return;
-    loadStudentRequests();
+    // STUDENTs use this page only for their own holiday requests: never
+    // load the student-addition workflow (backend denies STUDENTs anyway)
+    // or batches (backend denies STUDENTs); trades still feed the
+    // optional holiday-request trade select.
+    if (!isStudent) loadStudentRequests();
     (async () => {
       try {
-        const [tradeList, batchList] = await Promise.all([
-          tradeService.getTrades(),
-          batchService.getBatches()
-        ]);
+        const tradeList = await tradeService.getTrades();
         setSarTrades(tradeList);
-        setSarBatches(batchList);
+        if (!isStudent) {
+          const batchList = await batchService.getBatches();
+          setSarBatches(batchList);
+        }
         if (isAdmin) {
           const teacherList = await teacherService.getTeachers();
           setSarTeachers(teacherList);
@@ -135,15 +141,19 @@ export const RequestsPage = () => {
 
   const visible = useMemo(() => {
     let list = [...requests];
-    if (isTeacher) list = list.filter((r) => r.teacherId === user.id || r.teacherName === user.name);
-    if (filterStatus) list = list.filter((r) => r.status === filterStatus);
-    if (filterTeacher && !isTeacher) {
-      list = list.filter((r) => r.teacherName.toLowerCase().includes(filterTeacher.toLowerCase()));
+    if (isTeacher || isStudent) {
+      list = list.filter((r) => r.requesterUid === user?.uid || r.requesterUid === user?.id);
     }
-    return list.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-  }, [requests, isTeacher, user, filterStatus, filterTeacher]);
+    if (filterStatus) list = list.filter((r) => r.status === filterStatus);
+    if (filterTeacher && isPrincipal) {
+      list = list.filter((r) =>
+        String(r.requesterName || '').toLowerCase().includes(filterTeacher.toLowerCase()),
+      );
+    }
+    return list.sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+  }, [requests, isTeacher, isStudent, isPrincipal, user, filterStatus, filterTeacher]);
 
-  const submit = (e) => {
+  const submit = async (e) => {
     e.preventDefault();
     setError('');
     setSuccess('');
@@ -163,29 +173,25 @@ export const RequestsPage = () => {
       setError('Reason is required.');
       return;
     }
-    const req = createRequest({
-      teacherId: user.id,
-      teacherName: user.name,
-      fromDate,
-      toDate,
-      reason: reason.trim(),
-      tradeCode: tradeCode || null
-    });
-    pushNotification({
-      title: `New holiday request from ${user.name} for ${fmtShort(fromDate)}`,
-      body: reason.trim(),
-      link: '/requests',
-      audienceRole: 'principal'
-    });
-    pushNotification({
-      title: `New holiday request from ${user.name} for ${fmtShort(fromDate)}`,
-      body: reason.trim(),
-      link: '/requests',
-      audienceRole: 'admin'
-    });
-    setSuccess(`Request submitted for ${fmtDate(req.fromDate)}.`);
-    setReason('');
-    setTradeCode('');
+    try {
+      const req = await createRequest({
+        fromDate,
+        toDate,
+        reason: reason.trim(),
+        tradeId: tradeCode || undefined,
+      });
+      pushNotification({
+        title: `New holiday request from ${user.name} for ${fmtShort(fromDate)}`,
+        body: reason.trim(),
+        link: '/requests',
+        audienceRole: 'principal',
+      });
+      setSuccess(`Request submitted for ${fmtDate(req.fromDate)}.`);
+      setReason('');
+      setTradeCode('');
+    } catch (err) {
+      setError(err.message || 'Could not submit the holiday request.');
+    }
   };
 
   const openDecide = (req, dec) => {
@@ -196,27 +202,28 @@ export const RequestsPage = () => {
 
   const confirmDecide = async () => {
     if (!deciding) return;
-    const decided = decideRequest(deciding.id, decision, remark.trim(), user.name);
-    if (decision === REQUEST_STATUSES.APPROVED && decided) {
-      for (const d of rangeKeys(decided.fromDate, decided.toDate)) {
-        await addHoliday(d, decided.reason || 'College holiday');
-      }
+    try {
+      await decideRequest(deciding.id, decision, remark.trim());
+    } catch (err) {
+      setError(err.message || 'Could not record the decision.');
+      setDeciding(null);
+      return;
     }
     pushNotification({
       title: `Your holiday request for ${fmtShort(deciding.fromDate)} was ${decision.toLowerCase()}`,
       body: remark.trim() || deciding.reason,
       link: '/requests',
-      audienceUserId: deciding.teacherId
+      audienceUserId: deciding.requesterUid,
     });
     setDeciding(null);
   };
 
   const columns = [
     {
-      key: 'teacherName',
-      label: 'Teacher',
+      key: 'requesterName',
+      label: 'Requested by',
       sortable: true,
-      render: (r) => <span style={{ fontWeight: 600, color: 'var(--navy)' }}>{r.teacherName}</span>
+      render: (r) => <span style={{ fontWeight: 600, color: 'var(--navy)' }}>{r.requesterName}</span>
     },
     {
       key: 'range',
@@ -232,7 +239,7 @@ export const RequestsPage = () => {
     {
       key: 'trade',
       label: 'Trade',
-      render: (r) => r.tradeCode || '—'
+      render: (r) => r.tradeId || '—'
     },
     {
       key: 'status',
@@ -243,9 +250,9 @@ export const RequestsPage = () => {
     {
       key: 'remark',
       label: 'Remark',
-      render: (r) => <span style={{ color: 'var(--muted)' }}>{r.remark || '—'}</span>
+      render: (r) => <span style={{ color: 'var(--muted)' }}>{r.decisionRemark || '—'}</span>
     },
-    ...(isAdmin
+    ...(isPrincipal
       ? [
           {
             key: 'actions',
@@ -275,16 +282,16 @@ export const RequestsPage = () => {
       <div className="page-head">
         <h1>Holiday Requests</h1>
         <p>
-          {isTeacher && 'Apply for a holiday and track your requests'}
-          {isAdmin && 'Review and decide holiday requests from teachers'}
-          {isPrincipal && 'All holiday requests (read-only view)'}
+          {(isTeacher || isStudent) && 'Apply for a holiday and track your requests'}
+          {isPrincipal && 'Review and decide holiday requests'}
+          {isAdmin && 'Student addition requests are managed below; holiday requests are decided by the Principal.'}
         </p>
       </div>
 
-      {isTeacher && can('request.create') && (
+      {(isTeacher || isStudent) && can('request.create') && (
         <div className="card" style={{ padding: '20px 22px', marginBottom: 16 }}>
           <h3 className="section-title">Apply for holiday</h3>
-          <p className="section-sub">The Administrator will review your request. Approved dates become institute holidays.</p>
+          <p className="section-sub">The Principal will review your request.</p>
           {error && (
             <div className="error-banner" role="alert">
               {error}
@@ -301,7 +308,7 @@ export const RequestsPage = () => {
               <Input label="To date" name="toDate" type="date" min={fromDate || today} value={toDate} onChange={(e) => setToDate(e.target.value)} />
               <Select label="Trade (optional)" name="tradeCode" value={tradeCode} onChange={(e) => setTradeCode(e.target.value)}>
                 <option value="">Institute-wide</option>
-                {TRADES.map((t) => (
+                {sarTrades.map((t) => (
                   <option key={t.code} value={t.code}>
                     {t.code} — {t.name}
                   </option>
@@ -318,6 +325,7 @@ export const RequestsPage = () => {
         </div>
       )}
 
+      {!isStudent && (
       <div className="card" style={{ padding: '20px 22px', marginBottom: 16 }}>
         <h3 className="section-title">Student addition requests</h3>
         <p className="section-sub">
@@ -475,7 +483,10 @@ export const RequestsPage = () => {
           </>
         )}
       </div>
+      )}
 
+      {showHolidays && (
+        <>
       <div className="filters">
         <div className="f-item">
           <label htmlFor="req-status">Status</label>
@@ -486,13 +497,13 @@ export const RequestsPage = () => {
             <option>Rejected</option>
           </select>
         </div>
-        {!isTeacher && (
+        {isPrincipal && (
           <div className="f-item">
-            <label htmlFor="req-teacher">Teacher name</label>
+            <label htmlFor="req-teacher">Requester name</label>
             <input
               id="req-teacher"
               className="input"
-              placeholder="Filter by teacher…"
+              placeholder="Filter by requester…"
               value={filterTeacher}
               onChange={(e) => setFilterTeacher(e.target.value)}
             />
@@ -502,16 +513,18 @@ export const RequestsPage = () => {
 
       <div className="card">
         {visible.length === 0 ? (
-          <EmptyState message={isTeacher ? 'You have no holiday requests yet.' : 'No matching requests found.'} />
+          <EmptyState message={(isTeacher || isStudent) ? 'You have no holiday requests yet.' : 'No matching requests found.'} />
         ) : (
           <DataTable columns={columns} rows={visible} />
         )}
         {isPrincipal && (
           <p style={{ padding: '12px 16px', color: 'var(--muted)', fontSize: 12.5, margin: 0, borderTop: '1px solid var(--line)' }}>
-            Principal view is read-only. Only the Administrator can approve or reject requests.
+            Only the Principal can approve or reject holiday requests.
           </p>
         )}
       </div>
+        </>
+      )}
 
       <Modal
         open={!!deciding}
@@ -527,19 +540,19 @@ export const RequestsPage = () => {
         }
       >
         <p style={{ margin: 0 }}>
-          {decision} <strong>{deciding?.teacherName}</strong>&apos;s request for{' '}
+          {decision} <strong>{deciding?.requesterName}</strong>&apos;s request for{' '}
           <strong>
             {deciding && fmtDate(deciding.fromDate)}
             {deciding && deciding.toDate !== deciding.fromDate ? ` → ${fmtDate(deciding.toDate)}` : ''}
           </strong>
-          ?{decision === REQUEST_STATUSES.APPROVED && ' The date(s) will be added as institute holidays.'}
+          ?
         </p>
         <Textarea
           label={decision === REQUEST_STATUSES.REJECTED ? 'Remark (required for rejection)' : 'Remark (optional)'}
           name="remark"
           value={remark}
           onChange={(e) => setRemark(e.target.value)}
-          placeholder="Optional note for the teacher"
+          placeholder="Optional note for the requester"
         />
       </Modal>
     </div>

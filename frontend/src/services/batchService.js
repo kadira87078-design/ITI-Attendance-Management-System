@@ -110,5 +110,14 @@ export const batchService = {
       batchId,
       status: 'INACTIVE'
     });
+  },
+
+  // Permanent deletion (ADMIN only, backend reference-checked): succeeds
+  // only when nothing references the batch; historical attendance blocks it.
+  async permanentDeleteBatch(batchId, expectedBatchId) {
+    return callFunction('permanentDeleteBatch', {
+      batchId,
+      expectedBatchId,
+    });
   }
 };

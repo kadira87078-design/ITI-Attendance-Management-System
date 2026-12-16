@@ -55,6 +55,29 @@ describe('permission matrix', () => {
     }
   });
 
+  it('holiday requests: TEACHER/STUDENT submit, PRINCIPAL approves, ADMIN none', () => {
+    assert.equal(canDo('teacher', 'request.create'), true);
+    assert.equal(canDo('student', 'request.create'), true);
+    assert.equal(canDo('student', 'request.view'), true);
+    assert.equal(canDo('principal', 'request.approve'), true);
+    assert.equal(canDo('principal', 'request.reject'), true);
+    assert.equal(canDo('principal', 'request.create'), false);
+    for (const permission of ['request.create', 'request.approve', 'request.reject']) {
+      assert.equal(canDo('admin', permission), false, `admin ${permission}`);
+    }
+    assert.equal(canDo('teacher', 'request.approve'), false);
+    assert.equal(canDo('student', 'request.approve'), false);
+  });
+
+  it('permanent trade/batch deletion is ADMIN-only', () => {
+    assert.equal(canDo('admin', 'trade.permanentDelete'), true);
+    assert.equal(canDo('admin', 'batch.permanentDelete'), true);
+    for (const role of ['principal', 'teacher', 'student']) {
+      assert.equal(canDo(role, 'trade.permanentDelete'), false, role);
+      assert.equal(canDo(role, 'batch.permanentDelete'), false, role);
+    }
+  });
+
   it('every role has a defined permission list', () => {
     for (const role of ['admin', 'principal', 'teacher', 'student']) {
       assert.ok(Array.isArray(PERMISSIONS[role]), role);

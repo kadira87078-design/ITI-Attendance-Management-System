@@ -56,9 +56,13 @@ roll number (e.g. `FITS-042`) with `student123`, also works.
   LFTS, LFTJ, ITES, ITEJ; SR + JR levels, 24 students each = 288) as cards plus
   per-trade detail tables. Admin CRUD on trades.
 - **Holidays** — Sundays weekly off, 1st + 3rd Saturday fixed holidays computed,
-  plus admin-managed extra holidays (persisted in sessionStorage).
-- **Requests** — teachers raise holiday requests; the principal approves/rejects,
-  and approvals are added as extra holidays automatically. Admin is read-only.
+  plus admin-managed extra holidays. Those direct declarations are
+  browser-local only (sessionStorage) and are not shared institute holidays.
+- **Requests** — teachers/students raise holiday requests (backend-backed
+  `holiday_requests`); only the principal approves/rejects. Admin has no
+  holiday-request submission, listing, or decision access. Approvals do not
+  create calendar holidays. (The same page's separate student-addition
+  workflow is unchanged.)
 - **Notifications** — bell badge + dropdown, mark-all-read, persisted per session.
 - **Profile** — per-role profile details and a change-password modal (demo).
 
@@ -71,8 +75,10 @@ Leave. Sundays, fixed Saturdays, and extra holidays show as Leave ("Holiday").
 Future dates are never selectable (date inputs capped at today, next-month
 arrows disabled).
 
-Session-scoped persistence (sessionStorage): login session, extra holidays,
-requests, notifications, and admin edits to students/teachers/trades.
+Session-scoped persistence (sessionStorage): login session, extra holidays
+(browser-local declarations only), notifications, and admin edits to
+students/teachers/trades. Holiday requests are backend-persisted, not
+session-scoped; legacy sessionStorage requests are ignored.
 
 ## Folder structure
 

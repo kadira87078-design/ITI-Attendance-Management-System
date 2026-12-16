@@ -1,4 +1,9 @@
-// TODO(firebase): replace with Firestore `holidays` collection.
+// Browser-local ("sessionStorage") extra-holiday declarations only. This is
+// intentionally NOT a shared institute holiday calendar: entries never leave
+// this browser. Shared holiday *requests* live in the backend
+// `holiday_requests` workflow (teacher/student submit, principal decides).
+// TODO(firebase): replace with Firestore `holidays` collection if a shared
+// declared-holiday calendar is ever approved.
 import { todayKey, addDays } from '../utils/dateUtils';
 
 const KEY = 'lmti-extra-holidays';

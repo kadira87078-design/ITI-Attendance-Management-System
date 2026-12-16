@@ -45,7 +45,11 @@ export const AppRouter = () => (
       <Route path="database" element={<RoleRoute roles={['admin', 'principal']}><DatabasePage /></RoleRoute>} />
       <Route path="batches" element={<RoleRoute roles={['admin', 'principal', 'teacher']}><BatchesPage /></RoleRoute>} />
       <Route path="assignments" element={<RoleRoute roles={['admin', 'principal']}><AssignmentsPage /></RoleRoute>} />
-      <Route path="requests" element={<RoleRoute roles={['admin', 'principal', 'teacher']}><RequestsPage /></RoleRoute>} />
+      {/* ADMIN retains this route ONLY for the pre-existing student-addition
+          workflow on the same page; the holiday-request section is not
+          rendered for ADMIN and the backend/rules deny ADMIN all holiday
+          access. */}
+      <Route path="requests" element={<RoleRoute roles={['admin', 'principal', 'teacher', 'student']}><RequestsPage /></RoleRoute>} />
       <Route path="profile" element={<ProfilePage />} />
       <Route path="*" element={<NotFound />} />
     </Route>

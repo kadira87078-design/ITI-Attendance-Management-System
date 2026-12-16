@@ -891,7 +891,7 @@ async function createTrade(ctx) {
   await logAudit({
     actorUid: caller.uid,
     targetUid: tradeId,
-    action: AuditAction.USER_CREATED,
+    action: AuditAction.TRADE_CREATED,
     details: {
       tradeCode: normalizedCode,
       tradeName: normalizedName,
@@ -968,7 +968,7 @@ async function updateTrade(ctx) {
   await logAudit({
     actorUid: caller.uid,
     targetUid: normalizedTradeId,
-    action: AuditAction.USER_CREATED,
+    action: AuditAction.TRADE_UPDATED,
     details: {
       tradeId: normalizedTradeId,
       updatedFields: Object.keys(ctx.data || {}),
@@ -1136,7 +1136,7 @@ async function updateBatch(ctx) {
   await logAudit({
     actorUid: caller.uid,
     targetUid: normalizedBatchId,
-    action: AuditAction.USER_STATUS_CHANGED,
+    action: AuditAction.BATCH_UPDATED,
     details: {
       batchId: normalizedBatchId,
       updatedFields: Object.keys(ctx.data || {}),
@@ -1152,6 +1152,205 @@ async function updateBatch(ctx) {
     academicYear: updatedData.academicYear,
     status: updatedData.status,
     notice: "Batch updated successfully.",
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Permanent trade/batch deletion (ADMIN only, reference-checked)
+// ---------------------------------------------------------------------------
+// Mirrors permanentDeleteStudent: a pure plan function decides what may be
+// deleted. Unlike student deletion there is NO cascade and NO Auth account:
+// when any live or historical reference exists the deletion is BLOCKED and
+// nothing is removed. Historical attendance_records snapshots are never
+// deleted or rewritten (their presence alone blocks deletion). Deactivate
+// (status INACTIVE via updateTrade/updateBatch) remains the separate,
+// reversible action for referenced trades/batches.
+
+async function countReferences(collection, field, value) {
+  const snap = await adminDb.collection(collection).where(field, "==", value).count().get();
+  return snap.data().count;
+}
+
+const TRADE_REFERENCE_LABELS = [
+  ["batches", "batch record(s)"],
+  ["students", "student(s)"],
+  ["teachers", "teacher(s)"],
+  ["teacher_assignments", "teacher assignment(s)"],
+  ["student_addition_requests", "student addition request(s)"],
+  ["attendance_records", "historical attendance record(s)"],
+];
+
+const BATCH_REFERENCE_LABELS = [
+  ["students", "student(s)"],
+  ["teachers", "teacher(s)"],
+  ["teacher_assignments", "teacher assignment(s)"],
+  ["student_addition_requests", "student addition request(s)"],
+  ["attendance_records", "historical attendance record(s)"],
+];
+
+function collectBlockers(referenceCounts, labels) {
+  const counts = referenceCounts || {};
+  return labels
+    .map(([collection, label]) => ({ collection, label, count: Number(counts[collection]) || 0 }))
+    .filter((b) => b.count > 0);
+}
+
+function planTradePermanentDeletion(input) {
+  if (!input.tradeExists) {
+    throw new HttpError("not-found", "Trade not found.");
+  }
+  const tradeCode = String(input.tradeCode || "").trim().toUpperCase();
+  const expected = String(input.expectedTradeCode || "").trim().toUpperCase();
+  if (!expected) {
+    throw new HttpError("invalid-argument", "Trade code confirmation is required; deletion refused.");
+  }
+  if (expected !== tradeCode) {
+    throw new HttpError("invalid-argument", "Trade code does not match the trade record; deletion refused.");
+  }
+  const blockers = collectBlockers(input.referenceCounts, TRADE_REFERENCE_LABELS);
+  if (blockers.length > 0) {
+    const summary = blockers.map((b) => `${b.count} ${b.label}`).join(", ");
+    throw new HttpError(
+      "failed-precondition",
+      `Trade ${tradeCode} cannot be permanently deleted because it is still referenced by ${summary}. ` +
+        "Deactivate the trade instead. Historical attendance records are never deleted.",
+    );
+  }
+  return { collectionsToDelete: ["trades"], tradeId: tradeCode, blockers: [] };
+}
+
+function planBatchPermanentDeletion(input) {
+  if (!input.batchExists) {
+    throw new HttpError("not-found", "Batch not found.");
+  }
+  const batchId = String(input.batchId || "").trim();
+  const expected = String(input.expectedBatchId || "").trim();
+  if (!expected) {
+    throw new HttpError("invalid-argument", "Batch ID confirmation is required; deletion refused.");
+  }
+  if (expected !== batchId) {
+    throw new HttpError("invalid-argument", "Batch ID does not match the batch record; deletion refused.");
+  }
+  const blockers = collectBlockers(input.referenceCounts, BATCH_REFERENCE_LABELS);
+  if (blockers.length > 0) {
+    const summary = blockers.map((b) => `${b.count} ${b.label}`).join(", ");
+    throw new HttpError(
+      "failed-precondition",
+      `Batch ${batchId} cannot be permanently deleted because it is still referenced by ${summary}. ` +
+        "Deactivate the batch instead. Historical attendance records are never deleted.",
+    );
+  }
+  return { collectionsToDelete: ["batches"], batchId, blockers: [] };
+}
+
+async function permanentDeleteTrade(ctx) {
+  const caller = await ctx.requireAdmin();
+  const data = ctx.data || {};
+  const rawTradeId = data.tradeId || data.code;
+  if (!isNonEmptyString(rawTradeId)) {
+    throw new HttpError("invalid-argument", "Trade ID is required.");
+  }
+  const normalizedTradeId = rawTradeId.trim().toUpperCase();
+  const tradeRef = adminDb.collection("trades").doc(normalizedTradeId);
+  const tradeDoc = await tradeRef.get();
+  const tradeData = tradeDoc.exists ? tradeDoc.data() || {} : {};
+
+  const referenceCounts = {};
+  if (tradeDoc.exists) {
+    const entries = await Promise.all(
+      TRADE_REFERENCE_LABELS.map(async ([collection]) => [
+        collection,
+        await countReferences(collection, "tradeId", normalizedTradeId),
+      ]),
+    );
+    for (const [collection, count] of entries) referenceCounts[collection] = count;
+  }
+
+  const plan = planTradePermanentDeletion({
+    tradeExists: tradeDoc.exists,
+    tradeCode: tradeData.code || normalizedTradeId,
+    expectedTradeCode: data.expectedTradeCode,
+    referenceCounts,
+  });
+
+  // Only the trade document itself is ever deleted; every referencing
+  // collection was verified empty above, so no cascade can occur.
+  await tradeRef.delete();
+
+  await logAudit({
+    actorUid: caller.uid,
+    targetUid: plan.tradeId,
+    action: AuditAction.TRADE_DELETED,
+    details: {
+      tradeId: plan.tradeId,
+      tradeCode: tradeData.code || plan.tradeId,
+      name: tradeData.name || null,
+      status: tradeData.status || null,
+      referenceCounts,
+      deletedBy: caller.uid,
+    },
+  });
+
+  return {
+    tradeId: plan.tradeId,
+    code: tradeData.code || plan.tradeId,
+    name: tradeData.name || "",
+    deleted: true,
+    notice: "Trade permanently deleted. No records referenced this trade, and no historical attendance was modified.",
+  };
+}
+
+async function permanentDeleteBatch(ctx) {
+  const caller = await ctx.requireAdmin();
+  const data = ctx.data || {};
+  if (!isNonEmptyString(data.batchId)) {
+    throw new HttpError("invalid-argument", "Batch ID is required.");
+  }
+  const normalizedBatchId = data.batchId.trim();
+  const batchRef = adminDb.collection("batches").doc(normalizedBatchId);
+  const batchDoc = await batchRef.get();
+  const batchData = batchDoc.exists ? batchDoc.data() || {} : {};
+
+  const referenceCounts = {};
+  if (batchDoc.exists) {
+    const entries = await Promise.all(
+      BATCH_REFERENCE_LABELS.map(async ([collection]) => [
+        collection,
+        await countReferences(collection, "batchId", normalizedBatchId),
+      ]),
+    );
+    for (const [collection, count] of entries) referenceCounts[collection] = count;
+  }
+
+  const plan = planBatchPermanentDeletion({
+    batchExists: batchDoc.exists,
+    batchId: normalizedBatchId,
+    expectedBatchId: data.expectedBatchId,
+    referenceCounts,
+  });
+
+  await batchRef.delete();
+
+  await logAudit({
+    actorUid: caller.uid,
+    targetUid: plan.batchId,
+    action: AuditAction.BATCH_DELETED,
+    details: {
+      batchId: plan.batchId,
+      name: batchData.name || null,
+      tradeId: batchData.tradeId || null,
+      academicYear: batchData.academicYear || null,
+      status: batchData.status || null,
+      referenceCounts,
+      deletedBy: caller.uid,
+    },
+  });
+
+  return {
+    batchId: plan.batchId,
+    name: batchData.name || "",
+    deleted: true,
+    notice: "Batch permanently deleted. No records referenced this batch, and no historical attendance was modified.",
   };
 }
 
@@ -1979,6 +2178,12 @@ async function exportTradeCredentials(ctx) {
         };
       })
       .sort((a, b) => String(a.teacherName).localeCompare(String(b.teacherName)));
+    await logAudit({
+      actorUid: caller.uid,
+      targetUid: tradeId,
+      action: AuditAction.CREDENTIALS_EXPORTED,
+      details: { tradeId, exportKind: kind, rowCount: rows.length, exportedBy: caller.uid },
+    });
     return { kind, tradeId, rows };
   }
 
@@ -1997,6 +2202,12 @@ async function exportTradeCredentials(ctx) {
       };
     })
     .sort((a, b) => String(a.rollNumber).localeCompare(String(b.rollNumber), undefined, { numeric: true }));
+  await logAudit({
+    actorUid: caller.uid,
+    targetUid: tradeId,
+    action: AuditAction.CREDENTIALS_EXPORTED,
+    details: { tradeId, exportKind: kind, rowCount: rows.length, exportedBy: caller.uid },
+  });
   return { kind, tradeId, rows };
 }
 
@@ -3722,6 +3933,160 @@ async function rejectStudentAdditionRequest(ctx) {
 }
 
 // ---------------------------------------------------------------------------
+// Holiday requests (TEACHER/STUDENT submit; PRINCIPAL decides; ADMIN none)
+// ---------------------------------------------------------------------------
+// Deliberately separate from student-addition requests above. Roles are
+// enforced here by explicit role guards (never hasPermission, whose ADMIN
+// wildcard would wrongly admit ADMIN) and in Firestore rules for direct
+// client reads. ADMIN is denied submission, listing, and decisions.
+
+const HOLIDAY_REQUEST_MAX_DAYS = 31;
+const HOLIDAY_REQUEST_STATUSES = ["PENDING", "APPROVED", "REJECTED"];
+
+function validateHolidayRequestInput(data) {
+  const fromDate = trimString((data || {}).fromDate);
+  const toDate = trimString((data || {}).toDate);
+  const reason = trimString((data || {}).reason).slice(0, 500);
+  if (!isValidDateString(fromDate) || !isValidDateString(toDate)) {
+    throw new HttpError("invalid-argument", "Valid from and to dates (YYYY-MM-DD) are required.");
+  }
+  if (toDate < fromDate) {
+    throw new HttpError("invalid-argument", "To date cannot be before From date.");
+  }
+  const today = new Date().toISOString().slice(0, 10);
+  if (fromDate < today) {
+    throw new HttpError("invalid-argument", "Holiday requests must be for today or a future date.");
+  }
+  const spanDays = Math.round((Date.parse(toDate) - Date.parse(fromDate)) / 86400000) + 1;
+  if (spanDays > HOLIDAY_REQUEST_MAX_DAYS) {
+    throw new HttpError("invalid-argument", `Holiday request range cannot exceed ${HOLIDAY_REQUEST_MAX_DAYS} days.`);
+  }
+  if (!reason) {
+    throw new HttpError("invalid-argument", "Reason is required.");
+  }
+  const tradeRaw = trimString((data || {}).tradeId || (data || {}).tradeCode).toUpperCase();
+  return { fromDate, toDate, reason, tradeId: tradeRaw };
+}
+
+function serializeHolidayRequest(docSnap) {
+  const x = docSnap.data() || {};
+  const toIso = (v) => (v && typeof v.toDate === "function" ? v.toDate().toISOString() : null);
+  return {
+    requestId: docSnap.id,
+    requesterUid: x.requesterUid || "",
+    requesterRole: x.requesterRole || "",
+    requesterName: x.requesterName || "",
+    fromDate: x.fromDate || "",
+    toDate: x.toDate || "",
+    reason: x.reason || "",
+    tradeId: x.tradeId || "",
+    status: x.status || "PENDING",
+    decidedBy: x.decidedBy || null,
+    decidedAt: toIso(x.decidedAt),
+    decisionRemark: x.decisionRemark || null,
+    createdAt: toIso(x.createdAt),
+    updatedAt: toIso(x.updatedAt),
+  };
+}
+
+async function submitHolidayRequest(ctx) {
+  const caller = await ctx.requireTeacherOrStudent();
+  const { fromDate, toDate, reason, tradeId } = validateHolidayRequestInput(ctx.data || {});
+  if (tradeId) {
+    const tradeDoc = await adminDb.collection("trades").doc(tradeId).get();
+    if (!tradeDoc.exists) {
+      throw new HttpError("not-found", "Specified trade does not exist.");
+    }
+  }
+  const callerDoc = await adminDb.collection("users").doc(caller.uid).get();
+  const requesterName = (callerDoc.exists && (callerDoc.data() || {}).name) || caller.email || "";
+  const now = new Date();
+  const ref = await adminDb.collection("holiday_requests").add({
+    requesterUid: caller.uid,
+    requesterRole: caller.role,
+    requesterName,
+    fromDate,
+    toDate,
+    reason,
+    tradeId,
+    status: "PENDING",
+    decidedBy: null,
+    decidedAt: null,
+    decisionRemark: null,
+    createdAt: now,
+    updatedAt: now,
+  });
+  await logAudit({
+    actorUid: caller.uid,
+    targetUid: ref.id,
+    action: AuditAction.REQUEST_SUBMITTED,
+    details: { requestId: ref.id, requesterRole: caller.role, fromDate, toDate, tradeId },
+  });
+  return { requestId: ref.id, status: "PENDING", fromDate, toDate, tradeId: tradeId || null };
+}
+
+async function listHolidayRequests(ctx) {
+  const caller = await ctx.requireAnyAuthenticated();
+  if (caller.role === "ADMIN") {
+    throw new HttpError("permission-denied", "Administrators cannot view holiday requests.");
+  }
+  const statusFilter = trimString(ctx.data && ctx.data.status).toUpperCase();
+  if (statusFilter && !HOLIDAY_REQUEST_STATUSES.includes(statusFilter)) {
+    throw new HttpError("invalid-argument", "Invalid status. Allowed values: PENDING, APPROVED, REJECTED.");
+  }
+  let query = adminDb.collection("holiday_requests");
+  if (caller.role === "TEACHER" || caller.role === "STUDENT") {
+    query = query.where("requesterUid", "==", caller.uid);
+  }
+  if (statusFilter) query = query.where("status", "==", statusFilter);
+  const snap = await query.limit(200).get();
+  const requests = snap.docs.map(serializeHolidayRequest);
+  requests.sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+  return { requests };
+}
+
+async function decideHolidayRequest(ctx) {
+  // PRINCIPAL only: requirePrincipal admits no other role, ADMIN included.
+  const caller = await ctx.requirePrincipal();
+  const data = ctx.data || {};
+  const requestId = trimString(data.requestId);
+  if (!requestId) throw new HttpError("invalid-argument", "Request ID is required.");
+  const decision = trimString(data.decision).toUpperCase();
+  if (decision !== "APPROVED" && decision !== "REJECTED") {
+    throw new HttpError("invalid-argument", "Decision must be APPROVED or REJECTED.");
+  }
+  const ref = adminDb.collection("holiday_requests").doc(requestId);
+  const remark = trimString(data.remark).slice(0, 500);
+  // Transactional decision: the PENDING check and the write are atomic, so
+  // simultaneous conflicting decisions cannot both succeed (the loser
+  // retries on the updated document and fails the PENDING check). The
+  // audit event is written only after the transaction commits.
+  let req = null;
+  await adminDb.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) throw new HttpError("not-found", "Holiday request not found.");
+    req = snap.data() || {};
+    if (req.status !== "PENDING") {
+      throw new HttpError("failed-precondition", "Holiday request is not pending.");
+    }
+    tx.update(ref, {
+      status: decision,
+      decidedBy: caller.uid,
+      decidedAt: new Date(),
+      decisionRemark: remark || null,
+      updatedAt: new Date(),
+    });
+  });
+  await logAudit({
+    actorUid: caller.uid,
+    targetUid: ref.id,
+    action: decision === "APPROVED" ? AuditAction.REQUEST_APPROVED : AuditAction.REQUEST_REJECTED,
+    details: { requestId: ref.id, requesterUid: req.requesterUid || "", decision, fromDate: req.fromDate || "", toDate: req.toDate || "" },
+  });
+  return { requestId: ref.id, status: decision };
+}
+
+// ---------------------------------------------------------------------------
 // IoT devices (FIXED: hashed device sessions in Firestore)
 // ---------------------------------------------------------------------------
 
@@ -4661,6 +5026,14 @@ module.exports = {
   updateTrade,
   createBatch,
   updateBatch,
+  permanentDeleteTrade,
+  permanentDeleteBatch,
+  planTradePermanentDeletion,
+  planBatchPermanentDeletion,
+  submitHolidayRequest,
+  listHolidayRequests,
+  decideHolidayRequest,
+  validateHolidayRequestInput,
   assignTeacherToBatch,
   assignTeacherToTrade,
   removeTeacherAssignment,
@@ -4721,6 +5094,14 @@ module.exports.handlers = {
   updateTrade,
   createBatch,
   updateBatch,
+  permanentDeleteTrade,
+  permanentDeleteBatch,
+  planTradePermanentDeletion,
+  planBatchPermanentDeletion,
+  submitHolidayRequest,
+  listHolidayRequests,
+  decideHolidayRequest,
+  validateHolidayRequestInput,
   assignTeacherToBatch,
   assignTeacherToTrade,
   removeTeacherAssignment,

@@ -97,7 +97,7 @@ export const createTrade = onCall<CreateTradeRequest>(
     await logAudit({
       actorUid: caller.uid,
       targetUid: tradeId,
-      action: AuditAction.USER_CREATED, // Reusing audit action for trade creation
+      action: AuditAction.TRADE_CREATED,
       details: {
         tradeCode: normalizedCode,
         tradeName: normalizedName,

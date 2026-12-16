@@ -72,6 +72,10 @@ export const HolidaysPage = () => {
       <div className="note-box" style={{ marginBottom: 16 }}>
         <strong>Fixed holidays:</strong> 1st and 3rd Saturday of every month. Sundays are weekly off. Extra holidays
         below are declared by the institute and apply everywhere immediately.
+        <br />
+        <strong>Note:</strong> Declarations made on this page are stored only in this browser (session-local) —
+        they are not shared institute holidays and do not reach other users&apos; calendars. Shared holiday
+        requests are submitted by teachers/students and decided by the Principal on the Requests page.
       </div>
 
       <div className="grid-2" style={{ gridTemplateColumns: '1fr 1fr' }}>

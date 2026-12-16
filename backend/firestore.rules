@@ -290,6 +290,22 @@ service cloud.firestore {
       allow create, update, delete: if false;
     }
 
+    // ------------------------------------------------------------------
+    // holiday_requests - TEACHER/STUDENT-submitted institute holiday requests
+    // PRINCIPAL (sole approver) reads all; a teacher/student reads only
+    // their own. ADMIN intentionally has NO read access here. All writes go
+    // through the trusted backend (Admin SDK bypass), mirroring
+    // student_addition_requests above.
+    // ------------------------------------------------------------------
+    match /holiday_requests/{requestId} {
+      // Owner clause is role-restricted so ADMIN (or PRINCIPAL-as-requester)
+      // can never read via UID match; only TEACHER/STUDENT owners can.
+      allow read: if isPrincipal()
+                  || ((isTeacher() || isStudent())
+                      && resource.data.requesterUid == request.auth.uid);
+      allow create, update, delete: if false;
+    }
+
     // Legacy Phase 1 class groups are not client-accessible. Teacher scoping
     // uses teacher_assignments exclusively.
     match /class_groups/{classGroupId} {

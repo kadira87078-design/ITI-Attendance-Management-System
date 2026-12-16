@@ -19,6 +19,17 @@
  * overwrite an existing account. The password is never printed. No account
  * is publicly self-registerable - ADMIN accounts are created only by this
  * bootstrap or by an existing ADMIN via createPrincipal-style endpoints.
+ *
+ * Promote-existing mode (explicit, narrow):
+ *   $env:BOOTSTRAP_ADMIN_PROMOTE_EXISTING = "1"
+ *   $env:BOOTSTRAP_ADMIN_EMAIL = "admin@1234.com"   (the ONLY promotable email)
+ *   node scripts/bootstrap-admin.cjs
+ * Promotes an EXISTING Auth user (same UID, password untouched): merges the
+ * ADMIN custom claim (preserving any other claims) and creates the
+ * users/{uid} doc only if absent. Refuses any other email, stops without
+ * changes when the account is missing or an ADMIN already exists, and
+ * restores the prior claims if the Firestore write fails. No password env
+ * var is required (or used) in this mode.
  */
 const fs = require("fs");
 const admin = require("firebase-admin");
@@ -38,10 +49,18 @@ async function main() {
   const email = String(process.env.BOOTSTRAP_ADMIN_EMAIL || "").trim().toLowerCase();
   const password = String(process.env.BOOTSTRAP_ADMIN_PASSWORD || "");
   const name = String(process.env.BOOTSTRAP_ADMIN_NAME || "Administrator").trim() || "Administrator";
+  const promoteExisting = process.env.BOOTSTRAP_ADMIN_PROMOTE_EXISTING === "1";
+  // Hard restriction: promote mode may only ever target this one account.
+  const PROMOTE_ALLOWED_EMAIL = "admin@1234.com";
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     throw new Error("BOOTSTRAP_ADMIN_EMAIL is missing or invalid.");
   }
-  if (password.length < 12) {
+  if (promoteExisting && email !== PROMOTE_ALLOWED_EMAIL) {
+    throw new Error(
+      `Refusing to promote ${email}: only ${PROMOTE_ALLOWED_EMAIL} may be promoted to ADMIN. No changes made.`,
+    );
+  }
+  if (!promoteExisting && password.length < 12) {
     throw new Error("BOOTSTRAP_ADMIN_PASSWORD must be at least 12 characters.");
   }
 
@@ -71,6 +90,52 @@ async function main() {
   const existingAdmins = await db.collection("users").where("role", "==", "ADMIN").limit(1).get();
   if (!existingAdmins.empty) {
     console.log("An ADMIN account already exists. No changes made; bootstrap is one-time only.");
+    return;
+  }
+
+  if (promoteExisting) {
+    let existingUser;
+    try {
+      existingUser = await auth.getUserByEmail(email);
+    } catch (err) {
+      if (err && err.code === "auth/user-not-found") {
+        throw new Error(
+          `No existing Auth account found for ${email}. Nothing was promoted or changed; create the account first, then re-run.`,
+        );
+      }
+      throw err;
+    }
+
+    const existingProfile = await db.collection("users").doc(existingUser.uid).get();
+    if (existingProfile.exists) {
+      throw new Error(
+        `A users profile already exists for ${email} (uid ${existingUser.uid}). ` +
+          "Refusing to overwrite it; review that account manually. No changes made.",
+      );
+    }
+
+    const priorClaims = existingUser.customClaims ? { ...existingUser.customClaims } : null;
+    try {
+      await auth.setCustomUserClaims(existingUser.uid, {
+        ...(priorClaims || {}),
+        role: "ADMIN",
+      });
+      const now = new Date();
+      await db.collection("users").doc(existingUser.uid).create({
+        uid: existingUser.uid,
+        email,
+        name: existingUser.displayName || name,
+        loginId: email,
+        role: "ADMIN",
+        status: "ACTIVE",
+        createdAt: now,
+        updatedAt: now,
+      });
+    } catch (err) {
+      await auth.setCustomUserClaims(existingUser.uid, priorClaims).catch(() => {});
+      throw err;
+    }
+    console.log(`Admin promoted (existing account preserved): uid=${existingUser.uid} email=${email}`);
     return;
   }
 

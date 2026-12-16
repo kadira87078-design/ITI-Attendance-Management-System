@@ -109,7 +109,9 @@ export { monthlyReport };
 
 // Phase 2 - Student Management
 export { createStudent } from "./students/createStudent";
-export { bulkImportStudents, importStudents } from "./students/bulkImportStudents";
+// NOTE: no bulkImportStudents module exists in this mirror (canonical
+// Express backend provides it); a dangling re-export here previously broke
+// `tsc`. Removed until/unless a mirror implementation is added.
 export { getStudent } from "./students/getStudent";
 export { listStudents } from "./students/listStudents";
 export { updateStudent } from "./students/updateStudent";
@@ -127,10 +129,16 @@ export { createTrade } from "./trades/createTrade";
 export { listTrades } from "./trades/listTrades";
 export { updateTrade } from "./trades/updateTrade";
 
+export { permanentDeleteTrade } from "./trades/permanentDeleteTrade";
+
 // Phase 2 - Batch Management
 export { createBatch } from "./classes/createBatch";
 export { listBatches } from "./classes/listBatches";
 export { updateBatch } from "./classes/updateBatch";
+export { permanentDeleteBatch } from "./classes/permanentDeleteBatch";
+
+// Holiday Requests (TEACHER/STUDENT submit; PRINCIPAL decides; ADMIN none)
+export { submitHolidayRequest, listHolidayRequests, decideHolidayRequest } from "./holidays/holidayRequests";
 
 // Phase 2 - Teacher Assignments
 export { assignTeacherToBatch } from "./teacher_assignments/assignTeacherToBatch";

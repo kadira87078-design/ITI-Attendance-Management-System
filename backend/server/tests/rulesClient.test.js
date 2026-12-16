@@ -20,7 +20,7 @@
  * so the default unit-test run stays hermetic.
  */
 
-const { describe, it, before } = require("node:test");
+const { describe, it, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 
 const AUTH_BASE = process.env.FIREBASE_AUTH_EMULATOR_HOST || "127.0.0.1:9099";
@@ -112,6 +112,48 @@ describe("Firestore rules (client SDK, emulator)", { skip: !enabled }, () => {
     // Another student's record (never the signed-in student's own, whose
     // discovery order depends on fixture creation sequence).
     fx.attendanceOther = fx.attendance.find((r) => r.studentUid && r.studentUid !== fx.student.uid);
+
+    // Seed holiday_requests fixtures via Admin SDK (clients may not create
+    // them — rules deny all client writes). One doc per owner role, plus an
+    // ADMIN-owned doc to prove the owner clause is TEACHER/STUDENT-only.
+    process.env.FIRESTORE_EMULATOR_HOST =
+      process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8080";
+    process.env.FIREBASE_AUTH_EMULATOR_HOST =
+      process.env.FIREBASE_AUTH_EMULATOR_HOST || "127.0.0.1:9099";
+    const admin = require("firebase-admin");
+    if (!admin.apps.length) admin.initializeApp({ projectId: "demo-iti" });
+    fx.adminDb = admin.firestore();
+    const seedHoliday = (id, requesterUid, role) =>
+      fx.adminDb.collection("holiday_requests").doc(id).set({
+        requesterUid,
+        requesterRole: role,
+        requesterName: "Rules ITest",
+        fromDate: "2099-01-01",
+        toDate: "2099-01-02",
+        reason: "rules-itest",
+        tradeId: "",
+        status: "PENDING",
+        decidedBy: null,
+        decidedAt: null,
+        decisionRemark: null,
+      });
+    fx.holidayTeacher = "rules-itest-holiday-teacher";
+    fx.holidayStudent = "rules-itest-holiday-student";
+    fx.holidayAdmin = "rules-itest-holiday-admin";
+    await Promise.all([
+      seedHoliday(fx.holidayTeacher, fx.teacherFits.uid, "TEACHER"),
+      seedHoliday(fx.holidayStudent, fx.student.uid, "STUDENT"),
+      seedHoliday(fx.holidayAdmin, fx.admin.uid, "ADMIN"),
+    ]);
+  });
+
+  after(async () => {
+    if (!fx.adminDb) return;
+    await Promise.all([
+      fx.adminDb.collection("holiday_requests").doc(fx.holidayTeacher).delete(),
+      fx.adminDb.collection("holiday_requests").doc(fx.holidayStudent).delete(),
+      fx.adminDb.collection("holiday_requests").doc(fx.holidayAdmin).delete(),
+    ]).catch(() => {});
   });
 
   it("fixtures discovered (admin, principal, both teachers, students)", () => {
@@ -311,5 +353,38 @@ describe("Firestore rules (client SDK, emulator)", { skip: !enabled }, () => {
     assert.notEqual(await fsReq(null, "GET", `/students?pageSize=5`), 200);
     assert.notEqual(await fsReq(null, "GET", `/trades/FITS`), 200);
     assert.notEqual(await fsReq(null, "GET", `/users/${fx.admin.uid}`), 200);
+  });
+
+  it("HOLIDAY REQUESTS: principal all, teacher/student own, admin none (incl. own-uid), writes denied", async () => {
+    // PRINCIPAL reads every request.
+    assert.equal(await fsReq(fx.principal.token, "GET", `/holiday_requests/${fx.holidayTeacher}`), 200);
+    assert.equal(await fsReq(fx.principal.token, "GET", `/holiday_requests/${fx.holidayStudent}`), 200);
+    assert.equal(await fsReq(fx.principal.token, "GET", `/holiday_requests/${fx.holidayAdmin}`), 200);
+    // TEACHER owner reads own only.
+    assert.equal(await fsReq(fx.teacherFits.token, "GET", `/holiday_requests/${fx.holidayTeacher}`), 200);
+    assert.equal(await fsReq(fx.teacherFits.token, "GET", `/holiday_requests/${fx.holidayStudent}`), 403);
+    assert.equal(await fsReq(fx.teacherFits.token, "GET", `/holiday_requests/${fx.holidayAdmin}`), 403);
+    // STUDENT owner reads own only.
+    assert.equal(await fsReq(fx.student.token, "GET", `/holiday_requests/${fx.holidayStudent}`), 200);
+    assert.equal(await fsReq(fx.student.token, "GET", `/holiday_requests/${fx.holidayTeacher}`), 403);
+    // ADMIN reads nothing — not even a document whose requesterUid is the
+    // admin's own UID (owner clause is TEACHER/STUDENT-only).
+    assert.equal(await fsReq(fx.admin.token, "GET", `/holiday_requests/${fx.holidayTeacher}`), 403);
+    assert.equal(await fsReq(fx.admin.token, "GET", `/holiday_requests/${fx.holidayStudent}`), 403);
+    assert.equal(await fsReq(fx.admin.token, "GET", `/holiday_requests/${fx.holidayAdmin}`), 403);
+    // All client writes denied for every role (backend-only via Admin SDK).
+    for (const [label, token] of [["admin", fx.admin.token], ["principal", fx.principal.token], ["teacher", fx.teacherFits.token], ["student", fx.student.token]]) {
+      assert.equal(
+        await fsReq(token, "POST", `/holiday_requests?documentId=rules-itest-probe-${label}`, fields({ requesterUid: fx.teacherFits.uid })),
+        403,
+        `${label} create`,
+      );
+      assert.equal(
+        await fsReq(token, "PATCH", `/holiday_requests/${fx.holidayTeacher}?updateMask.fieldPaths=status`, fields({ status: "APPROVED" })),
+        403,
+        `${label} update`,
+      );
+      assert.equal(await fsReq(token, "DELETE", `/holiday_requests/${fx.holidayTeacher}`), 403, `${label} delete`);
+    }
   });
 });

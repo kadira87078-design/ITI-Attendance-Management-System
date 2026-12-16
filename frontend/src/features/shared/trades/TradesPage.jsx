@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowUpRight, AirVent, Wrench, Zap, CircuitBoard, ArrowUpFromLine, MonitorSmartphone, Plus, Pencil, Power, Download } from 'lucide-react';
+import { ArrowUpRight, AirVent, Wrench, Zap, CircuitBoard, ArrowUpFromLine, MonitorSmartphone, Plus, Pencil, Power, Download, Trash2 } from 'lucide-react';
 import { useAuth } from '../../../app/providers/AuthProvider';
 import { useHolidays } from '../../../contexts/HolidayContext';
 import { reportService } from '../../../services/reportService';
@@ -56,10 +56,15 @@ export const TradesPage = () => {
   const [formError, setFormError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null);
+  const [permanentTarget, setPermanentTarget] = useState(null);
+  const [permanentConfirm, setPermanentConfirm] = useState('');
+  const [permanentError, setPermanentError] = useState('');
+  const [permanentBusy, setPermanentBusy] = useState(false);
 
   const canCreate = can('trade.create');
   const canEdit = can('trade.edit');
   const canDelete = can('trade.delete');
+  const canPermanentDelete = can('trade.permanentDelete');
   const canExportCredentials = can('credentials.export');
   const [credBusy, setCredBusy] = useState('');
   const [showTeacherCredModal, setShowTeacherCredModal] = useState(false);
@@ -194,6 +199,27 @@ export const TradesPage = () => {
     }
   };
 
+  const confirmPermanentDelete = async () => {
+    if (!permanentTarget) return;
+    setPermanentBusy(true);
+    setPermanentError('');
+    try {
+      const result = await tradeService.permanentDeleteTrade(
+        permanentTarget.code,
+        permanentConfirm.trim().toUpperCase(),
+      );
+      setNotice(result.notice || `Trade ${permanentTarget.code} was permanently deleted.`);
+      setPermanentTarget(null);
+      setPermanentConfirm('');
+      load();
+    } catch (err) {
+      // Backend reference blocks (failed-precondition) are shown verbatim.
+      setPermanentError(err.message || 'Could not permanently delete the trade.');
+    } finally {
+      setPermanentBusy(false);
+    }
+  };
+
   // Teachers only see the trade recorded on their own profile.
   const isTeacher = user?.role === 'teacher';
   const myTrades = isTeacher ? user.trades || [] : null;
@@ -286,7 +312,7 @@ export const TradesPage = () => {
               <div style={{ marginTop: 6 }}>
                 <StatusPill status={trade.status} />
               </div>
-              {(canEdit || canDelete || canExportCredentials) && (
+              {(canEdit || canDelete || canPermanentDelete || canExportCredentials) && (
                 <div style={{ display: 'flex', gap: 6, marginTop: 12, flexWrap: 'wrap' }} onClick={(e) => e.stopPropagation()}>
                   {canEdit && (
                     <button type="button" className="btn btn-sm" aria-label={`Edit ${trade.code}`} onClick={(e) => openEdit(trade, e)}>
@@ -304,6 +330,21 @@ export const TradesPage = () => {
                       }}
                     >
                       <Power size={13} /> Deactivate
+                    </button>
+                  )}
+                  {canPermanentDelete && (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-danger"
+                      aria-label={`Permanently delete ${trade.code}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setPermanentError('');
+                        setPermanentConfirm('');
+                        setPermanentTarget(trade);
+                      }}
+                    >
+                      <Trash2 size={13} /> Delete permanently
                     </button>
                   )}
                   {canExportCredentials && (
@@ -424,8 +465,8 @@ export const TradesPage = () => {
           </Select>
         </div>
         <p style={{ color: 'var(--muted)', fontSize: 12.5, margin: 0 }}>
-          The backend has no delete endpoint for trades. Deactivating sets the status to Inactive
-          and keeps the record and its students.
+          Deactivating sets the status to Inactive and keeps the record and its students.
+          Permanent deletion is a separate action and is blocked while anything references the trade.
         </p>
       </Modal>
 
@@ -446,6 +487,42 @@ export const TradesPage = () => {
           Deactivate <strong>{deleteTarget?.code}</strong> ({deleteTarget?.name})? Students remain
           attached, and the trade can be reactivated by editing its status.
         </p>
+      </Modal>
+
+      <Modal
+        open={!!permanentTarget}
+        onClose={() => !permanentBusy && setPermanentTarget(null)}
+        title="Delete trade permanently"
+        footer={
+          <>
+            <Button onClick={() => setPermanentTarget(null)} disabled={permanentBusy}>Cancel</Button>
+            <Button
+              variant="danger"
+              onClick={confirmPermanentDelete}
+              disabled={permanentBusy || permanentConfirm.trim().toUpperCase() !== (permanentTarget?.code || '')}
+            >
+              <Trash2 size={14} style={{ verticalAlign: -2 }} /> {permanentBusy ? 'Deleting…' : 'Delete permanently'}
+            </Button>
+          </>
+        }
+      >
+        <p style={{ margin: '0 0 12px' }}>
+          This permanently deletes the trade <strong>{permanentTarget?.code}</strong> ({permanentTarget?.name}).
+          This cannot be undone. If any student, teacher, batch, assignment, request, or historical
+          attendance record still references this trade, deletion will be blocked — deactivate the trade
+          instead. Historical attendance is never deleted.
+        </p>
+        {permanentError && (
+          <div className="error-banner" role="alert" style={{ marginBottom: 12 }}>{permanentError}</div>
+        )}
+        <Input
+          label={`Type the trade code (${permanentTarget?.code || ''}) to confirm`}
+          name="permanentTradeConfirm"
+          value={permanentConfirm}
+          onChange={(e) => setPermanentConfirm(e.target.value.toUpperCase())}
+          placeholder={permanentTarget?.code || ''}
+          autoComplete="off"
+        />
       </Modal>
     </div>
   );

@@ -22,6 +22,7 @@ const {
   requirePrincipal,
   requireAdmin,
   requireAdminOrTeacher,
+  requireTeacherOrStudent,
   requireTeacherOrAbove,
   requireAnyAuthenticated,
   httpStatusForCode,
@@ -133,6 +134,10 @@ function createContext(req, data) {
     async requireAdminOrTeacher() {
       const caller = await ctx.requireCaller();
       return requireAdminOrTeacher(caller);
+    },
+    async requireTeacherOrStudent() {
+      const caller = await ctx.requireCaller();
+      return requireTeacherOrStudent(caller);
     },
     async requireTeacherOrAbove() {
       const caller = await ctx.requireCaller();

@@ -103,6 +103,10 @@ export function requireAdminOrTeacher(user: AppUser | null): asserts user is App
   requireRole(user, ["ADMIN", "TEACHER"]);
 }
 
+export function requireTeacherOrStudent(user: AppUser | null): asserts user is AppUser {
+  requireRole(user, ["TEACHER", "STUDENT"]);
+}
+
 export function requireTeacherOrAbove(user: AppUser | null): asserts user is AppUser {
   requireRole(user, ["PRINCIPAL", "TEACHER"]);
 }

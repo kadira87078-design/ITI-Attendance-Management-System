@@ -136,5 +136,14 @@ export const tradeService = {
 
   async deactivateTrade(code) {
     return this.deleteTrade(code);
+  },
+
+  // Permanent deletion (ADMIN only, backend reference-checked): succeeds
+  // only when nothing references the trade; historical attendance blocks it.
+  async permanentDeleteTrade(code, expectedTradeCode) {
+    return callFunction('permanentDeleteTrade', {
+      tradeId: String(code || '').trim().toUpperCase(),
+      expectedTradeCode: String(expectedTradeCode || '').trim().toUpperCase(),
+    });
   }
 };
