@@ -145,6 +145,24 @@ describe("Firestore rules (client SDK, emulator)", { skip: !enabled }, () => {
       seedHoliday(fx.holidayStudent, fx.student.uid, "STUDENT"),
       seedHoliday(fx.holidayAdmin, fx.admin.uid, "ADMIN"),
     ]);
+
+    // Seed student_addition_requests fixtures (ADMIN has no read access now).
+    fx.sarTeacher = "rules-itest-sar-teacher";
+    fx.sarAdminOwned = "rules-itest-sar-admin-owned";
+    const seedSar = (id, teacherUid) =>
+      fx.adminDb.collection("student_addition_requests").doc(id).set({
+        requestId: id,
+        teacherUid,
+        studentName: "Rules ITest Student",
+        studentRollNumber: "ITESTSAR1",
+        tradeId: "FITS",
+        batchId: "",
+        status: "PENDING",
+      });
+    await Promise.all([
+      seedSar(fx.sarTeacher, fx.teacherFits.uid),
+      seedSar(fx.sarAdminOwned, fx.admin.uid),
+    ]);
   });
 
   after(async () => {
@@ -153,6 +171,8 @@ describe("Firestore rules (client SDK, emulator)", { skip: !enabled }, () => {
       fx.adminDb.collection("holiday_requests").doc(fx.holidayTeacher).delete(),
       fx.adminDb.collection("holiday_requests").doc(fx.holidayStudent).delete(),
       fx.adminDb.collection("holiday_requests").doc(fx.holidayAdmin).delete(),
+      fx.adminDb.collection("student_addition_requests").doc(fx.sarTeacher).delete(),
+      fx.adminDb.collection("student_addition_requests").doc(fx.sarAdminOwned).delete(),
     ]).catch(() => {});
   });
 
@@ -162,10 +182,11 @@ describe("Firestore rules (client SDK, emulator)", { skip: !enabled }, () => {
     assert.ok(fx.teacherFits.uid && fx.teacherRacs.uid, "teacher fixtures");
   });
 
-  it("ADMIN: reads users/students/audit, writes stay backend-only, no device secrets", async () => {
+  it("ADMIN: reads users/students (audit denied), writes stay backend-only, no device secrets", async () => {
     assert.equal(await fsReq(fx.admin.token, "GET", `/users/${fx.student777.uid}`), 200);
     assert.equal(await fsReq(fx.admin.token, "GET", `/students?pageSize=5`), 200);
-    assert.equal(await fsReq(fx.admin.token, "GET", `/audit_logs?pageSize=5`), 200);
+    // Audit Logs are PRINCIPAL-only now: ADMIN read is denied.
+    assert.equal(await fsReq(fx.admin.token, "GET", `/audit_logs?pageSize=5`), 403);
     assert.equal(await fsReq(fx.admin.token, "GET", `/device_registrations?pageSize=5`), 403);
     assert.equal(
       await fsReq(fx.admin.token, "PATCH", `/trades/FITS?updateMask.fieldPaths=name`, fields({ name: "Hacked" })),
@@ -385,6 +406,24 @@ describe("Firestore rules (client SDK, emulator)", { skip: !enabled }, () => {
         `${label} update`,
       );
       assert.equal(await fsReq(token, "DELETE", `/holiday_requests/${fx.holidayTeacher}`), 403, `${label} delete`);
+    }
+  });
+
+  it("STUDENT ADDITION REQUESTS: principal all, teacher own, admin none, writes denied", async () => {
+    assert.equal(await fsReq(fx.principal.token, "GET", `/student_addition_requests/${fx.sarTeacher}`), 200);
+    assert.equal(await fsReq(fx.principal.token, "GET", `/student_addition_requests/${fx.sarAdminOwned}`), 200);
+    assert.equal(await fsReq(fx.teacherFits.token, "GET", `/student_addition_requests/${fx.sarTeacher}`), 200);
+    assert.equal(await fsReq(fx.teacherFits.token, "GET", `/student_addition_requests/${fx.sarAdminOwned}`), 403);
+    assert.equal(await fsReq(fx.teacherRacs.token, "GET", `/student_addition_requests/${fx.sarTeacher}`), 403);
+    assert.equal(await fsReq(fx.admin.token, "GET", `/student_addition_requests/${fx.sarTeacher}`), 403);
+    assert.equal(await fsReq(fx.admin.token, "GET", `/student_addition_requests/${fx.sarAdminOwned}`), 403);
+    assert.equal(await fsReq(fx.student.token, "GET", `/student_addition_requests/${fx.sarTeacher}`), 403);
+    for (const [label, token] of [["admin", fx.admin.token], ["principal", fx.principal.token], ["teacher", fx.teacherFits.token]]) {
+      assert.equal(
+        await fsReq(token, "POST", `/student_addition_requests?documentId=rules-itest-sar-probe-${label}`, fields({ teacherUid: fx.teacherFits.uid })),
+        403,
+        `${label} create`,
+      );
     }
   });
 });

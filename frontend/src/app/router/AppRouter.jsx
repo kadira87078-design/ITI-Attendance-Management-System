@@ -41,15 +41,14 @@ export const AppRouter = () => (
       <Route path="holidays" element={<HolidaysPage />} />
       <Route path="teachers" element={<RoleRoute roles={['admin', 'principal']}><TeachersPage /></RoleRoute>} />
       <Route path="principals" element={<RoleRoute roles={['admin']}><PrincipalsPage /></RoleRoute>} />
-      <Route path="audit-logs" element={<RoleRoute roles={['admin', 'principal']}><AuditLogsPage /></RoleRoute>} />
-      <Route path="database" element={<RoleRoute roles={['admin', 'principal']}><DatabasePage /></RoleRoute>} />
+      <Route path="audit-logs" element={<RoleRoute roles={['principal']}><AuditLogsPage /></RoleRoute>} />
+      <Route path="database" element={<RoleRoute roles={['principal']}><DatabasePage /></RoleRoute>} />
       <Route path="batches" element={<RoleRoute roles={['admin', 'principal', 'teacher']}><BatchesPage /></RoleRoute>} />
       <Route path="assignments" element={<RoleRoute roles={['admin', 'principal']}><AssignmentsPage /></RoleRoute>} />
-      {/* ADMIN retains this route ONLY for the pre-existing student-addition
-          workflow on the same page; the holiday-request section is not
-          rendered for ADMIN and the backend/rules deny ADMIN all holiday
-          access. */}
-      <Route path="requests" element={<RoleRoute roles={['admin', 'principal', 'teacher', 'student']}><RequestsPage /></RoleRoute>} />
+      {/* ADMIN has no access to this page (both Holiday Requests and the
+          Student Addition section are removed from the ADMIN surface;
+          backend and rules deny ADMIN on both workflows). */}
+      <Route path="requests" element={<RoleRoute roles={['principal', 'teacher', 'student']}><RequestsPage /></RoleRoute>} />
       <Route path="profile" element={<ProfilePage />} />
       <Route path="*" element={<NotFound />} />
     </Route>

@@ -4,14 +4,13 @@
  *
  * Submission only: creates a PENDING student_addition_requests document.
  * Approval/rejection happens exclusively on the trusted server backend
- * (approveStudentAdditionRequest / rejectStudentAdditionRequest, ADMIN
- * only), which provisions the student at approval time. This function
- * never creates Auth or Firestore student records.
+ * (approveStudentAdditionRequest / rejectStudentAdditionRequest,
+ * PRINCIPAL only), which provisions the student at approval time. This
+ * function never creates Auth or Firestore student records.
  *
  * Authorization (mirroring the server backend):
  * - TEACHER submits for themselves (teacherUid is forced to the caller).
- * - ADMIN submits on behalf of a teacher (teacherUid required).
- * - PRINCIPAL is read-only and may not submit.
+ * - ADMIN and PRINCIPAL may not submit.
  *
  * Duplicate prevention: a teacher may not submit a second pending
  * request for the same roll number.
@@ -20,7 +19,7 @@
 import { onCall } from "firebase-functions/v2/https";
 import { HttpsError } from "firebase-functions/v2/https";
 import { adminDb } from "../utils/admin";
-import { getCallerUser, requireAdminOrTeacher } from "../utils/authz";
+import { getCallerUser, requireRole } from "../utils/authz";
 import { logAudit, AuditAction } from "../utils/auditLogger";
 
 export interface StudentAdditionRequestRequest {
@@ -48,7 +47,7 @@ export const studentAdditionRequest = onCall<StudentAdditionRequestRequest>(
     }
 
     const caller = await getCallerUser(request.auth.uid);
-    requireAdminOrTeacher(caller);
+    requireRole(caller, ["TEACHER"]);
 
     const {
       teacherUid,
@@ -63,17 +62,9 @@ export const studentAdditionRequest = onCall<StudentAdditionRequestRequest>(
       validUntil,
     } = request.data;
 
-    // A TEACHER always submits as themselves; an ADMIN specifies the
-    // teacher on whose behalf the request is submitted (mirrors server).
-    let effectiveTeacherUid: string;
-    if (caller.role === "TEACHER") {
-      effectiveTeacherUid = caller.uid;
-    } else {
-      if (!teacherUid || typeof teacherUid !== "string" || teacherUid.trim().length === 0) {
-        throw new HttpsError("invalid-argument", "Teacher UID is required.");
-      }
-      effectiveTeacherUid = teacherUid.trim();
-    }
+    // A TEACHER always submits as themselves (mirrors server).
+    const effectiveTeacherUid = caller.uid;
+    void teacherUid;
 
     if (
       !studentName ||

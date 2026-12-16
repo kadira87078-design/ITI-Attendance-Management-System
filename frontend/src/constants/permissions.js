@@ -37,9 +37,9 @@ export const PERMISSIONS = {
     'principal.manage',
     'account.create',
     'credentials.export',
-    'password.reset',
-    'audit.view',
-    'database.view'
+    'password.reset'
+    // NOTE: no 'audit.view' / 'database.view' — Audit Logs and Database
+    // Live View are PRINCIPAL-only surfaces now (backend + rules agree).
   ],
   // PRINCIPAL is read-only management: view/download/report access only.
   // The backend independently enforces this (write handlers require ADMIN).

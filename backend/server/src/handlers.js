@@ -1693,7 +1693,8 @@ const createPrincipal = async (ctx) => {
 
 async function listAuditLogs(ctx) {
   const caller = await ctx.requireAnyAuthenticated();
-  if (caller.role !== "ADMIN" && caller.role !== "PRINCIPAL") {
+  // Audit Logs are PRINCIPAL-only now (ADMIN removed from this surface).
+  if (caller.role !== "PRINCIPAL") {
     throw new HttpError("permission-denied", "Insufficient permissions for this operation.");
   }
   const snapshot = await adminDb
@@ -1951,7 +1952,8 @@ const DATABASE_ROW_BUILDERS = {
 const DATABASE_SCAN_CAP = 2000;
 
 function requireDatabaseAccess(caller) {
-  if (caller.role !== "ADMIN" && caller.role !== "PRINCIPAL") {
+  // Database Live View is PRINCIPAL-only now (ADMIN removed from this surface).
+  if (caller.role !== "PRINCIPAL") {
     throw new HttpError("permission-denied", "Insufficient permissions for this operation.");
   }
 }
@@ -3766,7 +3768,9 @@ async function attendancePermissionRequest(ctx) {
 // ---------------------------------------------------------------------------
 
 async function studentAdditionRequest(ctx) {
-  const caller = await ctx.requireAdminOrTeacher();
+  // TEACHER-only submission (ADMIN removed from student-addition entirely;
+  // PRINCIPAL approves via approveStudentAdditionRequest below).
+  const caller = await ctx.requireRole(["TEACHER"]);
   const {
     studentName,
     studentRollNumber,
@@ -3785,18 +3789,8 @@ async function studentAdditionRequest(ctx) {
     parentGuardianPhone,
   } = ctx.data || {};
 
-  // FIX: a TEACHER always submits as themselves; a PRINCIPAL may specify the
-  // teacher on whose behalf the request is submitted.
-  let effectiveTeacherUid;
-  if (caller.role === "TEACHER") {
-    effectiveTeacherUid = caller.uid;
-  } else {
-    const specified = ctx.data ? ctx.data.teacherUid : undefined;
-    if (!specified || typeof specified !== "string" || specified.trim().length === 0) {
-      throw new HttpError("invalid-argument", "Teacher UID is required.");
-    }
-    effectiveTeacherUid = specified.trim();
-  }
+  // FIX: a TEACHER always submits as themselves (no on-behalf-of path).
+  const effectiveTeacherUid = caller.uid;
 
   if (
     !studentName ||
@@ -3973,8 +3967,8 @@ async function resolveUsername(ctx) {
 
 async function listStudentAdditionRequests(ctx) {
   const caller = await ctx.requireAnyAuthenticated();
-  if (caller.role === "STUDENT") {
-    throw new HttpError("permission-denied", "Students cannot list student addition requests.");
+  if (caller.role === "STUDENT" || caller.role === "ADMIN") {
+    throw new HttpError("permission-denied", "Students and administrators cannot list student addition requests.");
   }
   const statusFilter =
     ctx.data && typeof ctx.data.status === "string" ? ctx.data.status.trim().toUpperCase() : "";
@@ -4008,7 +4002,8 @@ async function listStudentAdditionRequests(ctx) {
 }
 
 async function approveStudentAdditionRequest(ctx) {
-  const caller = await ctx.requireAdmin();
+  // PRINCIPAL approves student additions (ADMIN removed from this workflow).
+  const caller = await ctx.requirePrincipal();
   const requestId = trimString(ctx.data && ctx.data.requestId);
   if (!requestId) throw new HttpError("invalid-argument", "Request ID is required.");
   const ref = adminDb.collection("student_addition_requests").doc(requestId);
@@ -4060,7 +4055,8 @@ async function approveStudentAdditionRequest(ctx) {
 }
 
 async function rejectStudentAdditionRequest(ctx) {
-  const caller = await ctx.requireAdmin();
+  // PRINCIPAL rejects student additions (ADMIN removed from this workflow).
+  const caller = await ctx.requirePrincipal();
   const requestId = trimString(ctx.data && ctx.data.requestId);
   if (!requestId) throw new HttpError("invalid-argument", "Request ID is required.");
   const ref = adminDb.collection("student_addition_requests").doc(requestId);

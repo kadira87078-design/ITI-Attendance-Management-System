@@ -140,7 +140,8 @@ service cloud.firestore {
     // audit_logs - immutable administrative audit trail
     // ------------------------------------------------------------------
     match /audit_logs/{logId} {
-      allow read: if isPrincipal() || isAdmin();
+      // PRINCIPAL-only read (ADMIN removed from Audit Logs surface).
+      allow read: if isPrincipal();
       allow create: if false;
       allow update, delete: if false;
     }
@@ -276,7 +277,8 @@ service cloud.firestore {
     // student_addition_requests - teacher-submitted student applications
     // ------------------------------------------------------------------
     match /student_addition_requests/{requestId} {
-      allow read: if isPrincipal() || isAdmin()
+      // PRINCIPAL reads all (approver); TEACHER reads own. No ADMIN access.
+      allow read: if isPrincipal()
                   || (isTeacher() && resource.data.teacherUid == request.auth.uid);
       allow create, update, delete: if false;
     }

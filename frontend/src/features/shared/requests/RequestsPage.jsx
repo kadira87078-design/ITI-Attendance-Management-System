@@ -12,7 +12,6 @@ import { EmptyState } from '../../../components/common/Loader';
 import { REQUEST_STATUSES } from '../../../constants/statuses';
 import { fmtDate, fmtShort, todayKey } from '../../../utils/dateUtils';
 import { studentService } from '../../../services/studentService';
-import { teacherService } from '../../../services/teacherService';
 import { tradeService } from '../../../services/tradeService';
 import { batchService } from '../../../services/batchService';
 import { BACKEND_API_URL } from '../../../firebase/config';
@@ -47,7 +46,7 @@ export const RequestsPage = () => {
   const [sarBusy, setSarBusy] = useState(false);
   const [sarTrades, setSarTrades] = useState([]);
   const [sarBatches, setSarBatches] = useState([]);
-  const [sarTeachers, setSarTeachers] = useState([]);
+
   const [sarForm, setSarForm] = useState({
     studentName: '',
     studentRollNumber: '',
@@ -82,10 +81,6 @@ export const RequestsPage = () => {
           const batchList = await batchService.getBatches();
           setSarBatches(batchList);
         }
-        if (isAdmin) {
-          const teacherList = await teacherService.getTeachers();
-          setSarTeachers(teacherList);
-        }
       } catch {
         // Selects stay empty; submission validation will surface the issue.
       }
@@ -101,11 +96,10 @@ export const RequestsPage = () => {
     if (!sarForm.studentRollNumber.trim()) return setSarError('Roll number is required.');
     if (!sarForm.tradeId) return setSarError('Select a trade.');
     if (!sarForm.batchId) return setSarError('Select a batch.');
-    if (isAdmin && !sarForm.teacherUid) return setSarError('Select the teacher submitting this request.');
     setSarBusy(true);
     try {
       const result = await studentService.submitStudentAdditionRequest(sarForm);
-      setSarSuccess(`Student addition request submitted (${result.requestId}). Awaiting Administrator approval.`);
+      setSarSuccess(`Student addition request submitted (${result.requestId}). Awaiting Principal approval.`);
       setSarForm({ studentName: '', studentRollNumber: '', tradeId: '', batchId: '', username: '', teacherUid: '' });
       await loadStudentRequests();
     } catch (err) {
@@ -280,11 +274,10 @@ export const RequestsPage = () => {
   return (
     <div>
       <div className="page-head">
-        <h1>{isAdmin ? 'Student Addition Requests' : 'Holiday Requests'}</h1>
+        <h1>Holiday Requests</h1>
         <p>
           {(isTeacher || isStudent) && 'Apply for a holiday and track your requests'}
           {isPrincipal && 'Review and decide holiday requests'}
-          {isAdmin && 'Student addition requests are managed below; holiday requests are decided by the Principal.'}
         </p>
       </div>
 
@@ -353,7 +346,7 @@ export const RequestsPage = () => {
                 {sarSuccess}
               </div>
             )}
-            {(isTeacher || isAdmin) && (
+            {isTeacher && (
               <form onSubmit={submitStudentRequest} style={{ marginTop: 12 }}>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(180px,1fr))', gap: 12 }}>
                   <Input
@@ -407,21 +400,6 @@ export const RequestsPage = () => {
                         </option>
                       ))}
                   </Select>
-                  {isAdmin && (
-                    <Select
-                      label="Submitting teacher *"
-                      name="sarTeacher"
-                      value={sarForm.teacherUid}
-                      onChange={(e) => setSarForm({ ...sarForm, teacherUid: e.target.value })}
-                    >
-                      <option value="">Select teacher</option>
-                      {sarTeachers.map((t) => (
-                        <option key={t.uid} value={t.uid}>
-                          {t.name} ({t.email})
-                        </option>
-                      ))}
-                    </Select>
-                  )}
                 </div>
                 <Button type="submit" variant="primary" style={{ marginTop: 14 }} disabled={sarBusy}>
                   {sarBusy ? 'Submitting…' : 'Submit student request'}
@@ -439,7 +417,7 @@ export const RequestsPage = () => {
                       <th style={{ textAlign: 'left', padding: '4px 6px' }}>Roll</th>
                       <th style={{ textAlign: 'left', padding: '4px 6px' }}>Trade / Batch</th>
                       <th style={{ textAlign: 'left', padding: '4px 6px' }}>Status</th>
-                      {isAdmin && <th style={{ textAlign: 'left', padding: '4px 6px' }}>Action</th>}
+                      {isPrincipal && <th style={{ textAlign: 'left', padding: '4px 6px' }}>Action</th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -456,7 +434,7 @@ export const RequestsPage = () => {
                         <td style={{ padding: '4px 6px' }}>
                           <StatusPill status={r.status === 'PENDING' ? 'Pending' : r.status === 'APPROVED' ? 'Active' : 'Inactive'} />
                         </td>
-                        {isAdmin && (
+                        {isPrincipal && (
                           <td style={{ padding: '4px 6px' }}>
                             {r.status === 'PENDING' ? (
                               <span className="row-actions">

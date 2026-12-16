@@ -24,9 +24,9 @@ export const MENU_ITEMS = [
   { key: 'principals', label: 'Principals', to: '/principals', icon: ShieldCheck, roles: ['admin'] },
   { key: 'batches', label: 'Batches', to: '/batches', icon: Layers, roles: ['admin', 'principal', 'teacher'] },
   { key: 'assignments', label: 'Assignments', to: '/assignments', icon: UserRoundCheck, roles: ['admin', 'principal'] },
-  { key: 'requests', label: 'Requests', to: '/requests', icon: FileText, roles: ['admin', 'principal', 'teacher', 'student'] },
-  { key: 'audit', label: 'Audit Logs', to: '/audit-logs', icon: ScrollText, roles: ['admin', 'principal'] },
-  { key: 'database', label: 'Database', to: '/database', icon: DatabaseIcon, roles: ['admin', 'principal'] },
+  { key: 'requests', label: 'Requests', to: '/requests', icon: FileText, roles: ['principal', 'teacher', 'student'] },
+  { key: 'audit', label: 'Audit Logs', to: '/audit-logs', icon: ScrollText, roles: ['principal'] },
+  { key: 'database', label: 'Database', to: '/database', icon: DatabaseIcon, roles: ['principal'] },
   { key: 'profile', label: 'My Profile', to: '/profile', icon: UserRound, roles: ['admin', 'principal', 'teacher', 'student'] }
 ];
 
@@ -49,14 +49,8 @@ export const Sidebar = () => {
         {items.map((item) => {
           const Icon = item.icon;
           const to = item.key === 'students' ? studentsTo : item.to;
-          // ADMIN has no Holiday Requests access; this entry reaches only
-          // the pre-existing student-addition workflow on the same page.
           const label =
-            item.key === 'requests' && user?.role === 'admin'
-              ? 'Student Addition Requests'
-              : item.key === 'students' && user?.role === 'student'
-                ? item.studentLabel
-                : item.label;
+            item.key === 'students' && user?.role === 'student' ? item.studentLabel : item.label;
           return (
             <NavLink
               key={item.key}

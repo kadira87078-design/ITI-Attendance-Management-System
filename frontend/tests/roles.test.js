@@ -24,13 +24,16 @@ describe('role mapping', () => {
 });
 
 describe('permission matrix', () => {
-  it('ADMIN holds management, credential, reset and audit permissions', () => {
+  it('ADMIN holds management, credential and reset permissions (no audit/database)', () => {
     for (const permission of [
       'student.create', 'teacher.create', 'principal.manage', 'account.create',
-      'credentials.export', 'password.reset', 'audit.view', 'database.view',
+      'credentials.export', 'password.reset',
     ]) {
       assert.equal(canDo('admin', permission), true, permission);
     }
+    // Audit Logs + Database Live View are PRINCIPAL-only now.
+    assert.equal(canDo('admin', 'audit.view'), false);
+    assert.equal(canDo('admin', 'database.view'), false);
   });
 
   it('PRINCIPAL is read-only plus credential export and audit view', () => {
