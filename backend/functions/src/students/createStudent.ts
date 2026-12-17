@@ -25,6 +25,7 @@ import { createHash } from "crypto";
 import { onCall } from "firebase-functions/v2/https";
 import { HttpsError } from "firebase-functions/v2/https";
 import { adminAuth, adminDb } from "../utils/admin";
+import { studentKeyFromNameRoll } from "../utils/students";
 import {
   isValidRole,
   isValidStatus,
@@ -55,6 +56,8 @@ export interface CreateStudentRequest {
 
 export interface CreateStudentResponse {
   uid: string;
+  studentDocId?: string;
+  studentKey?: string;
   email: string;
   username: string;
   name: string;
@@ -313,6 +316,8 @@ export const createStudent = onCall<CreateStudentRequest>(
     // 5-7. Set custom claims and provision both Firestore documents in one
     //      atomic batch. Roll back the newly created Auth user on failure.
     // ------------------------------------------------------------------
+    const studentDocId =
+      studentKeyFromNameRoll(normalizedName, normalizedRollNumber) || userRecord.uid;
     try {
       await adminAuth.setCustomUserClaims(userRecord.uid, { role: "STUDENT" });
 
@@ -321,8 +326,9 @@ export const createStudent = onCall<CreateStudentRequest>(
 
       // `create` (not `set`) guarantees that an existing profile can never be
       // overwritten. A freshly generated Auth UID should not collide.
-      batch.create(adminDb.collection("students").doc(userRecord.uid), {
+      batch.create(adminDb.collection("students").doc(studentDocId), {
         uid: userRecord.uid,
+        studentKey: studentDocId,
         name: normalizedName,
         username: normalizedUsername,
         email: normalizedEmail,
@@ -388,6 +394,8 @@ export const createStudent = onCall<CreateStudentRequest>(
 
     return {
       uid: userRecord.uid,
+      studentDocId,
+      studentKey: studentDocId,
       email: normalizedEmail,
       username: normalizedUsername,
       name: normalizedName,

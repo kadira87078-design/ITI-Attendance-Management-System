@@ -168,10 +168,11 @@ export const DashboardPage = () => {
       (err) => {
         setLiveError(err.message || 'Could not load your attendance records.');
         setLiveReady(true);
-      }
+      },
+      user?.uid
     );
     return unsubscribe;
-  }, [isStudent, studentUid, user?.name]);
+  }, [isStudent, studentUid, user?.name, user?.uid]);
 
   const pendingRequests = useMemo(
     () => requests.filter((r) => r.status === REQUEST_STATUSES.PENDING),

@@ -278,6 +278,8 @@ describe("createStudent provisioning", () => {
     expect(Object.keys(result).sort()).toEqual(
       [
         "uid",
+        "studentDocId",
+        "studentKey",
         "email",
         "username",
         "name",
@@ -310,8 +312,9 @@ describe("createStudent provisioning", () => {
       role: "STUDENT",
       status: "ACTIVE",
     });
-    expect(stores.students.get("student-uid-1")).toMatchObject({
+    expect(stores.students.get("alice_student_1234")).toMatchObject({
       uid: "student-uid-1",
+      studentKey: "alice_student_1234",
       rollNumber: "1234",
       tradeId: "TRADE1",
       batchId: "BATCH1",
@@ -383,7 +386,10 @@ describe("createStudent provisioning", () => {
     );
 
     expect(stores.users.get("student-uid-2")?.status).toBe("SUSPENDED");
-    expect(stores.students.get("student-uid-2")?.status).toBe("SUSPENDED");
+    // Student documents are keyed by studentname_rollnumber; the Auth UID
+    // is stored in the document's `uid` field.
+    expect(stores.students.get("suspended_student_2222")?.status).toBe("SUSPENDED");
+    expect(stores.students.get("suspended_student_2222")?.uid).toBe("student-uid-2");
   });
 
   it("rejects a duplicate roll number before creating an Auth user", async () => {

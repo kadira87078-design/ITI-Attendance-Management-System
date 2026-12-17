@@ -20,6 +20,7 @@
 import { onCall } from "firebase-functions/v2/https";
 import { HttpsError } from "firebase-functions/v2/https";
 import { adminAuth, adminDb } from "../utils/admin";
+import { resolveStudentDoc, studentAuthUidFromDoc } from "../utils/students";
 import { getCallerUser, requireAdmin } from "../utils/authz";
 import { logAudit, AuditAction } from "../utils/auditLogger";
 
@@ -99,9 +100,14 @@ export const permanentDeleteStudent = onCall<PermanentDeleteStudentRequest>(
     }
     const trimmedUid = studentUid.trim();
 
-    const studentRef = adminDb.collection("students").doc(trimmedUid);
-    const userRef = adminDb.collection("users").doc(trimmedUid);
-    const [studentDoc, userDoc] = await Promise.all([studentRef.get(), userRef.get()]);
+    const resolvedStudentDoc = await resolveStudentDoc(trimmedUid);
+    const studentRef = adminDb
+      .collection("students")
+      .doc(resolvedStudentDoc ? resolvedStudentDoc.id : trimmedUid);
+    const studentDoc = resolvedStudentDoc || (await studentRef.get());
+    const authUid = studentAuthUidFromDoc(studentDoc, trimmedUid);
+    const userRef = adminDb.collection("users").doc(authUid);
+    const userDoc = await userRef.get();
     const snapshot =
       (studentDoc.exists && studentDoc.data()) || (userDoc.exists && userDoc.data()) || {};
 
@@ -119,7 +125,7 @@ export const permanentDeleteStudent = onCall<PermanentDeleteStudentRequest>(
 
     let authAlreadyGone = false;
     try {
-      const removed = await removeStudentAuthUser(adminAuth, trimmedUid);
+      const removed = await removeStudentAuthUser(adminAuth, authUid);
       authAlreadyGone = removed.alreadyGone;
     } catch (err) {
       await logAudit({

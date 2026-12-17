@@ -96,6 +96,35 @@ function attendanceDocId(studentUid, date) {
   return `${studentUid}_${date}`;
 }
 
+// Lean daily-attendance copy required by the supervisor structure:
+// students/{studentDocId}/attendance/{YYYY-MM-DD} holding ONLY inTime /
+// outTime in 12-hour display form ("09:05 AM"); a missing time stays null
+// (never invented). The rich attendance_records document remains the
+// system of record during transition (status/punches/provenance), and
+// this mirror is written only when the legacy write syncs/updates -
+// manual conflicts and duplicates never overwrite it.
+function formatDisplayTime(value) {
+  const normalized = normalizeTime(value);
+  if (!normalized) return null;
+  const parts = normalized.split(":").map(Number);
+  const hh = parts[0] || 0;
+  const mm = parts[1] || 0;
+  const hour12 = hh % 12 === 0 ? 12 : hh % 12;
+  const suffix = hh < 12 ? "AM" : "PM";
+  return `${String(hour12).padStart(2, "0")}:${String(mm).padStart(2, "0")} ${suffix}`;
+}
+
+function dailyAttendanceRef(db, studentDocId, date) {
+  return db.collection("students").doc(studentDocId).collection("attendance").doc(date);
+}
+
+async function mirrorDailyAttendance(db, studentDocId, date, inTime, outTime) {
+  await dailyAttendanceRef(db, studentDocId, date).set({
+    inTime: formatDisplayTime(inTime),
+    outTime: formatDisplayTime(outTime),
+  });
+}
+
 // Snapshot fields copied from the student document onto attendance records
 // so daily records are self-describing (trade/batch history at write time).
 function studentSnapshotFields(student = {}) {
@@ -677,6 +706,7 @@ async function processSyncBatch({ db, device, records, audit, now, newBatchId })
         syncBatchId: batchId,
         updatedAt: timestamp,
       });
+      await mirrorDailyAttendance(db, studentDoc.id, record.date, record.inTime, record.outTime);
     } catch {
       return "error";
     }
@@ -836,6 +866,22 @@ async function processSyncBatch({ db, device, records, audit, now, newBatchId })
         continue;
       }
 
+      if (plan.kind === "duplicate") {
+        // Self-heal the lean daily copy from the intact legacy sync record
+        // (e.g. a previous run created the legacy doc but its mirror failed).
+        // Manual conflicts are never reconciled over.
+        try {
+          await mirrorDailyAttendance(
+            db,
+            studentDoc.id,
+            record.date,
+            existingData.checkInTime,
+            existingData.checkOutTime
+          );
+        } catch {
+          // Best effort: the legacy record remains authoritative.
+        }
+      }
       if (plan.kind === "manual_conflict") counts.manualConflicts += 1;
       else counts.duplicates += 1;
       results.push(
@@ -881,6 +927,7 @@ async function processSyncBatch({ db, device, records, audit, now, newBatchId })
 
     try {
       await attendanceRef.create(docData);
+      await mirrorDailyAttendance(db, studentDoc.id, record.date, record.inTime, record.outTime);
     } catch (err) {
       if (err && (err.code === 6 || err.code === "already-exists" || err.code === "ALREADY_EXISTS" || /already exists/i.test(String(err.message || "")))) {
         // Lost a race with another sync/manual writer. Re-read to classify.
@@ -1641,6 +1688,9 @@ module.exports = {
   isValidDateString,
   normalizeTime,
   attendanceDocId,
+  formatDisplayTime,
+  dailyAttendanceRef,
+  mirrorDailyAttendance,
   studentSnapshotFields,
   validateSyncRecord,
   authenticateSyncDevice,

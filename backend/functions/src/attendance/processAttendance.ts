@@ -15,6 +15,7 @@
 import { onCall } from "firebase-functions/v2/https";
 import { HttpsError } from "firebase-functions/v2/https";
 import { adminDb } from "../utils/admin";
+import { resolveStudentDoc, mirrorDailyAttendance } from "../utils/students";
 import { getCallerUser, requireAdminOrTeacher } from "../utils/authz";
 import { hasPermission } from "../utils/permissions";
 import { logAudit, AuditAction } from "../utils/auditLogger";
@@ -96,13 +97,19 @@ export const processAttendance = onCall<ProcessAttendanceRequest>(
 
     // Snapshot student fields (name/roll/trade/batch) onto each daily record.
     const studentSnapshots = new Map<string, { [key: string]: unknown }>();
+    const studentDocIds = new Map<string, string>();
     await Promise.all(
       validated.map(async (record) => {
         try {
-          const snap = await adminDb.collection("students").doc(record.studentUid).get();
-          studentSnapshots.set(record.studentUid, snap.exists ? (snap.data() as { [key: string]: unknown }) : {});
+          const snap = await resolveStudentDoc(record.studentUid);
+          studentSnapshots.set(
+            record.studentUid,
+            snap ? (snap.data() as { [key: string]: unknown }) : {},
+          );
+          studentDocIds.set(record.studentUid, snap ? snap.id : record.studentUid);
         } catch {
           studentSnapshots.set(record.studentUid, {});
+          studentDocIds.set(record.studentUid, record.studentUid);
         }
       }),
     );
@@ -123,11 +130,12 @@ export const processAttendance = onCall<ProcessAttendanceRequest>(
         continue;
       }
 
+      const resolvedStudentDocId = studentDocIds.get(record.studentUid) || record.studentUid;
       const docRef = adminDb
         .collection("attendance_records")
-        .doc(attendanceDocId(record.studentUid, record.date));
+        .doc(attendanceDocId(resolvedStudentDocId, record.date));
       batch.create(docRef, {
-        studentUid: record.studentUid,
+        studentUid: resolvedStudentDocId,
         ...studentSnapshotFields(studentSnapshots.get(record.studentUid) || {}),
         date: record.date,
         subjectId: null,
@@ -153,6 +161,22 @@ export const processAttendance = onCall<ProcessAttendanceRequest>(
     }
 
     await batch.commit();
+
+    // Mirror successful manual writes into the lean daily structure
+    // (students/{id}/attendance/{date} with only inTime/outTime; manual
+    // marks carry no times, so both stay null).
+    for (const p of processed) {
+      try {
+        await mirrorDailyAttendance(
+          studentDocIds.get(p.studentUid) || p.studentUid,
+          p.date,
+          null,
+          null,
+        );
+      } catch (err) {
+        console.error("Failed to mirror lean daily attendance record.", err);
+      }
+    }
 
     // ------------------------------------------------------------------
     // 4. Audit log.

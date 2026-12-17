@@ -1,4 +1,12 @@
-import { collection, getDocs, onSnapshot, query, where } from 'firebase/firestore';
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  onSnapshot,
+  query,
+  where
+} from 'firebase/firestore';
 import { db } from '../firebase/client';
 import { getSessionRole, getSessionUid } from '../firebase/session';
 import { normalizeAttendanceRecord, summarizeDayTimes } from './attendanceRecord';
@@ -36,84 +44,162 @@ const aggregateRecords = (records) => {
 // attendanceRecord.js so it stays unit-testable without Firebase.
 const mapRecord = (record) => normalizeAttendanceRecord(record);
 
-const fetchStudentRecords = async (studentUid) => {
-  try {
-    const snapshot = await getDocs(
-      query(collection(db, 'attendance_records'), where('studentUid', '==', studentUid))
-    );
-    return snapshot.docs.map((docSnap) => mapRecord({ id: docSnap.id, ...docSnap.data() }));
-  } catch (err) {
-    throw normalizeError(err, 'Could not load attendance records.');
-  }
+// Lean daily doc (students/{id}/attendance/{date}, only inTime/outTime)
+// mapped onto the shared display shape. When a legacy record exists for
+// the same date it stays authoritative for status; only times come from
+// the lean doc. Lean-only docs derive Present (has in-time) / Absent.
+const mapLeanRecord = (docSnap, studentDocId, legacy) => {
+  const d = docSnap.data() || {};
+  const lean = mapRecord({
+    id: docSnap.id,
+    studentUid: studentDocId,
+    date: docSnap.id,
+    inTime: d.inTime,
+    outTime: d.outTime,
+    status: d.inTime ? 'PRESENT' : 'ABSENT'
+  });
+  return legacy
+    ? {
+        ...legacy,
+        inTime: lean.inTime,
+        outTime: lean.outTime,
+        inLabel: lean.inLabel,
+        outLabel: lean.outLabel
+      }
+    : lean;
 };
 
-const fetchStudentDateRecords = async (studentUid, date) => {
+const fetchStudentRecords = async (studentDocId, legacyUid) => {
+  const byDate = new Map();
+  let legacyError = null;
+  const legacyKeys = [studentDocId, legacyUid].filter(
+    (k, i, a) => k && a.indexOf(k) === i
+  );
+  // Backend history (Admin) returns correctly keyed legacy records with
+  // lean times overlaid. Direct legacy queries cannot be used by a
+  // student caller for studentKey-keyed records (rules compare the
+  // stored studentUid field to the Auth UID), so prefer the API and
+  // fall back to direct queries only when it is unavailable.
   try {
-    const snapshot = await getDocs(
-      query(
-        collection(db, 'attendance_records'),
-        where('studentUid', '==', studentUid),
-        where('date', '==', date)
-      )
-    );
-    return snapshot.docs.map((docSnap) => mapRecord({ id: docSnap.id, ...docSnap.data() }));
+    const history = await callFunction('getStudentAttendanceHistory', {
+      studentUid: studentDocId
+    });
+    (history.records || []).forEach((raw) => {
+      const rec = mapRecord(raw);
+      rec.studentUid = studentDocId;
+      if (!byDate.has(rec.date)) byDate.set(rec.date, rec);
+    });
   } catch (err) {
-    throw normalizeError(err, 'Could not load attendance for this date.');
+    legacyError = err;
   }
-};
-
-const fetchDateRecords = async (date) => {
-  // Teachers cannot run date-wide direct queries: attendance list rules
-  // dereference resource.data.studentUid, which is undefined (409
-  // evaluation error) when the query does not constrain studentUid. The
-  // backend report endpoint enforces the teacher's assigned scope.
-  if ((await getSessionRole()) === 'teacher') {
+  for (const key of byDate.size === 0 ? legacyKeys : []) {
     try {
-      const data = await callFunction('getAttendanceReportData', { from: date, to: date });
-      return (data.records || []).map((record) => mapRecord(record));
+      const snapshot = await getDocs(
+        query(collection(db, 'attendance_records'), where('studentUid', '==', key))
+      );
+      snapshot.docs.forEach((docSnap) => {
+        const rec = mapRecord({ id: docSnap.id, ...docSnap.data() });
+        rec.studentUid = studentDocId;
+        if (!byDate.has(rec.date)) byDate.set(rec.date, rec);
+      });
     } catch (err) {
-      throw normalizeError(err, 'Could not load attendance for this date.');
+      legacyError = err;
     }
   }
   try {
-    const snapshot = await getDocs(
-      query(collection(db, 'attendance_records'), where('date', '==', date))
-    );
-    return snapshot.docs.map((docSnap) => mapRecord({ id: docSnap.id, ...docSnap.data() }));
+    const leanSnap = await getDocs(collection(db, 'students', studentDocId, 'attendance'));
+    leanSnap.docs.forEach((docSnap) => {
+      byDate.set(docSnap.id, mapLeanRecord(docSnap, studentDocId, byDate.get(docSnap.id)));
+    });
+  } catch (err) {
+    if (byDate.size === 0) {
+      throw normalizeError(legacyError || err, 'Could not load attendance records.');
+    }
+  }
+  return Array.from(byDate.values());
+};
+
+const fetchStudentDateRecords = async (studentDocId, date, legacyUid) => {
+  const byDate = new Map();
+  let legacyError = null;
+  const legacyKeys = [studentDocId, legacyUid].filter(
+    (k, i, a) => k && a.indexOf(k) === i
+  );
+  // See fetchStudentRecords: prefer the backend history API for the
+  // legacy base (correct keying + status), direct queries as fallback.
+  try {
+    const history = await callFunction('getStudentAttendanceHistory', {
+      studentUid: studentDocId
+    });
+    (history.records || [])
+      .filter((raw) => raw.date === date)
+      .forEach((raw) => {
+        const rec = mapRecord(raw);
+        rec.studentUid = studentDocId;
+        if (!byDate.has(rec.date)) byDate.set(rec.date, rec);
+      });
+  } catch (err) {
+    legacyError = err;
+  }
+  for (const key of byDate.size === 0 ? legacyKeys : []) {
+    try {
+      const snapshot = await getDocs(
+        query(
+          collection(db, 'attendance_records'),
+          where('studentUid', '==', key),
+          where('date', '==', date)
+        )
+      );
+      snapshot.docs.forEach((docSnap) => {
+        const rec = mapRecord({ id: docSnap.id, ...docSnap.data() });
+        rec.studentUid = studentDocId;
+        if (!byDate.has(rec.date)) byDate.set(rec.date, rec);
+      });
+    } catch (err) {
+      legacyError = err;
+    }
+  }
+  try {
+    const leanSnap = await getDoc(doc(db, 'students', studentDocId, 'attendance', date));
+    if (leanSnap.exists()) {
+      byDate.set(date, mapLeanRecord(leanSnap, studentDocId, byDate.get(date)));
+    }
+  } catch (err) {
+    if (byDate.size === 0) {
+      throw normalizeError(legacyError || err, 'Could not load attendance for this date.');
+    }
+  }
+  return Array.from(byDate.values());
+};
+
+const fetchDateRecords = async (date) => {
+  // Date-wide attendance comes from the scoped backend report endpoint
+  // for every role: teachers cannot run date-wide direct queries under
+  // the list rules, and the endpoint overlays lean
+  // students/{id}/attendance/{date} times onto legacy records.
+  try {
+    const data = await callFunction('getAttendanceReportData', { from: date, to: date });
+    return (data.records || []).map((record) => mapRecord(record));
   } catch (err) {
     throw normalizeError(err, 'Could not load attendance for this date.');
   }
 };
 
 const fetchRangeRecords = async (start, end) => {
-  // Same teacher list-rules limitation as fetchDateRecords. The backend
-  // endpoint is teacher-scoped and capped at 62 days per request, so
-  // larger ranges are fetched in sequential windows and merged.
-  if ((await getSessionRole()) === 'teacher') {
-    try {
-      const out = [];
-      let cursor = start;
-      while (cursor <= end) {
-        const windowEnd = addDays(cursor, 61);
-        const to = windowEnd < end ? windowEnd : end;
-        const data = await callFunction('getAttendanceReportData', { from: cursor, to });
-        out.push(...(data.records || []).map((record) => mapRecord(record)));
-        cursor = addDays(to, 1);
-      }
-      return out;
-    } catch (err) {
-      throw normalizeError(err, 'Could not load attendance records for this period.');
-    }
-  }
+  // Same list-rules limitation as fetchDateRecords: the backend endpoint
+  // is role-scoped and capped at 62 days per request, so larger ranges
+  // are fetched in sequential windows and merged.
   try {
-    const snapshot = await getDocs(
-      query(
-        collection(db, 'attendance_records'),
-        where('date', '>=', start),
-        where('date', '<=', end)
-      )
-    );
-    return snapshot.docs.map((docSnap) => mapRecord({ id: docSnap.id, ...docSnap.data() }));
+    const out = [];
+    let cursor = start;
+    while (cursor <= end) {
+      const windowEnd = addDays(cursor, 61);
+      const to = windowEnd < end ? windowEnd : end;
+      const data = await callFunction('getAttendanceReportData', { from: cursor, to });
+      out.push(...(data.records || []).map((record) => mapRecord(record)));
+      cursor = addDays(to, 1);
+    }
+    return out;
   } catch (err) {
     throw normalizeError(err, 'Could not load attendance records for this period.');
   }
@@ -155,32 +241,67 @@ export const attendanceService = {
    * This is the ONLY attendance listener in the app: callers must not add
    * polling or a second listener for the same student.
    */
-  subscribeToStudentRecords(studentUid, onData, onError) {
+  subscribeToStudentRecords(studentDocId, onData, onError, authUid) {
     const sessionUid = getSessionUid();
-    if (!studentUid || !sessionUid || studentUid !== sessionUid) {
-      const err = new Error('You can only subscribe to your own attendance records.');
-      err.code = 'permission-denied';
+    const expectedAuthUid = authUid || sessionUid;
+    let unsubscribe = () => {};
+    let stopped = false;
+    const fail = (err) => {
       if (onError) onError(normalizeError(err, 'Could not subscribe to attendance records.'));
-      return () => {};
-    }
-    const recordsQuery = query(
-      collection(db, 'attendance_records'),
-      where('studentUid', '==', studentUid)
-    );
-    return onSnapshot(
-      recordsQuery,
-      (snapshot) => {
-        const records = snapshot.docs
-          .map((docSnap) => mapRecord({ id: docSnap.id, ...docSnap.data() }))
-          .filter((record) => record.studentUid === studentUid);
-        if (onData) onData(records);
-      },
-      (err) => {
-        if (onError) {
-          onError(normalizeError(err, 'Could not subscribe to attendance records.'));
+    };
+    (async () => {
+      try {
+        let verified = false;
+        if (studentDocId && sessionUid) {
+          if (studentDocId === sessionUid) {
+            verified = true; // legacy students keyed by Auth UID
+          } else if (expectedAuthUid) {
+            // Verify via the backend getStudent API (direct students
+            // list queries fail rules evaluation for `list`); it only
+            // returns the caller's own record to a STUDENT caller.
+            const me = await studentService.getStudentById(expectedAuthUid);
+            verified = !!me && me.id === studentDocId;
+          }
         }
+        if (!verified) {
+          const err = new Error('You can only subscribe to your own attendance records.');
+          err.code = 'permission-denied';
+          fail(err);
+          return;
+        }
+        const legacyByDate = new Map();
+        try {
+          const legacy = await fetchStudentRecords(
+            studentDocId,
+            expectedAuthUid !== studentDocId ? expectedAuthUid : undefined
+          );
+          legacy.forEach((r) => legacyByDate.set(r.date, r));
+        } catch {
+          // Lean subscription below still applies.
+        }
+        unsubscribe = onSnapshot(
+          collection(db, 'students', studentDocId, 'attendance'),
+          (snapshot) => {
+            const merged = new Map(legacyByDate);
+            snapshot.docs.forEach((docSnap) => {
+              merged.set(
+                docSnap.id,
+                mapLeanRecord(docSnap, studentDocId, merged.get(docSnap.id))
+              );
+            });
+            if (onData) onData(Array.from(merged.values()));
+          },
+          (err) => fail(err)
+        );
+        if (stopped) unsubscribe();
+      } catch (err) {
+        fail(err);
       }
-    );
+    })();
+    return () => {
+      stopped = true;
+      unsubscribe();
+    };
   },
 
   /** Raw records for a date range, or the signed-in student's own records. */
@@ -190,7 +311,8 @@ export const attendanceService = {
     if (!uid) return [];
 
     if (role === 'student') {
-      const own = await fetchStudentRecords(uid);
+      const me = await studentService.getStudentById(uid);
+      const own = await fetchStudentRecords(me.id, uid);
       return own.filter((record) => record.date >= start && record.date <= end);
     }
     return fetchRangeRecords(start, end);
@@ -208,7 +330,7 @@ export const attendanceService = {
       } catch {
         return [];
       }
-      const records = await fetchStudentDateRecords(uid, key);
+      const records = await fetchStudentDateRecords(student.id, key, uid);
       const status = aggregateRecords(records) || (isOffDay(key, extraHolidays) ? 'Holiday' : null);
       return [rowFor(student, key, status, records)];
     }
@@ -221,7 +343,10 @@ export const attendanceService = {
     const byStudent = groupByStudent(records);
 
     return students.map((student) => {
-      const dayRecords = byStudent.get(student.uid) || [];
+      const dayRecords =
+        (student.id ? byStudent.get(student.id) : undefined) ||
+        byStudent.get(student.uid) ||
+        [];
       const status =
         aggregateRecords(dayRecords) ||
         (isOffDay(key, extraHolidays) ? 'Holiday' : null);
@@ -230,7 +355,7 @@ export const attendanceService = {
   },
 
   async getStudentDay(student, key, extraHolidays = []) {
-    const records = await fetchStudentDateRecords(student.uid, key);
+    const records = await fetchStudentDateRecords(student.id, key, student.uid);
     const status = aggregateRecords(records) || (isOffDay(key, extraHolidays) ? 'Holiday' : null);
     const times = summarizeDayTimes(records);
     return {
@@ -250,7 +375,7 @@ export const attendanceService = {
   async getStudentMonth(student, monthRefKey, extraHolidays = []) {
     const currentMonth = monthKey(monthRefKey);
     const today = todayKey();
-    const records = (await fetchStudentRecords(student.uid)).filter(
+    const records = (await fetchStudentRecords(student.id, student.uid)).filter(
       (record) => record.date.slice(0, 7) === currentMonth
     );
 

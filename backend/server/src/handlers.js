@@ -33,6 +33,8 @@ const {
   createPreviewSyncMappingHandler,
   createStudentMasterSyncHandler,
   createPreviewStudentMasterSyncHandler,
+  dailyAttendanceRef,
+  mirrorDailyAttendance,
 } = require("./attendanceSync");
 const {
   getTeacherScope,
@@ -361,12 +363,94 @@ function normalizeFirestoreValue(value) {
 }
 
 // ---------------------------------------------------------------------------
+// Student identity: the students document ID is studentKey
+// (studentname_rollnumber, assigned at creation and immutable thereafter);
+// the Firebase Auth UID is stored in the document's `uid` field and the
+// users/{uid} profile is unchanged. Legacy students keyed by Auth UID
+// remain resolvable by either identifier.
+// ---------------------------------------------------------------------------
+
+function studentKeyFromNameRoll(name, rollNumber) {
+  const slug = String(name || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  const roll = String(rollNumber || "").trim().toUpperCase();
+  return slug && roll ? `${slug}_${roll}` : null;
+}
+
+async function resolveStudentDoc(identifier) {
+  if (!isNonEmptyString(identifier)) return null;
+  const id = identifier.trim();
+  const direct = await adminDb.collection("students").doc(id).get();
+  if (direct.exists) return direct;
+  const studentsCol = adminDb.collection("students");
+  if (typeof studentsCol.where !== "function") return null;
+  const byUid = await studentsCol.where("uid", "==", id).limit(1).get();
+  if (!byUid.empty) return byUid.docs[0];
+  return null;
+}
+
+async function resolveStudentRef(identifier) {
+  const resolved = await resolveStudentDoc(identifier);
+  const docId = resolved ? resolved.id : String(identifier || "").trim();
+  return adminDb.collection("students").doc(docId);
+}
+
+function studentAuthUidFromDoc(studentDoc, fallback) {
+  const data = (studentDoc && typeof studentDoc.data === "function" && studentDoc.data()) || {};
+  return data.uid || (studentDoc && studentDoc.id) || fallback || "";
+}
+
+async function mirrorDailyAttendanceForRecord(studentDocId, date, inTime, outTime) {
+  try {
+    await mirrorDailyAttendance(adminDb, studentDocId, date, inTime, outTime);
+  } catch (err) {
+    console.error("Failed to mirror lean daily attendance record.", err);
+  }
+}
+
+// Overlays lean students/{id}/attendance/{date} times (inTime/outTime)
+// onto legacy-shaped report/history records. Best effort per record: the
+// legacy attendance_records document stays authoritative for status and
+// is returned untouched when no lean copy exists.
+async function overlayDailyAttendance(records) {
+  const docIdByLegacyKey = new Map();
+  for (const record of records || []) {
+    try {
+      const legacyKey = record.studentUid;
+      if (!legacyKey || !record.date) continue;
+      if (!docIdByLegacyKey.has(legacyKey)) {
+        const resolved = await resolveStudentDoc(legacyKey);
+        docIdByLegacyKey.set(legacyKey, resolved ? resolved.id : legacyKey);
+      }
+      const daily = await dailyAttendanceRef(
+        adminDb,
+        docIdByLegacyKey.get(legacyKey),
+        record.date
+      ).get();
+      if (daily.exists) {
+        const d = daily.data() || {};
+        record.inTime = d.inTime !== undefined ? d.inTime : null;
+        record.outTime = d.outTime !== undefined ? d.outTime : null;
+        record.checkInTime = record.inTime;
+        record.checkOutTime = record.outTime;
+      }
+    } catch {
+      // Legacy record remains; overlay is best-effort during transition.
+    }
+  }
+  return records;
+}
+
+// ---------------------------------------------------------------------------
 // Account status synchronization (port of users/accountStatus.ts)
 // ---------------------------------------------------------------------------
 
 async function applyAccountStatus(targetUid, status, options = {}) {
   const userRef = adminDb.collection("users").doc(targetUid);
-  const studentRef = adminDb.collection("students").doc(targetUid);
+  const studentRef = await resolveStudentRef(targetUid);
   const teacherRef = adminDb.collection("teachers").doc(targetUid);
 
   const [userDoc, studentDoc, teacherDoc] = await Promise.all([
@@ -561,6 +645,7 @@ async function provisionStudent(caller, row, options = {}) {
     throw new HttpError("internal", "Failed to create the Authentication account.");
   }
 
+  let studentDocId = userRecord.uid;
   try {
     await adminAuth.setCustomUserClaims(userRecord.uid, { role: "STUDENT" });
 
@@ -573,8 +658,11 @@ async function provisionStudent(caller, row, options = {}) {
     const loginId = hasTrade
       ? `${normalizedRollNumber}${String(tradeId).trim().toUpperCase()}@LMIT`
       : null;
-    batch.create(adminDb.collection("students").doc(userRecord.uid), {
+    studentDocId =
+      studentKeyFromNameRoll(normalizedName, normalizedRollNumber) || userRecord.uid;
+    batch.create(adminDb.collection("students").doc(studentDocId), {
       uid: userRecord.uid,
+      studentKey: studentDocId,
       name: normalizedName,
       username: normalizedUsername,
       loginId,
@@ -638,6 +726,8 @@ async function provisionStudent(caller, row, options = {}) {
 
   return {
     uid: userRecord.uid,
+    studentDocId,
+    studentKey: studentDocId,
     email: normalizedEmail,
     username: normalizedUsername,
     loginId: hasTrade
@@ -2295,7 +2385,8 @@ const createTeacher = async (ctx) => {
 // both documents so login resolution stays consistent.
 async function updateExistingStudent(caller, existingDoc, row, normalizedRollNumber) {
   const existing = existingDoc.data() || {};
-  const uid = existingDoc.id;
+  const studentDocId = existingDoc.id;
+  const uid = existing.uid || existingDoc.id;
   const updates = {};
 
   const assignString = (field, value) => {
@@ -2348,7 +2439,7 @@ async function updateExistingStudent(caller, existingDoc, row, normalizedRollNum
 
   const now = new Date();
   const batch = adminDb.batch();
-  batch.update(adminDb.collection("students").doc(uid), { ...updates, updatedAt: now });
+  batch.update(adminDb.collection("students").doc(studentDocId), { ...updates, updatedAt: now });
 
   const userUpdates = {};
   if (updates.name) userUpdates.name = updates.name;
@@ -2647,7 +2738,10 @@ async function enableDisableUser(ctx) {
   if (!userUid || typeof userUid !== "string" || userUid.trim().length === 0) {
     throw new HttpError("invalid-argument", "User UID is required.");
   }
-  const targetUid = userUid.trim();
+  let targetUid = userUid.trim();
+  // Accept a student document ID (studentKey) as well as the Auth UID.
+  const asStudent = await resolveStudentDoc(targetUid);
+  if (asStudent) targetUid = studentAuthUidFromDoc(asStudent, targetUid);
 
   if (targetUid === caller.uid) {
     throw new HttpError(
@@ -2707,14 +2801,18 @@ async function softDeleteStudent(ctx) {
   }
   const trimmedUid = studentUid.trim();
 
-  const studentRef = adminDb.collection("students").doc(trimmedUid);
-  const studentDoc = await studentRef.get();
+  const resolvedStudentDoc = await resolveStudentDoc(trimmedUid);
+  const studentRef = resolvedStudentDoc
+    ? adminDb.collection("students").doc(resolvedStudentDoc.id)
+    : adminDb.collection("students").doc(trimmedUid);
+  const studentDoc = resolvedStudentDoc || (await studentRef.get());
   if (!studentDoc.exists) {
     throw new HttpError("not-found", "Student not found.");
   }
+  const authUid = studentAuthUidFromDoc(studentDoc, trimmedUid);
 
   const now = new Date();
-  const userRef = adminDb.collection("users").doc(trimmedUid);
+  const userRef = adminDb.collection("users").doc(authUid);
   const userDoc = await userRef.get();
 
   const batch = adminDb.batch();
@@ -2725,7 +2823,7 @@ async function softDeleteStudent(ctx) {
   await batch.commit();
 
   try {
-    await adminAuth.updateUser(trimmedUid, { disabled: true });
+    await adminAuth.updateUser(authUid, { disabled: true });
   } catch {
     // Best-effort; continue even if Auth update fails
   }
@@ -2801,9 +2899,19 @@ async function permanentDeleteStudent(ctx) {
   }
   const trimmedUid = studentUid.trim();
 
-  const studentRef = adminDb.collection("students").doc(trimmedUid);
-  const userRef = adminDb.collection("users").doc(trimmedUid);
-  const [studentDoc, userDoc] = await Promise.all([studentRef.get(), userRef.get()]);
+  let studentDoc = await adminDb.collection("students").doc(trimmedUid).get();
+  if (!studentDoc.exists) {
+    const byUid = await adminDb
+      .collection("students")
+      .where("uid", "==", trimmedUid)
+      .limit(1)
+      .get();
+    if (!byUid.empty) studentDoc = byUid.docs[0];
+  }
+  const studentRef = adminDb.collection("students").doc(studentDoc.id);
+  const authUid = studentAuthUidFromDoc(studentDoc, trimmedUid);
+  const userRef = adminDb.collection("users").doc(authUid);
+  const userDoc = await userRef.get();
   const snapshot = (studentDoc.exists && studentDoc.data()) || (userDoc.exists && userDoc.data()) || {};
 
   const plan = planStudentPermanentDeletion({
@@ -2820,7 +2928,7 @@ async function permanentDeleteStudent(ctx) {
 
   let authAlreadyGone = false;
   try {
-    const removed = await removeStudentAuthUser(adminAuth, trimmedUid);
+    const removed = await removeStudentAuthUser(adminAuth, authUid);
     authAlreadyGone = removed.alreadyGone;
   } catch (err) {
     await logAudit({
@@ -3103,9 +3211,8 @@ async function getStudent(ctx) {
     throw new HttpError("invalid-argument", "Student UID is required.");
   }
 
-  const studentRef = adminDb.collection("students").doc(studentUid.trim());
-  const studentDoc = await studentRef.get();
-  if (!studentDoc.exists) {
+  const studentDoc = await resolveStudentDoc(studentUid.trim());
+  if (!studentDoc) {
     throw new HttpError("not-found", "Student not found.");
   }
 
@@ -3138,7 +3245,12 @@ async function getStudent(ctx) {
     }
   }
 
-  return normalizeFirestoreValue({ ...data, uid: ownerUid });
+  return normalizeFirestoreValue({
+    ...data,
+    uid: ownerUid,
+    studentDocId: studentDoc.id,
+    studentKey: studentDoc.id,
+  });
 }
 
 // Read-only attendance history for one student (used by the Individual
@@ -3156,8 +3268,8 @@ async function getStudentAttendanceHistory(ctx) {
   }
   const uid = studentUid.trim();
 
-  const studentDoc = await adminDb.collection("students").doc(uid).get();
-  if (!studentDoc.exists) {
+  const studentDoc = await resolveStudentDoc(uid);
+  if (!studentDoc) {
     throw new HttpError("not-found", "Student not found.");
   }
   const data = studentDoc.data() || {};
@@ -3189,15 +3301,64 @@ async function getStudentAttendanceHistory(ctx) {
     }
   }
 
-  const snapshot = await adminDb
-    .collection("attendance_records")
-    .where("studentUid", "==", ownerUid)
-    .get();
-  const records = snapshot.docs
-    .map((doc) => normalizeFirestoreValue({ id: doc.id, ...(doc.data() || {}) }))
-    .sort((a, b) => String(a.date || "").localeCompare(String(b.date || "")) || String(a.id).localeCompare(String(b.id)));
+  // Legacy records were keyed by Auth UID for pre-existing students and by
+  // student document ID for new-format students; read both keys and dedupe.
+  const legacyRecords = [];
+  const seenLegacyIds = new Set();
+  const seenLegacyKeys = new Set();
+  for (const legacyKey of [studentDoc.id, ownerUid]) {
+    if (!legacyKey || seenLegacyKeys.has(legacyKey)) continue;
+    seenLegacyKeys.add(legacyKey);
+    const snapshot = await adminDb
+      .collection("attendance_records")
+      .where("studentUid", "==", legacyKey)
+      .get();
+    for (const doc of snapshot.docs) {
+      if (seenLegacyIds.has(doc.id)) continue;
+      seenLegacyIds.add(doc.id);
+      legacyRecords.push(normalizeFirestoreValue({ id: doc.id, ...(doc.data() || {}) }));
+    }
+  }
+  let records = legacyRecords.sort(
+    (a, b) =>
+      String(a.date || "").localeCompare(String(b.date || "")) ||
+      String(a.id).localeCompare(String(b.id))
+  );
+  records = await overlayDailyAttendance(records);
+  // Append lean-only daily records (students/{id}/attendance/{date}) that
+  // have no legacy counterpart yet.
+  try {
+    const dailySnap = await adminDb
+      .collection("students")
+      .doc(studentDoc.id)
+      .collection("attendance")
+      .get();
+    const legacyDates = new Set(records.map((r) => r.date));
+    for (const doc of dailySnap.docs) {
+      if (legacyDates.has(doc.id)) continue;
+      const d = doc.data() || {};
+      records.push({
+        id: `${studentDoc.id}_${doc.id}`,
+        studentUid: studentDoc.id,
+        date: doc.id,
+        status: d.inTime ? "PRESENT" : "ABSENT",
+        inTime: d.inTime !== undefined ? d.inTime : null,
+        outTime: d.outTime !== undefined ? d.outTime : null,
+        checkInTime: d.inTime !== undefined ? d.inTime : null,
+        checkOutTime: d.outTime !== undefined ? d.outTime : null,
+        source: "DAILY_ATTENDANCE",
+      });
+    }
+    records.sort(
+      (a, b) =>
+        String(a.date || "").localeCompare(String(b.date || "")) ||
+        String(a.id).localeCompare(String(b.id))
+    );
+  } catch {
+    // Lean daily collection unavailable (older fake/test DBs): legacy only.
+  }
 
-  return { studentUid: ownerUid, records };
+  return { studentUid: ownerUid, studentDocId: studentDoc.id, records };
 }
 
 // Read-only attendance records for a bounded date range (report generation).
@@ -3231,9 +3392,12 @@ async function getAttendanceReportData(ctx) {
       return { from, to, records: [] };
     }
     const scoped = await listStudentsInScope(scope);
-    allowedUids = new Set(scoped.map((s) => s.id));
+    allowedUids = new Set(
+      scoped.flatMap((s) => [s.id, s.data && s.data.uid].filter(Boolean))
+    );
   } else if (caller.role === "STUDENT") {
-    allowedUids = new Set([caller.uid]);
+    const resolved = await resolveStudentDoc(caller.uid);
+    allowedUids = new Set([caller.uid, resolved && resolved.id].filter(Boolean));
   }
 
   const snapshot = await adminDb
@@ -3241,7 +3405,7 @@ async function getAttendanceReportData(ctx) {
     .where("date", ">=", from)
     .where("date", "<=", to)
     .get();
-  const records = snapshot.docs
+  let records = snapshot.docs
     .map((doc) => normalizeFirestoreValue({ id: doc.id, ...(doc.data() || {}) }))
     .filter((record) => !allowedUids || allowedUids.has(record.studentUid))
     .sort(
@@ -3250,6 +3414,7 @@ async function getAttendanceReportData(ctx) {
         String(a.studentUid || "").localeCompare(String(b.studentUid || "")) ||
         String(a.id || "").localeCompare(String(b.id || "")),
     );
+  records = await overlayDailyAttendance(records);
 
   return { from, to, records };
 }
@@ -3278,7 +3443,9 @@ function validateStatusFilter(status) {
 function studentToRecord(id, data) {
   const d = data || {};
   return {
-    uid: id,
+    uid: d.uid || id,
+    studentDocId: id,
+    studentKey: id,
     name: d.name || "",
     email: d.email || "",
     // Stored Login ID for new-format accounts; derived for legacy records
@@ -3360,8 +3527,8 @@ async function listStudents(ctx) {
       records = records.filter((student) => student.batchId === batchId);
     }
   } else {
-    const doc = await adminDb.collection("students").doc(caller.uid).get();
-    if (doc.exists) {
+    const doc = await resolveStudentDoc(caller.uid);
+    if (doc) {
       records = [studentToRecord(doc.id, doc.data() || {})];
     }
   }
@@ -3539,8 +3706,8 @@ async function processAttendance(ctx) {
     const scope = await getTeacherScope(caller.uid);
     const outOfScope = [];
     for (const record of validated) {
-      const studentDoc = await adminDb.collection("students").doc(record.studentUid).get();
-      if (!studentDoc.exists) {
+      const studentDoc = await resolveStudentDoc(record.studentUid);
+      if (!studentDoc) {
         outOfScope.push(record.studentUid);
         continue;
       }
@@ -3562,13 +3729,16 @@ async function processAttendance(ctx) {
   // below instead of creating an orphan attendance document with no
   // snapshot (teachers already reject unknown students via scope checks).
   const studentSnapshots = new Map();
+  const studentDocIds = new Map();
   await Promise.all(
     validated.map(async (record) => {
       try {
-        const snap = await adminDb.collection("students").doc(record.studentUid).get();
-        studentSnapshots.set(record.studentUid, snap.exists ? snap.data() || {} : null);
+        const snap = await resolveStudentDoc(record.studentUid);
+        studentSnapshots.set(record.studentUid, snap ? snap.data() || {} : null);
+        studentDocIds.set(record.studentUid, snap ? snap.id : record.studentUid);
       } catch {
         studentSnapshots.set(record.studentUid, null);
+        studentDocIds.set(record.studentUid, record.studentUid);
       }
     }),
   );
@@ -3596,7 +3766,8 @@ async function processAttendance(ctx) {
       subjectId: record.subjectId,
     });
 
-    const docId = attendanceDocId(record.studentUid, record.date);
+    const resolvedStudentDocId = studentDocIds.get(record.studentUid) || record.studentUid;
+    const docId = attendanceDocId(resolvedStudentDocId, record.date);
 
     if (duplicate || seenDocIds.has(docId)) {
       skipped.push({
@@ -3611,7 +3782,7 @@ async function processAttendance(ctx) {
 
     const docRef = adminDb.collection("attendance_records").doc(docId);
     const docData = {
-      studentUid: record.studentUid,
+      studentUid: resolvedStudentDocId,
       ...studentSnapshotFields(studentSnapshots.get(record.studentUid) || {}),
       date: record.date,
       subjectId: null,
@@ -3675,6 +3846,18 @@ async function processAttendance(ctx) {
       processed.length = 0;
       processed.push(...succeeded);
     }
+  }
+
+  // Mirror successful manual writes into the lean daily structure
+  // (students/{id}/attendance/{date} with only inTime/outTime).
+  for (const pending of pendingWrites) {
+    if (!processed.includes(pending.processedEntry)) continue;
+    await mirrorDailyAttendanceForRecord(
+      studentDocIds.get(pending.processedEntry.studentUid) || pending.processedEntry.studentUid,
+      pending.processedEntry.date,
+      pending.docData.checkInTime,
+      pending.docData.checkOutTime
+    );
   }
 
   const today = new Date().toISOString().slice(0, 10);
@@ -4869,6 +5052,12 @@ async function processMachineAttendance(ctx) {
       createdAt: new Date(),
       updatedAt: new Date(),
     });
+    await mirrorDailyAttendanceForRecord(
+      validated.studentUid,
+      validated.date,
+      validated.checkInTime,
+      validated.checkOutTime
+    );
   } catch (err) {
     if (isAlreadyExistsError(err)) {
       await logAudit({
@@ -4975,11 +5164,15 @@ async function updateStudent(ctx) {
     throw new HttpError("invalid-argument", "Student UID is required.");
   }
   const uid = String(studentUid).trim();
-  const studentRef = adminDb.collection("students").doc(uid);
-  const studentDoc = await studentRef.get();
+  const resolvedStudentDoc = await resolveStudentDoc(uid);
+  const studentRef = resolvedStudentDoc
+    ? adminDb.collection("students").doc(resolvedStudentDoc.id)
+    : adminDb.collection("students").doc(uid);
+  const studentDoc = resolvedStudentDoc || (await studentRef.get());
   if (!studentDoc.exists) {
     throw new HttpError("not-found", "Student not found.");
   }
+  const authUid = studentAuthUidFromDoc(studentDoc, uid);
 
   const updateData = { updatedAt: new Date() };
   const usersSync = {};
@@ -5019,7 +5212,7 @@ async function updateStudent(ctx) {
       .collection("students")
       .where("rollNumber", "==", normalizedRollNumber)
       .get();
-    if (!rollSnapshot.empty && rollSnapshot.docs[0].id !== uid) {
+    if (!rollSnapshot.empty && rollSnapshot.docs[0].id !== studentDoc.id) {
       throw new HttpError(
         "already-exists",
         `A student with roll number ${normalizedRollNumber} already exists.`,
@@ -5045,7 +5238,7 @@ async function updateStudent(ctx) {
   if (username !== undefined && username !== null && String(username).trim() !== "") {
     const normalizedUsername = normalizeUsername(username);
     validateUsernameFormat(normalizedUsername);
-    await assertUsernameAvailable(normalizedUsername, uid);
+    await assertUsernameAvailable(normalizedUsername, authUid);
     updateData.username = normalizedUsername;
     usersSync.username = normalizedUsername;
   }
@@ -5078,7 +5271,7 @@ async function updateStudent(ctx) {
       const derived = deriveStudentUsername(updateData.rollNumber);
       if (derived !== existingStudent.username) {
         const clashSnap = await adminDb.collection("users").where("username", "==", derived).limit(1).get();
-        if (clashSnap.empty || clashSnap.docs[0].id === uid) {
+        if (clashSnap.empty || clashSnap.docs[0].id === authUid) {
           updateData.username = derived;
           usersSync.username = derived;
         }
@@ -5089,7 +5282,7 @@ async function updateStudent(ctx) {
   if (Object.keys(usersSync).length > 0) {
     const batch = adminDb.batch();
     batch.update(studentRef, updateData);
-    batch.update(adminDb.collection("users").doc(uid), {
+    batch.update(adminDb.collection("users").doc(authUid), {
       ...usersSync,
       updatedAt: updateData.updatedAt,
     });
@@ -5099,7 +5292,7 @@ async function updateStudent(ctx) {
   }
   if (status !== undefined) {
     try {
-      await adminAuth.updateUser(uid, { disabled: status !== "ACTIVE" });
+      await adminAuth.updateUser(authUid, { disabled: status !== "ACTIVE" });
     } catch (err) {
       console.error("Failed to update Auth disabled state for student status change.", err);
     }
@@ -5121,7 +5314,9 @@ async function updateStudent(ctx) {
   });
 
   return {
-    uid,
+    uid: authUid,
+    studentDocId: studentDoc.id,
+    studentKey: studentDoc.id,
     rollNumber: updated.rollNumber,
     tradeId: updated.tradeId ?? studentDoc.data()?.tradeId ?? "",
     batchId: updated.batchId ?? studentDoc.data()?.batchId ?? "",
@@ -5165,8 +5360,13 @@ async function assignStudentToTrade(ctx) {
   }
   const uid = String(data.studentUid).trim();
   const target = await resolveAssignmentTarget(data);
-  const studentRef = adminDb.collection("students").doc(uid);
-  const userRef = adminDb.collection("users").doc(uid);
+  const resolvedStudentDoc = await resolveStudentDoc(uid);
+  const studentRef = resolvedStudentDoc
+    ? adminDb.collection("students").doc(resolvedStudentDoc.id)
+    : adminDb.collection("students").doc(uid);
+  const userRef = adminDb
+    .collection("users")
+    .doc(resolvedStudentDoc ? studentAuthUidFromDoc(resolvedStudentDoc, uid) : uid);
   let assignedRoll = "";
   let loginId = null;
   await adminDb.runTransaction(async (tx) => {
@@ -5219,8 +5419,13 @@ async function unassignStudent(ctx) {
     throw new HttpError("invalid-argument", "Student UID is required.");
   }
   const uid = String(data.studentUid).trim();
-  const studentRef = adminDb.collection("students").doc(uid);
-  const userRef = adminDb.collection("users").doc(uid);
+  const resolvedStudentDoc = await resolveStudentDoc(uid);
+  const studentRef = resolvedStudentDoc
+    ? adminDb.collection("students").doc(resolvedStudentDoc.id)
+    : adminDb.collection("students").doc(uid);
+  const userRef = adminDb
+    .collection("users")
+    .doc(resolvedStudentDoc ? studentAuthUidFromDoc(resolvedStudentDoc, uid) : uid);
   let previousTrade = "";
   let previousBatch = "";
   let roll = "";
@@ -5308,7 +5513,7 @@ async function computeBulkAssignCandidates({ start, end }) {
       skipped.push({ uid: s.id, rollNumber: roll, reason: `Status is ${s.data.status || "unknown"} (only ACTIVE students are assigned).` });
       continue;
     }
-    matched.push({ uid: s.id, rollNumber: roll, name: s.data.name || "" });
+    matched.push({ uid: s.id, authUid: s.data.uid || s.id, rollNumber: roll, name: s.data.name || "" });
   }
   const unassignedIds = new Set(unassigned.map((s) => s.id));
   for (const d of allSnap.docs) {
@@ -5355,7 +5560,7 @@ async function assignStudentsByRollRange(ctx) {
   const lateSkipped = [...skipped];
   for (const candidate of matched) {
     const studentRef = adminDb.collection("students").doc(candidate.uid);
-    const userRef = adminDb.collection("users").doc(candidate.uid);
+    const userRef = adminDb.collection("users").doc(candidate.authUid || candidate.uid);
     try {
       await adminDb.runTransaction(async (tx) => {
         const snap = await tx.get(studentRef);
@@ -5595,6 +5800,8 @@ module.exports = {
   parseRollRange,
   rollInRange,
   assertNumericRollNumber,
+  studentKeyFromNameRoll,
+  resolveStudentDoc,
   healthCheck,
   createTrade,
   updateTrade,

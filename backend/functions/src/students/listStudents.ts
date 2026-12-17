@@ -15,6 +15,7 @@
 import { onCall } from "firebase-functions/v2/https";
 import { HttpsError } from "firebase-functions/v2/https";
 import { adminDb } from "../utils/admin";
+import { resolveStudentDoc } from "../utils/students";
 import { getCallerUser, requireAnyAuthenticated } from "../utils/authz";
 import {
   chunk,
@@ -27,6 +28,8 @@ import { isValidStatus, USER_STATUSES } from "../utils/permissions";
 
 export interface StudentRecord {
   uid: string;
+  studentDocId?: string;
+  studentKey?: string;
   name: string;
   email: string;
   rollNumber: string;
@@ -78,7 +81,9 @@ function validateStatusFilter(status: unknown): string | undefined {
 
 function toRecord(id: string, data: FirebaseFirestore.DocumentData): StudentRecord {
   return {
-    uid: id,
+    uid: (data.uid as string) || id,
+    studentDocId: id,
+    studentKey: id,
     name: data.name ?? "",
     email: data.email ?? "",
     rollNumber: data.rollNumber ?? "",
@@ -163,8 +168,8 @@ export const listStudents = onCall<ListStudentsRequest>(
     } else {
       // STUDENT: own document only. Using a document read (not a query)
       // guarantees another student's record can never be returned.
-      const doc = await adminDb.collection("students").doc(caller.uid).get();
-      if (doc.exists) {
+      const doc = await resolveStudentDoc(caller.uid);
+      if (doc) {
         records = [toRecord(doc.id, doc.data() ?? {})];
       }
     }

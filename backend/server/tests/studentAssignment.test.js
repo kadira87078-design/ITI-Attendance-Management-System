@@ -15,6 +15,7 @@ const {
   assertNumericRollNumber,
   parseRollRange,
   rollInRange,
+  studentKeyFromNameRoll,
 } = require("../src/handlers");
 
 describe("assertNumericRollNumber", () => {
@@ -59,5 +60,28 @@ describe("parseRollRange + rollInRange", () => {
     const r = parseRollRange({ startRoll: "1", endRoll: "100" });
     assert.equal(rollInRange("TEST01", r.start, r.end), false);
     assert.equal(rollInRange("", r.start, r.end), false);
+  });
+});
+
+describe("studentKeyFromNameRoll", () => {
+  it("builds studentname_rollno document IDs", () => {
+    assert.equal(studentKeyFromNameRoll("Arsalan", "201"), "arsalan_201");
+    assert.equal(studentKeyFromNameRoll("Rahul", "202"), "rahul_202");
+    assert.equal(studentKeyFromNameRoll("Sameer", "203"), "sameer_203");
+    assert.equal(
+      studentKeyFromNameRoll("Aarav Sharma", "ITI2024001"),
+      "aarav_sharma_ITI2024001"
+    );
+  });
+
+  it("normalizes case/whitespace/punctuation and preserves leading zeros", () => {
+    assert.equal(studentKeyFromNameRoll("  Mary   Jane-Watson ", "007"), "mary_jane_watson_007");
+    assert.equal(studentKeyFromNameRoll("OMAR", " 42 "), "omar_42");
+  });
+
+  it("returns null when name or roll is missing", () => {
+    assert.equal(studentKeyFromNameRoll("", "201"), null);
+    assert.equal(studentKeyFromNameRoll("Arsalan", ""), null);
+    assert.equal(studentKeyFromNameRoll(null, null), null);
   });
 });

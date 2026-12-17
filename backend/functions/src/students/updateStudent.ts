@@ -10,6 +10,7 @@ import { createHash } from "crypto";
 import { onCall } from "firebase-functions/v2/https";
 import { HttpsError } from "firebase-functions/v2/https";
 import { adminDb } from "../utils/admin";
+import { resolveStudentDoc, studentAuthUidFromDoc } from "../utils/students";
 import { getCallerUser, requireAdmin } from "../utils/authz";
 import { isValidStatus, USER_STATUSES } from "../utils/permissions";
 import { logAudit, AuditAction } from "../utils/auditLogger";
@@ -32,6 +33,8 @@ export interface UpdateStudentRequest {
 
 export interface UpdateStudentResponse {
   uid: string;
+  studentDocId?: string;
+  studentKey?: string;
   rollNumber: string;
   tradeId: string;
   batchId: string;
@@ -102,12 +105,16 @@ export const updateStudent = onCall<UpdateStudentRequest>(
       throw new HttpsError("invalid-argument", "Student UID is required.");
     }
 
-    const studentRef = adminDb.collection("students").doc(studentUid.trim());
-    const studentDoc = await studentRef.get();
+    const resolvedStudentDoc = await resolveStudentDoc(studentUid.trim());
+    const studentRef = adminDb
+      .collection("students")
+      .doc(resolvedStudentDoc ? resolvedStudentDoc.id : studentUid.trim());
+    const studentDoc = resolvedStudentDoc || (await studentRef.get());
 
     if (!studentDoc.exists) {
       throw new HttpsError("not-found", "Student not found.");
     }
+    const authUid = studentAuthUidFromDoc(studentDoc, studentUid.trim());
 
     // Verify caller has permission to update this student
     if (caller.role === "STUDENT") {
@@ -187,7 +194,7 @@ export const updateStudent = onCall<UpdateStudentRequest>(
         .collection("students")
         .where("rollNumber", "==", normalizedRollNumber)
         .get();
-      if (!rollNumberSnapshot.empty && rollNumberSnapshot.docs[0].id !== studentUid) {
+      if (!rollNumberSnapshot.empty && rollNumberSnapshot.docs[0].id !== studentDoc.id) {
         throw new HttpsError(
           "already-exists",
           `A student with roll number ${normalizedRollNumber} already exists.`,
@@ -222,7 +229,7 @@ export const updateStudent = onCall<UpdateStudentRequest>(
         .where("username", "==", normalizedUsername)
         .limit(5)
         .get();
-      if (usernameSnapshot.docs.some((d) => d.id !== studentUid.trim())) {
+      if (usernameSnapshot.docs.some((d) => d.id !== authUid)) {
         throw new HttpsError("already-exists", `Username "${normalizedUsername}" is already taken.`);
       }
       updateData.username = normalizedUsername;
@@ -271,7 +278,7 @@ export const updateStudent = onCall<UpdateStudentRequest>(
               .where("username", "==", derived)
               .limit(1)
               .get();
-            if (clashSnap.empty || clashSnap.docs[0].id === studentUid.trim()) {
+            if (clashSnap.empty || clashSnap.docs[0].id === authUid) {
               updateData.username = derived;
               usersSync.username = derived;
             }
@@ -283,7 +290,7 @@ export const updateStudent = onCall<UpdateStudentRequest>(
     if (Object.keys(usersSync).length > 0) {
       const batch = adminDb.batch();
       batch.update(studentRef, updateData);
-      batch.update(adminDb.collection("users").doc(studentUid.trim()), {
+      batch.update(adminDb.collection("users").doc(authUid), {
         ...usersSync,
         updatedAt: updateData.updatedAt,
       });
@@ -318,7 +325,9 @@ export const updateStudent = onCall<UpdateStudentRequest>(
     });
 
     return {
-      uid: studentUid,
+      uid: authUid,
+      studentDocId: studentDoc.id,
+      studentKey: studentDoc.id,
       rollNumber: updatedData.rollNumber,
       tradeId: updatedData.tradeId ?? studentDoc.data()?.tradeId ?? "",
       batchId: updatedData.batchId ?? studentDoc.data()?.batchId ?? "",

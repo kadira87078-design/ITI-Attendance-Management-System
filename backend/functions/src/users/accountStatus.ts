@@ -16,6 +16,7 @@
 
 import { HttpsError } from "firebase-functions/v2/https";
 import { adminAuth, adminDb } from "../utils/admin";
+import { resolveStudentRef } from "../utils/students";
 import { UserStatus } from "../utils/permissions";
 
 export interface AccountStatusResult {
@@ -30,7 +31,7 @@ export async function applyAccountStatus(
   options: { requireProfile?: boolean } = {},
 ): Promise<AccountStatusResult> {
   const userRef = adminDb.collection("users").doc(targetUid);
-  const studentRef = adminDb.collection("students").doc(targetUid);
+  const studentRef = await resolveStudentRef(targetUid);
   const teacherRef = adminDb.collection("teachers").doc(targetUid);
 
   const [userDoc, studentDoc, teacherDoc] = await Promise.all([

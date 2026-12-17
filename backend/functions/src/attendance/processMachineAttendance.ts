@@ -2,6 +2,7 @@ import { onCall } from "firebase-functions/v2/https";
 import { HttpsError } from "firebase-functions/v2/https";
 import { createHash } from "crypto";
 import { adminDb } from "../utils/admin";
+import { mirrorDailyAttendance } from "../utils/students";
 import { logAudit, AuditAction } from "../utils/auditLogger";
 import { validateMachineAttendanceInput } from "../attendance/validateMachineAttendance";
 import {
@@ -189,6 +190,16 @@ export const processMachineAttendance = onCall(
         createdAt: new Date(),
         updatedAt: new Date(),
       });
+      try {
+        await mirrorDailyAttendance(
+          validated.studentUid,
+          validated.date,
+          validated.checkInTime,
+          validated.checkOutTime,
+        );
+      } catch (mirrorErr) {
+        console.error("Failed to mirror lean daily attendance record.", mirrorErr);
+      }
     } catch (err) {
       const code = (err as { code?: unknown })?.code;
       if (code === 6 || code === "already-exists" || /already exists/i.test(String((err as Error)?.message || ""))) {

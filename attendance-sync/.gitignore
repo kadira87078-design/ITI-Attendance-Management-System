@@ -5,3 +5,11 @@ sync_state.json.tmp
 logs/
 __pycache__/
 *.pyc
+
+# Generated attendance Excel exports/reports (regenerable outputs).
+attendance_reports/
+daily_attendance_exports/
+daily_attendance_reports/
+individual_student_exports/
+student_master_exports/
+student_master_reports/

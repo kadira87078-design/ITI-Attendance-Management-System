@@ -29,6 +29,7 @@ const {
   validateSyncRecord,
   sha256Hex,
   attendanceDocId,
+  formatDisplayTime,
   MAX_RECORDS_PER_BATCH,
 } = require("../src/attendanceSync");
 
@@ -42,9 +43,16 @@ function clone(value) {
 }
 
 class FakeDocRef {
-  constructor(store, id) {
+  constructor(store, id, db, path) {
     this.store = store;
     this.id = id;
+    this.db = db;
+    this.path = path || id;
+  }
+
+  collection(sub) {
+    const subPath = `${this.path}/${sub}`;
+    return new FakeCollection(this.db._store(subPath), this.db, subPath);
   }
 
   async get() {
@@ -82,19 +90,21 @@ class FakeDocRef {
 }
 
 class FakeQuery {
-  constructor(store, filters, max) {
+  constructor(store, filters, max, db, path) {
     this.store = store;
     this.filters = filters;
     this.max = max;
+    this.db = db;
+    this.path = path || "";
   }
 
   where(field, op, value) {
     assert.equal(op, "==", "fake supports only equality filters");
-    return new FakeQuery(this.store, [...this.filters, { field, value }], this.max);
+    return new FakeQuery(this.store, [...this.filters, { field, value }], this.max, this.db, this.path);
   }
 
   limit(n) {
-    return new FakeQuery(this.store, this.filters, n);
+    return new FakeQuery(this.store, this.filters, n, this.db, this.path);
   }
 
   async get() {
@@ -106,7 +116,7 @@ class FakeQuery {
         id,
         exists: true,
         data: () => clone(data),
-        ref: new FakeDocRef(this.store, id),
+        ref: new FakeDocRef(this.store, id, this.db, `${this.path}/${id}`),
       });
       if (this.max && docs.length >= this.max) break;
     }
@@ -119,16 +129,22 @@ class FakeQuery {
 }
 
 class FakeCollection {
-  constructor(store) {
+  constructor(store, db, path) {
     this.store = store;
+    this.db = db;
+    this.path = path || "";
   }
 
   doc(id) {
-    return new FakeDocRef(this.store, id);
+    return new FakeDocRef(this.store, id, this.db, `${this.path}/${id}`);
   }
 
   where(field, op, value) {
-    return new FakeQuery(this.store, [{ field, value }], null);
+    return new FakeQuery(this.store, [{ field, value }], null, this.db, this.path);
+  }
+
+  async get() {
+    return new FakeQuery(this.store, [], null, this.db, this.path).get();
   }
 }
 
@@ -137,11 +153,15 @@ class FakeDb {
     this.collections = new Map();
   }
 
-  collection(name) {
-    if (!this.collections.has(name)) {
-      this.collections.set(name, { docs: new Map() });
+  _store(path) {
+    if (!this.collections.has(path)) {
+      this.collections.set(path, { docs: new Map() });
     }
-    return new FakeCollection(this.collections.get(name));
+    return this.collections.get(path);
+  }
+
+  collection(name) {
+    return new FakeCollection(this._store(name), this, name);
   }
 
   seed(name, id, data) {
@@ -1520,5 +1540,110 @@ describe("Student Master sync", () => {
     const untouched = db.read("students", STUDENT_B);
     assert.equal(untouched.status, "ACTIVE");
     assert.equal(untouched.name, "Diya Patel");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Lean daily attendance structure: students/{id}/attendance/{date} with
+// only inTime/outTime (12-hour display form, missing out-time stays null).
+// ---------------------------------------------------------------------------
+
+describe("lean daily attendance structure", () => {
+  let db;
+  let handler;
+
+  beforeEach(() => {
+    db = new FakeDb();
+    seedBase(db);
+    handler = createSyncAttendanceHandler({
+      db,
+      audit: async () => {},
+      HttpError,
+      now: () => new Date("2026-12-05T10:00:00.000Z"),
+      newBatchId: () => "batch-lean-1",
+    });
+  });
+
+  async function readLean(studentId, date) {
+    const snap = await db
+      .collection("students")
+      .doc(studentId)
+      .collection("attendance")
+      .doc(date)
+      .get();
+    return snap.exists ? snap.data() : undefined;
+  }
+
+  it("formatDisplayTime renders 12-hour AM/PM times and nulls", () => {
+    assert.equal(formatDisplayTime("09:05:00"), "09:05 AM");
+    assert.equal(formatDisplayTime("17:10:00"), "05:10 PM");
+    assert.equal(formatDisplayTime("00:00:00"), "12:00 AM");
+    assert.equal(formatDisplayTime("12:00:00"), "12:00 PM");
+    assert.equal(formatDisplayTime(null), null);
+    assert.equal(formatDisplayTime(""), null);
+  });
+
+  it("writes only inTime/outTime to the lean daily doc on sync", async () => {
+    const result = await run(handler, [validRow({ inTime: "09:05", outTime: "17:10" })]);
+    assert.equal(result.results[0].status, "synced");
+    assert.deepEqual(await readLean(STUDENT_A, "2026-12-01"), {
+      inTime: "09:05 AM",
+      outTime: "05:10 PM",
+    });
+  });
+
+  it("re-uploading the same rows does not duplicate or change the lean doc", async () => {
+    await run(handler, [validRow()]);
+    const first = await readLean(STUDENT_A, "2026-12-01");
+    const second = await run(handler, [validRow()]);
+    assert.equal(second.results[0].status, "duplicate");
+    assert.deepEqual(await readLean(STUDENT_A, "2026-12-01"), first);
+  });
+
+  it("keeps a missing out-time null", async () => {
+    await run(handler, [validRow({ inTime: "09:00", outTime: "" })]);
+    assert.deepEqual(await readLean(STUDENT_A, "2026-12-01"), {
+      inTime: "09:00 AM",
+      outTime: null,
+    });
+  });
+
+  it("updates the lean doc when a later upload adds punches (correction)", async () => {
+    await run(handler, [validRow({ inTime: "09:00", outTime: "" })]);
+    const result = await run(handler, [
+      validRow({ inTime: "09:00", outTime: "17:00", rowId: "row-2" }),
+    ]);
+    assert.equal(result.results[0].status, "updated");
+    assert.deepEqual(await readLean(STUDENT_A, "2026-12-01"), {
+      inTime: "09:00 AM",
+      outTime: "05:00 PM",
+    });
+  });
+
+  it("never overwrites a manual record or its lean copy", async () => {
+    db.seed("attendance_records", `${STUDENT_A}_2026-12-01`, {
+      studentUid: STUDENT_A,
+      date: "2026-12-01",
+      status: "LATE",
+      source: "MANUAL",
+      markedBy: "teacher-1",
+      checkInTime: null,
+      checkOutTime: null,
+    });
+    await db
+      .collection("students")
+      .doc(STUDENT_A)
+      .collection("attendance")
+      .doc("2026-12-01")
+      .set({ inTime: null, outTime: null });
+
+    const result = await run(handler, [validRow()]);
+    assert.equal(result.results[0].status, "manual_conflict");
+    assert.deepEqual(await readLean(STUDENT_A, "2026-12-01"), {
+      inTime: null,
+      outTime: null,
+    });
+    const legacy = db.read("attendance_records", `${STUDENT_A}_2026-12-01`);
+    assert.equal(legacy.status, "LATE");
   });
 });

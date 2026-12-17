@@ -9,11 +9,14 @@ import * as admin from "firebase-admin";
 import { onCall } from "firebase-functions/v2/https";
 import { HttpsError } from "firebase-functions/v2/https";
 import { adminDb } from "../utils/admin";
+import { resolveStudentDoc } from "../utils/students";
 import { getCallerUser } from "../utils/authz";
 import { hasPermission } from "../utils/permissions";
 
 export interface StudentRecord {
   uid: string;
+  studentDocId?: string;
+  studentKey?: string;
   name: string;
   email: string;
   rollNumber: string;
@@ -40,10 +43,9 @@ export const getStudent = onCall<{ studentUid: string }>(
     const permissionResult = hasPermission(caller.role, "users:read-assigned");
     // For now, use role-based checks directly
 
-    const studentRef = adminDb.collection("students").doc(request.data.studentUid);
-    const studentDoc = await studentRef.get();
+    const studentDoc = await resolveStudentDoc(request.data.studentUid);
 
-    if (!studentDoc.exists) {
+    if (!studentDoc) {
       throw new HttpsError("not-found", "Student not found.");
     }
 
@@ -79,6 +81,11 @@ export const getStudent = onCall<{ studentUid: string }>(
     }
     // ADMIN/PRINCIPAL can read all - no additional check needed
 
-    return data;
+    return {
+      ...data,
+      uid: data.uid || studentDoc.id,
+      studentDocId: studentDoc.id,
+      studentKey: studentDoc.id,
+    };
   },
 );

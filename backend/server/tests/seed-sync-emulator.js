@@ -38,6 +38,8 @@ const STUDENTS = [
     name: "Aarav Sharma",
     rollNumber: "ITI2024001",
     deviceUserId: "ESSL-1001",
+    tradeId: "RACS",
+    batchId: "BATCH-1",
     classGroupId: "BATCH-1",
     status: "ACTIVE",
   },
@@ -46,6 +48,8 @@ const STUDENTS = [
     name: "Diya Patel",
     rollNumber: "ITI2024002",
     deviceUserId: "ESSL-1002",
+    tradeId: "FITS",
+    batchId: "BATCH-2",
     classGroupId: "BATCH-2",
     status: "ACTIVE",
   },
@@ -54,6 +58,8 @@ const STUDENTS = [
     name: "Kabir Singh",
     rollNumber: "ITI2024003",
     deviceUserId: null,
+    tradeId: "RACS",
+    batchId: "BATCH-1",
     classGroupId: "BATCH-1",
     status: "ACTIVE",
   },
@@ -67,14 +73,39 @@ const STUDENTS = [
   },
 ];
 
-async function clearAttendance(uid) {
-  const snapshot = await adminDb
-    .collection("attendance_records")
-    .where("studentUid", "==", uid)
-    .get();
-  if (snapshot.empty) return;
+// Student document IDs are studentKey = studentname_rollnumber (see
+// studentKeyFromNameRoll in src/handlers.js); the Auth UID stays in the
+// document's `uid` field.
+function studentKeyOf(student) {
+  const slug = String(student.name || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  const roll = String(student.rollNumber || "").trim().toUpperCase();
+  return slug && roll ? `${slug}_${roll}` : student.uid;
+}
+
+const DEMO_STUDENT_A_KEY = studentKeyOf(STUDENTS[0]);
+
+async function clearAttendance(studentKeyValue, legacyUid) {
   const batch = adminDb.batch();
-  snapshot.docs.forEach((doc) => batch.delete(doc.ref));
+  const seen = new Set();
+  for (const key of [studentKeyValue, legacyUid]) {
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const snapshot = await adminDb
+      .collection("attendance_records")
+      .where("studentUid", "==", key)
+      .get();
+    snapshot.docs.forEach((doc) => batch.delete(doc.ref));
+  }
+  const dailySnap = await adminDb
+    .collection("students")
+    .doc(studentKeyValue)
+    .collection("attendance")
+    .get();
+  dailySnap.docs.forEach((doc) => batch.delete(doc.ref));
   await batch.commit();
 }
 
@@ -95,17 +126,21 @@ async function main() {
     });
 
   for (const student of STUDENTS) {
-    await adminDb.collection("students").doc(student.uid).set(student);
-    await clearAttendance(student.uid);
+    const key = studentKeyOf(student);
+    await adminDb
+      .collection("students")
+      .doc(key)
+      .set({ ...student, studentKey: key });
+    await clearAttendance(key, student.uid);
   }
 
   // Pre-existing manual attendance: the sample workbook has a row for this
   // student/date, which must be reported as a conflict and left untouched.
   await adminDb
     .collection("attendance_records")
-    .doc("demoStuA0001_2026-12-02_GENERAL")
+    .doc(`${DEMO_STUDENT_A_KEY}_2026-12-02_GENERAL`)
     .set({
-      studentUid: "demoStuA0001",
+      studentUid: DEMO_STUDENT_A_KEY,
       date: "2026-12-02",
       subjectId: null,
       status: "LATE",
@@ -114,6 +149,14 @@ async function main() {
       createdAt: new Date(),
       updatedAt: new Date(),
     });
+
+  // Lean daily copy of the manual record (status-only mark: both times null).
+  await adminDb
+    .collection("students")
+    .doc(DEMO_STUDENT_A_KEY)
+    .collection("attendance")
+    .doc("2026-12-02")
+    .set({ inTime: null, outTime: null });
 
   console.log(
     `Seeded ${STUDENTS.length} students, sync device "${DEVICE_ID}" and 1 manual record.`,

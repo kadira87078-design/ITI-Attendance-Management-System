@@ -12,6 +12,7 @@
 import { onCall } from "firebase-functions/v2/https";
 import { HttpsError } from "firebase-functions/v2/https";
 import { adminDb } from "../utils/admin";
+import { resolveStudentDoc, studentAuthUidFromDoc } from "../utils/students";
 import { getCallerUser, requireAdmin } from "../utils/authz";
 import { logAudit, AuditAction } from "../utils/auditLogger";
 
@@ -57,8 +58,13 @@ export const assignStudentToTrade = onCall<AssignStudentToTradeRequest>(async (r
   }
   const uid = studentUid.trim();
   const target = await resolveAssignmentTarget({ tradeId, batchId });
-  const studentRef = adminDb.collection("students").doc(uid);
-  const userRef = adminDb.collection("users").doc(uid);
+  const resolvedStudentDoc = await resolveStudentDoc(uid);
+  const studentRef = adminDb
+    .collection("students")
+    .doc(resolvedStudentDoc ? resolvedStudentDoc.id : uid);
+  const userRef = adminDb
+    .collection("users")
+    .doc(resolvedStudentDoc ? studentAuthUidFromDoc(resolvedStudentDoc, uid) : uid);
   let assignedRoll = "";
   let loginId: string | null = null;
   await adminDb.runTransaction(async (tx) => {
@@ -95,8 +101,13 @@ export const unassignStudent = onCall<{ studentUid: string }>(async (request) =>
     throw new HttpsError("invalid-argument", "Student UID is required.");
   }
   const uid = studentUid.trim();
-  const studentRef = adminDb.collection("students").doc(uid);
-  const userRef = adminDb.collection("users").doc(uid);
+  const resolvedStudentDoc = await resolveStudentDoc(uid);
+  const studentRef = adminDb
+    .collection("students")
+    .doc(resolvedStudentDoc ? resolvedStudentDoc.id : uid);
+  const userRef = adminDb
+    .collection("users")
+    .doc(resolvedStudentDoc ? studentAuthUidFromDoc(resolvedStudentDoc, uid) : uid);
   let previousTrade = "";
   let previousBatch = "";
   let roll = "";
@@ -148,7 +159,7 @@ async function computeBulkAssignCandidates(start: bigint, end: bigint) {
   const unassignedSnap = await adminDb.collection("students").where("tradeId", "==", "").limit(2000).get();
   const allSnap = await adminDb.collection("students").limit(2000).get();
   const truncated = unassignedSnap.size >= 2000 || allSnap.size >= 2000;
-  const matched: Array<{ uid: string; rollNumber: string; name: string }> = [];
+  const matched: Array<{ uid: string; authUid: string; rollNumber: string; name: string }> = [];
   const skipped: Array<{ uid: string; rollNumber: string; reason: string }> = [];
   const unassigned = unassignedSnap.docs.map((d) => ({ id: d.id, data: d.data() || {} }));
   const byRoll = new Map<string, number>();
@@ -173,7 +184,12 @@ async function computeBulkAssignCandidates(start: bigint, end: bigint) {
       skipped.push({ uid: s.id, rollNumber: roll, reason: `Status is ${s.data.status || "unknown"} (only ACTIVE students are assigned).` });
       continue;
     }
-    matched.push({ uid: s.id, rollNumber: roll, name: (s.data.name as string) || "" });
+    matched.push({
+      uid: s.id,
+      authUid: (s.data.uid as string) || s.id,
+      rollNumber: roll,
+      name: (s.data.name as string) || "",
+    });
   }
   const unassignedIds = new Set(unassigned.map((s) => s.id));
   for (const d of allSnap.docs) {
@@ -229,7 +245,7 @@ export const assignStudentsByRollRange = onCall<BulkAssignRequest>(async (reques
   const lateSkipped = [...skipped];
   for (const candidate of matched) {
     const studentRef = adminDb.collection("students").doc(candidate.uid);
-    const userRef = adminDb.collection("users").doc(candidate.uid);
+    const userRef = adminDb.collection("users").doc(candidate.authUid || candidate.uid);
     try {
       await adminDb.runTransaction(async (tx) => {
         const snap = await tx.get(studentRef);

@@ -18,7 +18,7 @@ import {
 } from 'firebase/firestore';
 import { auth, db } from '../../../firebase/client';
 import { normalizeRole } from '../../../constants/roles';
-import { fromBackendStatus } from '../../../services/api';
+import { callFunction, fromBackendStatus } from '../../../services/api';
 
 const friendlyAuthError = (err) => {
   const code = String(err?.code || '');
@@ -99,11 +99,37 @@ const readUserProfile = async (firebaseUser) => {
   };
 
   if (role === 'student') {
-    const studentSnap = await getDoc(doc(db, 'students', firebaseUser.uid));
-    if (!studentSnap.exists()) {
-      throw new Error('Your student record is missing. Contact the principal.');
+    // Student documents are keyed by studentKey (studentname_rollnumber)
+    // with the Auth UID in the `uid` field. Resolve through the
+    // authenticated backend getStudent API: it looks the student up
+    // server-side by Auth UID and only ever returns the caller's own
+    // record to a STUDENT caller. A direct Firestore list query here
+    // (`students where uid == authUid`) fails security-rules evaluation
+    // for `list` (resource is null), which blocked student login. The
+    // direct document read remains as a legacy fallback for UID-keyed
+    // student documents.
+    let student = null;
+    let studentDocId = null;
+    try {
+      const data = await callFunction('getStudent', { studentUid: firebaseUser.uid });
+      if (data && typeof data === 'object') {
+        student = data;
+        studentDocId = data.studentDocId || data.studentKey || null;
+      }
+    } catch {
+      // Fall through to the legacy direct read below.
     }
-    const student = studentSnap.data() || {};
+    if (!student) {
+      const studentSnap = await getDoc(doc(db, 'students', firebaseUser.uid));
+      if (!studentSnap.exists()) {
+        throw new Error('Your student record is missing. Contact the principal.');
+      }
+      student = studentSnap.data() || {};
+      studentDocId = studentSnap.id;
+    }
+    profile.studentId = studentDocId || firebaseUser.uid;
+    profile.studentDocId = profile.studentId;
+    profile.studentKey = profile.studentId;
     profile.name = student.name || profile.name;
     profile.email = student.email || profile.email;
     profile.username = student.username || profile.username;

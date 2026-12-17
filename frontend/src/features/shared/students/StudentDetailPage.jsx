@@ -45,7 +45,7 @@ export const StudentDetailPage = () => {
         return;
       }
       // Students may only view their own record.
-      if (user?.role === 'student' && user.studentId && s.uid !== user.studentId) {
+      if (user?.role === 'student' && user.studentId && s.id !== user.studentId) {
         setNotFound(true);
         return;
       }

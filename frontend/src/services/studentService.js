@@ -4,8 +4,14 @@ import { BACKEND_API_URL } from '../firebase/config';
 import { authService } from '../features/auth/services/authService';
 
 export const mapStudent = (student) => ({
-  id: student.uid,
+  // Student document ID is now studentKey (studentname_rollnumber); the
+  // Firebase Auth UID stays in `uid`/`authUid` (users/{uid} unchanged).
+  id: student.studentDocId || student.studentKey || student.id || student.uid,
+  studentDocId:
+    student.studentDocId || student.studentKey || student.id || student.uid,
+  studentKey: student.studentKey || student.studentDocId || student.id || student.uid,
   uid: student.uid,
+  authUid: student.uid,
   name: student.name || '',
   email: student.email || '',
   loginId: student.loginId || '',
@@ -117,7 +123,7 @@ export const studentService = {
     if (payload.status) {
       try {
         await callFunction('enableDisableUser', {
-          userUid: id,
+          userUid: result.uid || id,
           status: payload.status,
           enable: payload.status === 'ACTIVE'
         });
