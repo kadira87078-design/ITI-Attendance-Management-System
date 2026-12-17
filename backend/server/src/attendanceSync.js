@@ -1278,6 +1278,12 @@ async function resolveStudentMasterRow(db, auth, value) {
   }
 
   if (!existingDoc) {
+    // New creations via sync must follow the numeric Roll Number rule;
+    // updates to existing legacy records are handled above without
+    // rewriting their roll numbers.
+    if (!/^[0-9]+$/.test(value.rollNumber)) {
+      return { action: "invalid", reason: "Roll Number must contain digits only (0–9)." };
+    }
     if (value.email && auth && typeof auth.getUserByEmail === "function") {
       try {
         await auth.getUserByEmail(value.email);

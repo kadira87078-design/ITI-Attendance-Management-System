@@ -5,6 +5,7 @@ const MANAGEMENT_PERMISSIONS = [
   'student.edit',
   'student.delete',
   'student.export',
+  'student.assign',
   'trade.view',
   'trade.create',
   'trade.edit',

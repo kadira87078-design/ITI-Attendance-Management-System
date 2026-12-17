@@ -118,7 +118,9 @@ export const listStudents = onCall<ListStudentsRequest>(
 
     if (caller.role === "PRINCIPAL" || caller.role === "ADMIN") {
       let query: FirebaseFirestore.Query = adminDb.collection("students");
-      if (tradeId) {
+      if (tradeId === "__unassigned__") {
+        query = query.where("tradeId", "==", "");
+      } else if (tradeId) {
         query = query.where("tradeId", "==", tradeId);
       }
       if (batchId) {

@@ -117,6 +117,12 @@ export { listStudents } from "./students/listStudents";
 export { updateStudent } from "./students/updateStudent";
 export { softDeleteStudent } from "./students/softDeleteStudent";
 export { permanentDeleteStudent } from "./students/permanentDeleteStudent";
+export {
+  assignStudentToTrade,
+  unassignStudent,
+  previewBulkAssignByRollRange,
+  assignStudentsByRollRange,
+} from "./students/assignStudentToTrade";
 
 // Phase 2 - Teacher Management
 export { createTeacher } from "./teachers/createTeacher";

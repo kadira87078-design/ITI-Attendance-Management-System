@@ -1425,7 +1425,7 @@ describe("Student Master sync", () => {
     const result = await previewMaster(
       deviceCtx([
         masterRow(),
-        masterRow({ name: "New Student", rollNumber: "iti3001" }),
+        masterRow({ name: "New Student", rollNumber: "3001" }),
       ]),
     );
     assert.equal(result.unchanged, 1);
@@ -1435,12 +1435,12 @@ describe("Student Master sync", () => {
   });
 
   it("creates once, then reports unchanged on rerun (no duplicate students)", async () => {
-    const row = masterRow({ name: "New Student", rollNumber: "iti3001", deviceUserId: "ESSL-3001" });
+    const row = masterRow({ name: "New Student", rollNumber: "3001", deviceUserId: "ESSL-3001" });
     const first = await syncMaster(deviceCtx([row]));
     assert.equal(first.created, 1);
     assert.equal(provisionCalls.length, 1);
-    assert.equal(provisionCalls[0].row.rollNumber, "ITI3001");
-    assert.equal(db.read("students", "new-ITI3001").deviceUserId, "ESSL-3001");
+    assert.equal(provisionCalls[0].row.rollNumber, "3001");
+    assert.equal(db.read("students", "new-3001").deviceUserId, "ESSL-3001");
 
     const second = await syncMaster(deviceCtx([row]));
     assert.equal(second.unchanged, 1);
@@ -1476,11 +1476,11 @@ describe("Student Master sync", () => {
   it("classifies duplicate, invalid and ambiguous rows independently", async () => {
     const result = await previewMaster(
       deviceCtx([
-        masterRow({ rollNumber: "ITI3002" }),
-        masterRow({ rollNumber: "ITI3002" }),
-        masterRow({ rollNumber: "ITI3003", password: "should-not-be-accepted" }),
-        masterRow({ rollNumber: "ITI3004", deviceUserId: "ESSL-1001" }),
-        masterRow({ rollNumber: "ITI3005", tradeId: "NOPE" }),
+        masterRow({ rollNumber: "3002" }),
+        masterRow({ rollNumber: "3002" }),
+        masterRow({ rollNumber: "3003", password: "should-not-be-accepted" }),
+        masterRow({ rollNumber: "3004", deviceUserId: "ESSL-1001" }),
+        masterRow({ rollNumber: "3005", tradeId: "NOPE" }),
       ]),
     );
     assert.deepEqual(
@@ -1491,11 +1491,20 @@ describe("Student Master sync", () => {
     assert.equal(provisionCalls.length, 0);
   });
 
+  it("rejects new creations with non-numeric roll numbers but allows legacy updates", async () => {
+    const created = await previewMaster(deviceCtx([masterRow({ rollNumber: "ABC123" })]));
+    assert.equal(created.results[0].status, "invalid");
+    assert.match(created.results[0].reason, /digits only/);
+    // Existing legacy student ITI2024001 (masterRow default) still updates.
+    const updated = await previewMaster(deviceCtx([masterRow({ name: "Aarav S. Sharma" })]));
+    assert.equal(updated.results[0].status, "updated");
+  });
+
   it("rejects structural errors before processing rows", async () => {
     await assert.rejects(syncMaster(deviceCtx([])), (err) => err.code === "invalid-argument");
     await assert.rejects(syncMaster(deviceCtx(undefined)), (err) => err.code === "invalid-argument");
     const tooMany = Array.from({ length: 201 }, (_, i) =>
-      masterRow({ rollNumber: `ITI4${String(i).padStart(3, "0")}` }),
+      masterRow({ rollNumber: `4${String(i).padStart(3, "0")}` }),
     );
     await assert.rejects(syncMaster(deviceCtx(tooMany)), (err) => err.code === "invalid-argument");
     assert.equal(provisionCalls.length, 0);
@@ -1503,7 +1512,7 @@ describe("Student Master sync", () => {
 
   it("accepts a PRINCIPAL bearer caller and leaves missing-from-file students untouched", async () => {
     const result = await syncMaster(
-      principalCtx([masterRow({ rollNumber: "ITI3009", name: "Principal Added" })]),
+      principalCtx([masterRow({ rollNumber: "3009", name: "Principal Added" })]),
     );
     assert.equal(result.created, 1);
     assert.equal(provisionCalls[0].caller.uid, "principal-1");

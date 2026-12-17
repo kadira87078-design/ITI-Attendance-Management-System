@@ -43,12 +43,12 @@ describe('buildImportPreview', () => {
     const preview = buildImportPreview(
       [
         ['Name', 'Roll Number', 'Trade', 'Batch'],
-        ['Alice A', 's9002', 'BRWS1', 'BRWS Batch One']
+        ['Alice A', '9002', 'BRWS1', 'BRWS Batch One']
       ],
       { trades: TRADES, batches: BATCHES }
     );
     assert.equal(preview.summary.ready, 1);
-    assert.equal(preview.readyStudents[0].rollNumber, 'S9002');
+    assert.equal(preview.readyStudents[0].rollNumber, '9002');
     assert.equal(preview.readyStudents[0].batchId, 'BRWS_BATCH_ONE');
     assert.equal(preview.readyStudents[0].status, 'ACTIVE');
     assert.equal(preview.readyStudents[0].rowNumber, 2);
@@ -58,8 +58,8 @@ describe('buildImportPreview', () => {
     const preview = buildImportPreview(
       [
         ['name', 'rollnumber', 'tradeid', 'batchid'],
-        ['Bob', 'S1', 'NOPE', 'BRWS_BATCH_ONE'],
-        ['Cat', 'S2', 'T1', 'BRWS_BATCH_ONE']
+        ['Bob', '1', 'NOPE', 'BRWS_BATCH_ONE'],
+        ['Cat', '2', 'T1', 'BRWS_BATCH_ONE']
       ],
       { trades: TRADES, batches: BATCHES }
     );
@@ -68,12 +68,12 @@ describe('buildImportPreview', () => {
     assert.match(preview.entries[1].reason, /does not belong/);
   });
 
-  it('flags within-file duplicate roll numbers (case-insensitive)', () => {
+  it('flags within-file duplicate roll numbers', () => {
     const preview = buildImportPreview(
       [
         ['Name', 'Roll', 'Trade', 'Batch'],
-        ['A', 'S10', 'T1', 'B_T1'],
-        ['B', 's10', 'T1', 'B_T1']
+        ['A', '10', 'T1', 'B_T1'],
+        ['B', '10', 'T1', 'B_T1']
       ],
       { trades: TRADES, batches: BATCHES }
     );
@@ -83,11 +83,36 @@ describe('buildImportPreview', () => {
   });
 
   it('rejects a file missing required columns', () => {
-    const preview = buildImportPreview([['Name', 'Roll'], ['A', 'S1']], {
+    const preview = buildImportPreview([['Name', 'Trade'], ['A', 'T1']], {
       trades: TRADES,
       batches: BATCHES
     });
-    assert.match(preview.error, /Missing required column/);
+    assert.match(preview.error, /Missing required column.*roll number/);
+  });
+
+  it('accepts rows without trade/batch columns as unassigned', () => {
+    const preview = buildImportPreview(
+      [
+        ['Name', 'Roll Number'],
+        ['Una Signed', '777']
+      ],
+      { trades: TRADES, batches: BATCHES }
+    );
+    assert.equal(preview.summary.ready, 1);
+    assert.equal(preview.readyStudents[0].tradeId, '');
+    assert.equal(preview.readyStudents[0].batchId, '');
+  });
+
+  it('rejects non-numeric roll numbers with a digits-only message', () => {
+    const preview = buildImportPreview(
+      [
+        ['Name', 'Roll Number', 'Trade', 'Batch'],
+        ['Bad Roll', '12A', 'T1', 'B_T1']
+      ],
+      { trades: TRADES, batches: BATCHES }
+    );
+    assert.equal(preview.summary.invalid, 1);
+    assert.match(preview.entries[0].reason, /digits only/);
   });
 
   it('skips fully empty rows', () => {
@@ -95,7 +120,7 @@ describe('buildImportPreview', () => {
       [
         ['Name', 'Roll Number', 'Trade', 'Batch'],
         ['', '', '', ''],
-        ['A', 'S1', 'T1', 'B_T1']
+        ['A', '1', 'T1', 'B_T1']
       ],
       { trades: TRADES, batches: BATCHES }
     );
@@ -107,8 +132,8 @@ describe('buildImportPreview', () => {
     const preview = buildImportPreview(
       [
         ['Name', 'Roll Number', 'Trade', 'Batch', 'Email'],
-        ['Good Mail', 'S20', 'T1', 'B_T1', 'good@example.edu'],
-        ['Bad Mail', 'S21', 'T1', 'B_T1', 'not-an-email']
+        ['Good Mail', '20', 'T1', 'B_T1', 'good@example.edu'],
+        ['Bad Mail', '21', 'T1', 'B_T1', 'not-an-email']
       ],
       { trades: TRADES, batches: BATCHES }
     );
@@ -132,22 +157,22 @@ describe('buildImportPreview', () => {
     const preview = buildImportPreview(
       [
         ['Name', 'Roll Number', 'Trade', 'Batch'],
-        ['Test Student', 'S9601', 'Electrician', 'Batch A'],
-        ['Spaced Student', 'S9602', '  electrician ', 'batch  a']
+        ['Test Student', '9601', 'Electrician', 'Batch A'],
+        ['Spaced Student', '9602', '  electrician ', 'batch  a']
       ],
       { trades: mappedTrades, batches: mappedBatches }
     );
     assert.equal(preview.summary.ready, 2);
     assert.equal(preview.readyStudents[0].tradeId, 'ELC');
     assert.equal(preview.readyStudents[0].batchId, 'BATCH_A');
-    assert.equal(preview.readyStudents[1].rollNumber, 'S9602');
+    assert.equal(preview.readyStudents[1].rollNumber, '9602');
   });
 
   it('reports missing trades/batches clearly when none exist yet', () => {
     const preview = buildImportPreview(
       [
         ['Name', 'Roll Number', 'Trade', 'Batch'],
-        ['Test Student', 'S9601', 'Electrician', 'Batch A']
+        ['Test Student', '9601', 'Electrician', 'Batch A']
       ],
       { trades: [], batches: [] }
     );
@@ -171,7 +196,7 @@ describe('buildStudentExportRows', () => {
       [
         {
           name: 'Alice A',
-          rollNumber: 'S1',
+          rollNumber: '1',
           tradeId: 'T1',
           batchId: 'B_T1',
           attendanceStatus: 'Present',
@@ -207,7 +232,7 @@ describe('buildSingleImportPreview', () => {
     const preview = buildSingleImportPreview(
       {
         name: 'Single Student',
-        rollNumber: 's7777',
+        rollNumber: '7777',
         tradeId: 'BRWS1',
         batchId: 'BRWS_BATCH_ONE',
         status: 'Active',
@@ -215,18 +240,20 @@ describe('buildSingleImportPreview', () => {
       { trades: TRADES, batches: BATCHES }
     );
     assert.equal(preview.summary.ready, 1);
-    assert.equal(preview.readyStudents[0].rollNumber, 'S7777');
+    assert.equal(preview.readyStudents[0].rollNumber, '7777');
     assert.equal(preview.readyStudents[0].tradeId, 'BRWS1');
     assert.equal(preview.readyStudents[0].batchId, 'BRWS_BATCH_ONE');
   });
 
-  it('flags a missing trade as invalid', () => {
+  it('accepts missing trade+batch as an unassigned student', () => {
     const preview = buildSingleImportPreview(
-      { name: 'No Trade', rollNumber: 'S8888', tradeId: '', batchId: '', status: 'Active' },
+      { name: 'No Trade', rollNumber: '8888', tradeId: '', batchId: '', status: 'Active' },
       { trades: TRADES, batches: BATCHES }
     );
-    assert.equal(preview.summary.ready, 0);
-    assert.equal(preview.summary.invalid, 1);
+    assert.equal(preview.summary.ready, 1);
+    assert.equal(preview.summary.invalid, 0);
+    assert.equal(preview.readyStudents[0].tradeId, '');
+    assert.equal(preview.readyStudents[0].batchId, '');
   });
 });
 
@@ -275,7 +302,7 @@ describe('profile columns, dates and phones', () => {
         profileHeaders,
         [
           'Profile Student',
-          'S30',
+          '30',
           'T1',
           'B_T1',
           '15-01-2005',
@@ -303,7 +330,7 @@ describe('profile columns, dates and phones', () => {
     const preview = buildImportPreview(
       [
         profileHeaders,
-        ['Bad Date', 'S31', 'T1', 'B_T1', '2024-13-40', '', '', '', '', '']
+        ['Bad Date', '31', 'T1', 'B_T1', '2024-13-40', '', '', '', '', '']
       ],
       { trades: TRADES, batches: BATCHES }
     );
@@ -315,7 +342,7 @@ describe('profile columns, dates and phones', () => {
     const preview = buildImportPreview(
       [
         ['Name', 'Roll Number', 'Trade', 'Batch', 'Phone', 'Parent/Guardian Phone'],
-        ['Bad Phone', 'S32', 'T1', 'B_T1', 'abc-def', '123']
+        ['Bad Phone', '32', 'T1', 'B_T1', 'abc-def', '123']
       ],
       { trades: TRADES, batches: BATCHES }
     );
@@ -328,7 +355,7 @@ describe('profile columns, dates and phones', () => {
     const preview = buildImportPreview(
       [
         ['Name', 'Roll Number', 'Trade', 'Batch'],
-        ['Typo Student', 'S33', 'Browser Trade on', 'B_T1']
+        ['Typo Student', '33', 'Browser Trade on', 'B_T1']
       ],
       { trades: TRADES, batches: BATCHES }
     );
@@ -355,7 +382,7 @@ describe('single-student import', () => {
     const parsed = parsePastedRow(
       [
         'Paste Student',
-        'S40',
+        '40',
         'T1',
         'B_T1',
         'ACTIVE',
@@ -371,7 +398,7 @@ describe('single-student import', () => {
       ].join('\t')
     );
     assert.equal(parsed.name, 'Paste Student');
-    assert.equal(parsed.rollNumber, 'S40');
+    assert.equal(parsed.rollNumber, '40');
     assert.equal(parsed.username, 'pastestudent');
     assert.equal(parsed.dateOfBirth, '2005-02-20');
     assert.equal(parsed.parentGuardianPhone, '9876543212');
@@ -387,7 +414,7 @@ describe('single-student import', () => {
     const ready = buildSingleImportPreview(
       {
         name: 'Single Student',
-        rollNumber: 's41',
+        rollNumber: '41',
         tradeId: 'T1',
         batchId: 'B_T1',
         status: 'Active',
@@ -405,7 +432,7 @@ describe('single-student import', () => {
     );
     assert.equal(ready.entries.length, 1);
     assert.equal(ready.entries[0].previewStatus, 'ready');
-    assert.equal(ready.readyStudents[0].rollNumber, 'S41');
+    assert.equal(ready.readyStudents[0].rollNumber, '41');
     assert.equal(ready.readyStudents[0].deviceUserId, 'DEV41');
     assert.equal(ready.readyStudents[0].dateOfBirth, '2005-03-01');
   });

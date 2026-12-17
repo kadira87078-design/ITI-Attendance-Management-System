@@ -19,7 +19,7 @@ jest.mock("../src/utils/admin", () => ({
 }));
 
 import { adminAuth, adminDb } from "../src/utils/admin";
-import { createStudent } from "../src/students/createStudent";
+import { createStudent, deriveStudentUsername } from "../src/students/createStudent";
 import { getStudent } from "../src/students/getStudent";
 import { listStudents } from "../src/students/listStudents";
 import { updateStudent } from "../src/students/updateStudent";
@@ -58,7 +58,7 @@ function seedStudent(uid: string, data: Record<string, any> = {}) {
     uid,
     name: "Student",
     email: `${uid}@iti.edu`,
-    rollNumber: "S1234",
+    rollNumber: "1234",
     tradeId: "TRADE1",
     batchId: "BATCH1",
     status: "ACTIVE",
@@ -233,7 +233,7 @@ describe("Students - Cloud Functions", () => {
     it("rejects unauthenticated requests", async () => {
       await expect(
         createStudent.run(
-          requestWith({ name: "A", tradeId: "TRADE1", batchId: "BATCH1", rollNumber: "S1234" }, null),
+          requestWith({ name: "A", tradeId: "TRADE1", batchId: "BATCH1", rollNumber: "1234" }, null),
         ),
       ).rejects.toThrow("Authentication required.");
     });
@@ -242,33 +242,33 @@ describe("Students - Cloud Functions", () => {
       setCaller("teacher-1", "TEACHER");
       await expect(
         createStudent.run(
-          requestWith({ name: "A", tradeId: "TRADE1", batchId: "BATCH1", rollNumber: "S1234" }, "teacher-1"),
+          requestWith({ name: "A", tradeId: "TRADE1", batchId: "BATCH1", rollNumber: "1234" }, "teacher-1"),
         ),
       ).rejects.toThrow("Insufficient permissions");
     });
 
     it("rejects missing name", async () => {
       await expect(
-        createStudent.run(requestWith({ tradeId: "TRADE1", batchId: "BATCH1", rollNumber: "S1234" })),
+        createStudent.run(requestWith({ tradeId: "TRADE1", batchId: "BATCH1", rollNumber: "1234" })),
       ).rejects.toThrow("Name is required.");
     });
 
     it("rejects duplicate roll number", async () => {
-      seedStudent("student-9", { rollNumber: "S1234" });
+      seedStudent("student-9", { rollNumber: "1234" });
       await expect(
         createStudent.run(
           requestWith({
             name: "A",
             tradeId: "TRADE1",
             batchId: "BATCH1",
-            rollNumber: "S1234",
+            rollNumber: "1234",
             email: "a@b.com",
             username: "abc",
             password: "Sup3rSecret!",
             confirmPassword: "Sup3rSecret!",
           }),
         ),
-      ).rejects.toThrow("A student with roll number S1234 already exists.");
+      ).rejects.toThrow("A student with roll number 1234 already exists.");
     });
 
     it("creates student successfully with ADMIN", async () => {
@@ -278,7 +278,7 @@ describe("Students - Cloud Functions", () => {
           name: "Test Student",
           tradeId: "TRADE1",
           batchId: "BATCH1",
-          rollNumber: "S1234",
+          rollNumber: "1234",
           email: "test.student@example.edu",
           username: "test.student",
           password: "Sup3rSecret!",
@@ -287,7 +287,7 @@ describe("Students - Cloud Functions", () => {
         }),
       );
       expect(result.uid).toBe("student-1");
-      expect(result.rollNumber).toBe("S1234");
+      expect(result.rollNumber).toBe("1234");
       expect(result.status).toBe("ACTIVE");
       expect(result.name).toBe("Test Student");
       expect(result.email).toBe("test.student@example.edu");
@@ -316,7 +316,7 @@ describe("Students - Cloud Functions", () => {
             name: "A",
             tradeId: "TRADE1",
             batchId: "BATCH1",
-            rollNumber: "S1234",
+            rollNumber: "1234",
             username: "abc",
             password: "Sup3rSecret!",
             confirmPassword: "Sup3rSecret!",
@@ -332,7 +332,7 @@ describe("Students - Cloud Functions", () => {
             name: "A",
             tradeId: "TRADE1",
             batchId: "BATCH1",
-            rollNumber: "S1234",
+            rollNumber: "1234",
             email: "not-an-email",
             username: "abc",
             password: "Sup3rSecret!",
@@ -350,7 +350,7 @@ describe("Students - Cloud Functions", () => {
             name: "A",
             tradeId: "TRADE1",
             batchId: "BATCH1",
-            rollNumber: "S1234",
+            rollNumber: "1234",
             email: "dup@iti.edu",
             username: "abc",
             password: "Sup3rSecret!",
@@ -360,20 +360,19 @@ describe("Students - Cloud Functions", () => {
       ).rejects.toThrow("already exists");
     });
 
-    it("rejects missing username", async () => {
-      await expect(
-        createStudent.run(
-          requestWith({
-            name: "A",
-            tradeId: "TRADE1",
-            batchId: "BATCH1",
-            rollNumber: "S1234",
-            email: "a@b.com",
-            password: "Sup3rSecret!",
-            confirmPassword: "Sup3rSecret!",
-          }),
-        ),
-      ).rejects.toThrow("Username is required.");
+    it("derives username from roll when missing (username optional)", async () => {
+      const result = await createStudent.run(
+        requestWith({
+          name: "A",
+          tradeId: "TRADE1",
+          batchId: "BATCH1",
+          rollNumber: "1234",
+          email: "a@b.com",
+          password: "Sup3rSecret!",
+          confirmPassword: "Sup3rSecret!",
+        }),
+      );
+      expect(result.username).toBe("1234");
     });
 
     it("rejects invalid username", async () => {
@@ -383,7 +382,7 @@ describe("Students - Cloud Functions", () => {
             name: "A",
             tradeId: "TRADE1",
             batchId: "BATCH1",
-            rollNumber: "S1234",
+            rollNumber: "1234",
             email: "a@b.com",
             username: "IN",
             password: "Sup3rSecret!",
@@ -401,7 +400,7 @@ describe("Students - Cloud Functions", () => {
             name: "A",
             tradeId: "TRADE1",
             batchId: "BATCH1",
-            rollNumber: "S1234",
+            rollNumber: "1234",
             email: "a@b.com",
             username: "abc",
             password: "Sup3rSecret!",
@@ -418,7 +417,7 @@ describe("Students - Cloud Functions", () => {
             name: "A",
             tradeId: "TRADE1",
             batchId: "BATCH1",
-            rollNumber: "S1234",
+            rollNumber: "1234",
             email: "a@b.com",
             username: "abc",
             confirmPassword: "Sup3rSecret!",
@@ -434,7 +433,7 @@ describe("Students - Cloud Functions", () => {
             name: "A",
             tradeId: "TRADE1",
             batchId: "BATCH1",
-            rollNumber: "S1234",
+            rollNumber: "1234",
             email: "a@b.com",
             username: "abc",
             password: "Sup3rSecret!",
@@ -451,7 +450,7 @@ describe("Students - Cloud Functions", () => {
             name: "A",
             tradeId: "TRADE1",
             batchId: "BATCH1",
-            rollNumber: "S1234",
+            rollNumber: "1234",
             email: "a@b.com",
             username: "abc",
             password: "short",
@@ -560,16 +559,16 @@ describe("Students - Cloud Functions", () => {
     it("blocks STUDENT from updating own record", async () => {
       setCaller("student-1", "STUDENT");
       await expect(
-        updateStudent.run(requestWith({ studentUid: "student-1", rollNumber: "S5678" }, "student-1")),
+        updateStudent.run(requestWith({ studentUid: "student-1", rollNumber: "5678" }, "student-1")),
       ).rejects.toThrow("Insufficient permissions for this operation.");
     });
 
     it("validates roll number uniqueness", async () => {
-      seedStudent("student-1", { rollNumber: "S9999" });
-      seedStudent("student-2", { rollNumber: "S1234" });
+      seedStudent("student-1", { rollNumber: "9999" });
+      seedStudent("student-2", { rollNumber: "1234" });
       await expect(
-        updateStudent.run(requestWith({ studentUid: "student-1", rollNumber: "S1234" })),
-      ).rejects.toThrow("A student with roll number S1234 already exists.");
+        updateStudent.run(requestWith({ studentUid: "student-1", rollNumber: "1234" })),
+      ).rejects.toThrow("A student with roll number 1234 already exists.");
     });
   });
 
@@ -605,5 +604,17 @@ describe("Students - Cloud Functions", () => {
         disabled: true,
       });
     });
+  });
+});
+
+describe("deriveStudentUsername (mirror)", () => {
+  const RE = /^[a-z0-9._-]{3,32}$/;
+  it("keeps normal rolls, pads short rolls, truncates long rolls", () => {
+    expect(deriveStudentUsername("S9601")).toBe("s9601");
+    expect(deriveStudentUsername("1")).toBe("student-1");
+    const long = deriveStudentUsername("R".repeat(40));
+    expect(long).toHaveLength(32);
+    expect(RE.test(long)).toBe(true);
+    expect(RE.test(deriveStudentUsername("AB"))).toBe(true);
   });
 });

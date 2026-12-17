@@ -21,6 +21,7 @@
  */
 
 import * as admin from "firebase-admin";
+import { createHash } from "crypto";
 import { onCall } from "firebase-functions/v2/https";
 import { HttpsError } from "firebase-functions/v2/https";
 import { adminAuth, adminDb } from "../utils/admin";
@@ -35,8 +36,8 @@ import { logAudit, AuditAction } from "../utils/auditLogger";
 
 export interface CreateStudentRequest {
   name: string;
-  tradeId: string;
-  batchId: string;
+  tradeId?: string;
+  batchId?: string;
   rollNumber: string;
   email: string;
   username: string;
@@ -83,6 +84,19 @@ function validateDateField(value: unknown, label: string): string {
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+/** Derives a valid 3-32 char username from a roll number (mirror of server). */
+export function deriveStudentUsername(normalizedRollNumber: string): string {
+  const sanitized =
+    String(normalizedRollNumber || "")
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "student";
+  if (sanitized.length >= 3 && sanitized.length <= 32) return sanitized;
+  if (sanitized.length < 3) return `student-${sanitized}`;
+  const hash = createHash("sha256").update(sanitized).digest("hex").slice(0, 7);
+  return `${sanitized.slice(0, 24)}-${hash}`;
+}
+
 export const createStudent = onCall<CreateStudentRequest>(
   async (request): Promise<CreateStudentResponse> => {
     // ------------------------------------------------------------------
@@ -124,12 +138,15 @@ export const createStudent = onCall<CreateStudentRequest>(
 
     const normalizedName = name.trim();
 
-    if (!tradeId || typeof tradeId !== "string" || tradeId.trim().length === 0) {
-      throw new HttpsError("invalid-argument", "Trade ID is required.");
-    }
-
-    if (!batchId || typeof batchId !== "string" || batchId.trim().length === 0) {
-      throw new HttpsError("invalid-argument", "Batch ID is required.");
+    // Trade+Batch are an all-or-nothing pair (both = assigned, neither =
+    // unassigned student with tradeId/batchId stored as "").
+    const hasTrade = typeof tradeId === "string" && tradeId.trim().length > 0;
+    const hasBatch = typeof batchId === "string" && batchId.trim().length > 0;
+    if (hasTrade !== hasBatch) {
+      throw new HttpsError(
+        "invalid-argument",
+        "Trade and Batch must be provided together, or neither for an unassigned student.",
+      );
     }
 
     if (!rollNumber || typeof rollNumber !== "string" || rollNumber.trim().length === 0) {
@@ -137,6 +154,9 @@ export const createStudent = onCall<CreateStudentRequest>(
     }
 
     const normalizedRollNumber = rollNumber.trim().toUpperCase();
+    if (!/^[0-9]+$/.test(normalizedRollNumber)) {
+      throw new HttpsError("invalid-argument", "Roll Number must contain digits only (0–9).");
+    }
 
     if (!email || typeof email !== "string" || !EMAIL_REGEX.test(email.trim())) {
       throw new HttpsError("invalid-argument", "A valid email is required.");
@@ -166,10 +186,13 @@ export const createStudent = onCall<CreateStudentRequest>(
       }
     }
 
-    if (!username || typeof username !== "string" || username.trim().length === 0) {
-      throw new HttpsError("invalid-argument", "Username is required.");
-    }
-    const normalizedUsername = username.trim().toLowerCase();
+    // Username optional: derive a valid 3-32 char username from the roll
+    // when not supplied (mirrors server derivation; short/long rolls padded
+    // or hash-truncated so they never fail creation on username format).
+    const normalizedUsername =
+      username && typeof username === "string" && username.trim().length > 0
+        ? username.trim().toLowerCase()
+        : deriveStudentUsername(normalizedRollNumber);
 
     if (!password || typeof password !== "string") {
       throw new HttpsError("invalid-argument", "Password is required.");
@@ -304,8 +327,8 @@ export const createStudent = onCall<CreateStudentRequest>(
         username: normalizedUsername,
         email: normalizedEmail,
         rollNumber: normalizedRollNumber,
-        tradeId: tradeId.trim(),
-        batchId: batchId.trim(),
+        tradeId: hasTrade ? (tradeId as string).trim() : "",
+        batchId: hasBatch ? (batchId as string).trim() : "",
         status: userStatus,
         deviceUserId: deviceUserId ?? null,
         ...optionalFields,
@@ -354,8 +377,8 @@ export const createStudent = onCall<CreateStudentRequest>(
         details: {
           email: normalizedEmail,
           rollNumber: normalizedRollNumber,
-          tradeId: tradeId.trim(),
-          batchId: batchId.trim(),
+          tradeId: hasTrade ? (tradeId as string).trim() : "",
+          batchId: hasBatch ? (batchId as string).trim() : "",
           createdBy: caller.uid,
         },
       });
@@ -369,8 +392,8 @@ export const createStudent = onCall<CreateStudentRequest>(
       username: normalizedUsername,
       name: normalizedName,
       rollNumber: normalizedRollNumber,
-      tradeId: tradeId.trim(),
-      batchId: batchId.trim(),
+      tradeId: hasTrade ? (tradeId as string).trim() : "",
+      batchId: hasBatch ? (batchId as string).trim() : "",
       status: userStatus,
       notice: "Account created.",
     };

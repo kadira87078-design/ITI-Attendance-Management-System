@@ -18,6 +18,7 @@ const assert = require("node:assert/strict");
 const {
   resolveStudentCredentials,
   studentUsesProvidedCredentials,
+  deriveStudentUsername,
 } = require("../src/handlers");
 
 describe("resolveStudentCredentials", () => {
@@ -104,6 +105,34 @@ describe("resolveStudentCredentials", () => {
     // bulk-imported students can sign in with Login ID + "students".
     assert.equal(result.passwordForAuth, "students");
     assert.match(result.credentialNotice, /initial|policy/i);
+  });
+});
+
+describe("deriveStudentUsername", () => {
+  const USERNAME_RE = /^[a-z0-9._-]{3,32}$/;
+
+  it("keeps normal rolls unchanged", () => {
+    assert.equal(deriveStudentUsername("S9601"), "s9601");
+    assert.equal(deriveStudentUsername("001"), "001");
+  });
+
+  it("pads very short rolls so they pass username validation", () => {
+    assert.equal(deriveStudentUsername("1"), "student-1");
+    assert.equal(deriveStudentUsername("AB"), "student-ab");
+    assert.ok(USERNAME_RE.test(deriveStudentUsername("1")));
+  });
+
+  it("hash-truncates very long rolls to 32 chars deterministically", () => {
+    const longRoll = "R".repeat(40);
+    const derived = deriveStudentUsername(longRoll);
+    assert.equal(derived.length, 32);
+    assert.ok(USERNAME_RE.test(derived));
+    assert.equal(derived, deriveStudentUsername(longRoll));
+    assert.notEqual(derived, deriveStudentUsername("R".repeat(39) + "X"));
+  });
+
+  it("sanitizes roll characters like the provisioner did", () => {
+    assert.equal(deriveStudentUsername("S 1234/5"), "s-1234-5");
   });
 });
 

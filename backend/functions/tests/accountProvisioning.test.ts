@@ -259,7 +259,7 @@ describe("createStudent provisioning", () => {
   it("creates the student document and the users/{uid} profile atomically", async () => {
     mockedAuth.createUser.mockResolvedValue({
       uid: "student-uid-1",
-      email: "student-s1234@iti.edu",
+      email: "student-1234@iti.edu",
     } as any);
 
     const result = await createStudent.run(
@@ -267,9 +267,9 @@ describe("createStudent provisioning", () => {
         name: "Alice Student",
         tradeId: "TRADE1",
         batchId: "BATCH1",
-        rollNumber: "s1234",
-        email: "student-s1234@iti.edu",
-        username: "s1234",
+        rollNumber: "1234",
+        email: "student-1234@iti.edu",
+        username: "1234",
         password: "Sup3rSecret!",
         confirmPassword: "Sup3rSecret!",
       })
@@ -290,9 +290,9 @@ describe("createStudent provisioning", () => {
     );
     expect(result).toMatchObject({
       uid: "student-uid-1",
-      email: "student-s1234@iti.edu",
+      email: "student-1234@iti.edu",
       name: "Alice Student",
-      rollNumber: "S1234",
+      rollNumber: "1234",
       tradeId: "TRADE1",
       batchId: "BATCH1",
       status: "ACTIVE",
@@ -305,14 +305,14 @@ describe("createStudent provisioning", () => {
     expect(stores.users.get("student-uid-1")).toMatchObject({
       uid: "student-uid-1",
       name: "Alice Student",
-      email: "student-s1234@iti.edu",
-      username: "s1234",
+      email: "student-1234@iti.edu",
+      username: "1234",
       role: "STUDENT",
       status: "ACTIVE",
     });
     expect(stores.students.get("student-uid-1")).toMatchObject({
       uid: "student-uid-1",
-      rollNumber: "S1234",
+      rollNumber: "1234",
       tradeId: "TRADE1",
       batchId: "BATCH1",
       status: "ACTIVE",
@@ -347,7 +347,7 @@ describe("createStudent provisioning", () => {
         name: "Alice Login",
         tradeId: "TRADE1",
         batchId: "BATCH1",
-        rollNumber: "S9001",
+        rollNumber: "9001",
         email: "alice@iti.edu",
         username: "alice",
         password: "Sup3rSecret!",
@@ -365,7 +365,7 @@ describe("createStudent provisioning", () => {
   it("propagates a non-default status to both documents", async () => {
     mockedAuth.createUser.mockResolvedValue({
       uid: "student-uid-2",
-      email: "student-s2222@iti.edu",
+      email: "student-2222@iti.edu",
     } as any);
 
     await createStudent.run(
@@ -373,10 +373,10 @@ describe("createStudent provisioning", () => {
         name: "Suspended Student",
         tradeId: "TRADE1",
         batchId: "BATCH1",
-        rollNumber: "S2222",
+        rollNumber: "2222",
         status: "SUSPENDED",
-        email: "student-s2222@iti.edu",
-        username: "s2222",
+        email: "student-2222@iti.edu",
+        username: "2222",
         password: "Sup3rSecret!",
         confirmPassword: "Sup3rSecret!",
       })
@@ -389,7 +389,7 @@ describe("createStudent provisioning", () => {
   it("rejects a duplicate roll number before creating an Auth user", async () => {
     stores.students.set("existing-student", {
       uid: "existing-student",
-      rollNumber: "S1234",
+      rollNumber: "1234",
       status: "ACTIVE",
     });
 
@@ -399,14 +399,14 @@ describe("createStudent provisioning", () => {
           name: "Duplicate",
           tradeId: "TRADE1",
           batchId: "BATCH1",
-          rollNumber: "S1234",
+          rollNumber: "1234",
           email: "duplicate@example.edu",
           username: "duplicate",
           password: "Sup3rSecret!",
           confirmPassword: "Sup3rSecret!",
         })
       )
-    ).rejects.toThrow("A student with roll number S1234 already exists.");
+    ).rejects.toThrow("A student with roll number 1234 already exists.");
 
     expect(mockedAuth.createUser).not.toHaveBeenCalled();
   });
@@ -424,9 +424,9 @@ describe("createStudent provisioning", () => {
           name: "Alice Student",
           tradeId: "TRADE1",
           batchId: "BATCH1",
-          rollNumber: "S1234",
-          email: "student-s1234@iti.edu",
-          username: "s1234",
+          rollNumber: "1234",
+          email: "student-1234@iti.edu",
+          username: "1234",
           password: "Sup3rSecret!",
           confirmPassword: "Sup3rSecret!",
         })
@@ -439,7 +439,7 @@ describe("createStudent provisioning", () => {
   it("rolls back the newly created Auth user when Firestore provisioning fails", async () => {
     mockedAuth.createUser.mockResolvedValue({
       uid: "student-uid-3",
-      email: "student-s3333@iti.edu",
+      email: "student-3333@iti.edu",
     } as any);
     batchFailure = new Error("Firestore unavailable");
 
@@ -449,9 +449,9 @@ describe("createStudent provisioning", () => {
           name: "Rollback Student",
           tradeId: "TRADE1",
           batchId: "BATCH1",
-          rollNumber: "S3333",
-          email: "student-s3333@iti.edu",
-          username: "s3333",
+          rollNumber: "3333",
+          email: "student-3333@iti.edu",
+          username: "3333",
           password: "Sup3rSecret!",
           confirmPassword: "Sup3rSecret!",
         })
@@ -466,7 +466,7 @@ describe("createStudent provisioning", () => {
   it("never overwrites an existing users profile when the UID collides", async () => {
     mockedAuth.createUser.mockResolvedValue({
       uid: "student-existing",
-      email: "student-s4444@iti.edu",
+      email: "student-4444@iti.edu",
     } as any);
     stores.users.set("student-existing", {
       uid: "student-existing",
@@ -481,9 +481,9 @@ describe("createStudent provisioning", () => {
           name: "Collision Student",
           tradeId: "TRADE1",
           batchId: "BATCH1",
-          rollNumber: "S4444",
-          email: "student-s4444@iti.edu",
-          username: "s4444",
+          rollNumber: "4444",
+          email: "student-4444@iti.edu",
+          username: "4444",
           password: "Sup3rSecret!",
           confirmPassword: "Sup3rSecret!",
         })
@@ -609,7 +609,7 @@ describe("authorization restrictions", () => {
             name: "No Auth",
             tradeId: "TRADE1",
             batchId: "BATCH1",
-            rollNumber: "S9999",
+            rollNumber: "9999",
           },
           null
         )
@@ -637,7 +637,7 @@ describe("authorization restrictions", () => {
             name: "Blocked",
             tradeId: "TRADE1",
             batchId: "BATCH1",
-            rollNumber: "S9999",
+            rollNumber: "9999",
           },
           "teacher-1"
         )

@@ -39,6 +39,8 @@ export const AuditAction = {
   BATCH_DELETED: "BATCH_DELETED",
   CREDENTIALS_EXPORTED: "CREDENTIALS_EXPORTED",
   TEACHER_DELETED: "TEACHER_DELETED",
+  STUDENT_ASSIGNED: "STUDENT_ASSIGNED",
+  STUDENT_UNASSIGNED: "STUDENT_UNASSIGNED",
 } as const;
 
 export type AuditAction = typeof AuditAction[keyof typeof AuditAction];

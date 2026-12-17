@@ -246,7 +246,9 @@ export const buildImportPreview = (rows, { trades = [], batches = [] } = {}) => 
     const idx = headers.findIndex((h) => aliases.includes(h));
     if (idx >= 0) columnIndex[field] = idx;
   }
-  const missing = ['name', 'rollNumber', 'tradeId', 'batchId'].filter(
+  // Trade/Batch columns are optional: rows with neither import as
+  // unassigned students (both must be provided together, or neither).
+  const missing = ['name', 'rollNumber'].filter(
     (field) => !(field in columnIndex)
   );
   if (missing.length > 0) {
@@ -293,6 +295,12 @@ export const buildImportPreview = (rows, { trades = [], batches = [] } = {}) => 
     const reasons = [];
     if (!name) reasons.push('Name is required.');
     if (!rollNumber) reasons.push('Roll number is required.');
+    else if (!/^[0-9]+$/.test(rollNumber)) {
+      reasons.push('Roll Number must contain digits only (0–9).');
+    }
+    if (Boolean(tradeRaw) !== Boolean(batchRaw)) {
+      reasons.push('Trade and Batch must be provided together, or neither for an unassigned student.');
+    }
 
     // Match against the same loaded Trades/Batches records the UI shows.
     // Trades are matched by code, short name (tradeName) or full name —
@@ -305,7 +313,7 @@ export const buildImportPreview = (rows, { trades = [], batches = [] } = {}) => 
 
     let trade = null;
     if (!tradeRaw) {
-      reasons.push('Trade is required.');
+      // Unassigned row (pair rule enforced above).
     } else if (!trades.length) {
       reasons.push('No trades exist yet. Create a trade first, then import students.');
     } else {
@@ -347,7 +355,7 @@ export const buildImportPreview = (rows, { trades = [], batches = [] } = {}) => 
 
     let batch = null;
     if (!batchRaw) {
-      reasons.push('Batch is required.');
+      // Unassigned row (pair rule enforced above).
     } else if (!batches.length) {
       reasons.push('No batches exist yet. Create a batch first, then import students.');
     } else {
@@ -428,8 +436,8 @@ export const buildImportPreview = (rows, { trades = [], batches = [] } = {}) => 
         ? {
             name,
             rollNumber,
-            tradeId: trade.code,
-            batchId: batch.id,
+            tradeId: trade ? trade.code : '',
+            batchId: batch ? batch.id : '',
             status: backendStatus,
             ...(normalizedUsername ? { username: normalizedUsername } : {}),
             ...(emailRaw ? { email: emailRaw } : {}),
@@ -566,7 +574,7 @@ export const buildImportTemplateRows = (trades = [], batches = []) => {
     headers,
     [
       'Student Full Name',
-      'ROLL001',
+      '001',
       exampleTrade,
       exampleBatch,
       'ACTIVE',

@@ -149,6 +149,25 @@ export const studentService = {
     });
   },
 
+  // Manual trade assignment for an unassigned student (ADMIN only).
+  async assignStudentToTrade(id, tradeId, batchId) {
+    return callFunction('assignStudentToTrade', { studentUid: id, tradeId, batchId });
+  },
+
+  // Return an assigned student to the unassigned section (ADMIN only).
+  async unassignStudent(id) {
+    return callFunction('unassignStudent', { studentUid: id });
+  },
+
+  // Bulk roll-range assignment preview/confirm (ADMIN only).
+  async previewBulkAssignByRollRange({ tradeId, batchId, startRoll, endRoll }) {
+    return callFunction('previewBulkAssignByRollRange', { tradeId, batchId, startRoll, endRoll });
+  },
+
+  async assignStudentsByRollRange({ tradeId, batchId, startRoll, endRoll }) {
+    return callFunction('assignStudentsByRollRange', { tradeId, batchId, startRoll, endRoll });
+  },
+
   // Bulk import provisions Auth accounts, so it can only run through the
   // trusted backend (same transport as other privileged operations).
   // `students` rows are pre-validated by the import UI; the backend

@@ -45,16 +45,39 @@ export const Login = () => {
       // Login IDs (ROLL+TRADE@LMIT, TRADE@JOINING_YEAR) are not email
       // addresses: resolve them through the trusted backend first.
       if (!identifier.includes('@') || /@(lmit|\d{4})$/i.test(identifier)) {
-        // Username login: resolve via the trusted backend. Any failure
-        // shows the same generic message as a wrong password so account
-        // existence is not revealed.
-        try {
-          const resolved = await callFunction('resolveUsername', { username: identifier });
-          loginEmail = resolved.email;
-        } catch {
-          setError('Invalid email or password. Please try again.');
+        // Username login: resolve via the trusted backend. Genuine
+        // not-found keeps the generic invalid-credential message (no
+        // account enumeration), but transient unavailability (e.g. the
+        // free-tier backend waking from sleep) is retried and then
+        // reported honestly instead of masquerading as a bad password.
+        // normalizeFunctionError strips the `functions/` prefix, so accept
+        // both spellings plus the friendly "Cannot reach the backend" text.
+        const isUnavailable = (err) =>
+          err?.code === 'functions/unavailable' ||
+          err?.code === 'unavailable' ||
+          /unavailable|cannot reach the backend/i.test(String(err?.message || ''));
+        let resolved = null;
+        let resolveErr = null;
+        for (let attempt = 0; attempt < 3 && !resolved; attempt++) {
+          try {
+            resolved = await callFunction('resolveUsername', { username: identifier });
+          } catch (err) {
+            resolveErr = err;
+            if (!isUnavailable(err) || attempt === 2) break;
+            // eslint-disable-next-line no-await-in-loop
+            await new Promise((r) => setTimeout(r, (attempt + 1) * 2000));
+          }
+        }
+        if (!resolved) {
+          const unavailable = isUnavailable(resolveErr);
+          setError(
+            unavailable
+              ? 'Could not reach the sign-in server. Please wait a moment and try again.'
+              : 'Invalid email or password. Please try again.',
+          );
           return;
         }
+        loginEmail = resolved.email;
       }
       await login(loginEmail, password);
       navigate('/dashboard', { replace: true });
