@@ -6,6 +6,7 @@
  */
 
 import * as admin from "firebase-admin";
+import { createHash } from "crypto";
 import { onCall } from "firebase-functions/v2/https";
 import { HttpsError } from "firebase-functions/v2/https";
 import { adminDb } from "../utils/admin";
@@ -54,6 +55,19 @@ function validateDateField(value: unknown, label: string): string {
     throw new HttpsError("invalid-argument", `${label} must be a valid date (YYYY-MM-DD).`);
   }
   return v;
+}
+
+/** Mirrors server deriveStudentUsername (see createStudent.ts). */
+function deriveStudentUsername(normalizedRollNumber: string): string {
+  const sanitized =
+    String(normalizedRollNumber || "")
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "student";
+  if (sanitized.length >= 3 && sanitized.length <= 32) return sanitized;
+  if (sanitized.length < 3) return `student-${sanitized}`;
+  const hash = createHash("sha256").update(sanitized).digest("hex").slice(0, 7);
+  return `${sanitized.slice(0, 24)}-${hash}`;
 }
 
 export const updateStudent = onCall<UpdateStudentRequest>(
@@ -142,7 +156,31 @@ export const updateStudent = onCall<UpdateStudentRequest>(
       }
       updateData.batchId = batchId.trim();
     }
+    // Trade/Batch pair integrity (mirrors server): a changed side requires
+    // a complete, belonging pair.
+    if (updateData.tradeId !== undefined || updateData.batchId !== undefined) {
+      const existingForPair = studentDoc.data() || {};
+      const finalTrade = (updateData.tradeId as string) || (existingForPair.tradeId as string) || "";
+      const finalBatch = (updateData.batchId as string) || (existingForPair.batchId as string) || "";
+      if (!finalTrade || !finalBatch) {
+        throw new HttpsError(
+          "invalid-argument",
+          "Trade and Batch must be provided together, or neither for an unassigned student.",
+        );
+      }
+      const finalBatchDoc = await adminDb.collection("batches").doc(finalBatch.trim()).get();
+      if (!finalBatchDoc.exists) {
+        throw new HttpsError("not-found", "Batch not found.");
+      }
+      const finalBatchTrade = String((finalBatchDoc.data() || {}).tradeId || "").trim();
+      if (finalBatchTrade && finalBatchTrade.toUpperCase() !== finalTrade.trim().toUpperCase()) {
+        throw new HttpsError("failed-precondition", "Batch does not belong to the selected trade.");
+      }
+    }
     if (rollNumber !== undefined && typeof rollNumber === "string" && rollNumber.trim().length > 0) {
+      if (!/^[0-9]+$/.test(rollNumber.trim())) {
+        throw new HttpsError("invalid-argument", "Roll Number must contain digits only (0–9).");
+      }
       const normalizedRollNumber = rollNumber.trim().toUpperCase();
       // Check for duplicate roll number
       const rollNumberSnapshot = await adminDb
@@ -207,6 +245,37 @@ export const updateStudent = onCall<UpdateStudentRequest>(
         if (value.trim()) {
           updateData[field] = value.trim();
           if (field === "phone" || field === "address") usersSync[field] = value.trim();
+        }
+      }
+    }
+
+    // Keep Login ID (ROLL+TRADE@LMIT) synced when roll/trade changes.
+    {
+      const existingForLogin = studentDoc.data() || {};
+      const finalRoll = (updateData.rollNumber as string) || (existingForLogin.rollNumber as string) || "";
+      const finalTrade = (updateData.tradeId as string) || (existingForLogin.tradeId as string) || "";
+      if ((updateData.rollNumber || updateData.tradeId) && finalTrade && finalRoll) {
+        const syncedLoginId = `${finalRoll.toUpperCase()}${finalTrade.trim().toUpperCase()}@LMIT`;
+        updateData.loginId = syncedLoginId;
+        usersSync.loginId = syncedLoginId;
+      }
+      // Keep a derived username in sync when the roll changes.
+      if (updateData.rollNumber && existingForLogin.username) {
+        const wasDerived =
+          existingForLogin.username === deriveStudentUsername(String(existingForLogin.rollNumber || ""));
+        if (wasDerived) {
+          const derived = deriveStudentUsername(finalRoll);
+          if (derived !== existingForLogin.username) {
+            const clashSnap = await adminDb
+              .collection("users")
+              .where("username", "==", derived)
+              .limit(1)
+              .get();
+            if (clashSnap.empty || clashSnap.docs[0].id === studentUid.trim()) {
+              updateData.username = derived;
+              usersSync.username = derived;
+            }
+          }
         }
       }
     }

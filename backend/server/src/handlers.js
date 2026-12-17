@@ -4993,6 +4993,25 @@ async function updateStudent(ctx) {
     if (!batchCheck.exists) throw new HttpError("not-found", "Batch not found.");
     updateData.batchId = String(batchId).trim();
   }
+  // Trade/Batch pair integrity: when either side is being changed, the
+  // resulting pair must be complete and the batch must belong to the trade.
+  if (updateData.tradeId !== undefined || updateData.batchId !== undefined) {
+    const existingForPair = studentDoc.data() || {};
+    const finalTrade = updateData.tradeId || existingForPair.tradeId || "";
+    const finalBatch = updateData.batchId || existingForPair.batchId || "";
+    if (!finalTrade || !finalBatch) {
+      throw new HttpError(
+        "invalid-argument",
+        "Trade and Batch must be provided together, or neither for an unassigned student.",
+      );
+    }
+    const finalBatchDoc = await adminDb.collection("batches").doc(String(finalBatch).trim()).get();
+    if (!finalBatchDoc.exists) throw new HttpError("not-found", "Batch not found.");
+    const finalBatchTrade = String((finalBatchDoc.data() || {}).tradeId || "").trim();
+    if (finalBatchTrade && finalBatchTrade.toUpperCase() !== String(finalTrade).trim().toUpperCase()) {
+      throw new HttpError("failed-precondition", "Batch does not belong to the selected trade.");
+    }
+  }
   if (rollNumber !== undefined && isNonEmptyString(rollNumber)) {
     assertNumericRollNumber(String(rollNumber).trim());
     const normalizedRollNumber = String(rollNumber).trim().toUpperCase();
@@ -5049,6 +5068,22 @@ async function updateStudent(ctx) {
     const syncedLoginId = `${String(finalRoll).toUpperCase()}${String(finalTrade).trim().toUpperCase()}@LMIT`;
     updateData.loginId = syncedLoginId;
     usersSync.loginId = syncedLoginId;
+  }
+  // Keep a derived username in sync when the roll changes (custom
+  // usernames are never touched). If the derived name is taken, keep the
+  // existing username rather than failing the edit.
+  if (updateData.rollNumber && existingStudent.username) {
+    const wasDerived = existingStudent.username === deriveStudentUsername(existingStudent.rollNumber);
+    if (wasDerived) {
+      const derived = deriveStudentUsername(updateData.rollNumber);
+      if (derived !== existingStudent.username) {
+        const clashSnap = await adminDb.collection("users").where("username", "==", derived).limit(1).get();
+        if (clashSnap.empty || clashSnap.docs[0].id === uid) {
+          updateData.username = derived;
+          usersSync.username = derived;
+        }
+      }
+    }
   }
 
   if (Object.keys(usersSync).length > 0) {
