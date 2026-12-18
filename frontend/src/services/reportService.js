@@ -212,6 +212,43 @@ export const reportService = {
     return working === 0 ? 0 : round1((present / working) * 100);
   },
 
+  // Combined performance across every student visible to the caller for
+  // the selected month. Reuses the shared month snapshot: records are
+  // grouped by student+date and reduced to one aggregated status per
+  // student-day (no double counting), off days are excluded, and the
+  // percentage uses the same formula as the per-trade month stats
+  // (present + half-day*0.5 over students*workingDays).
+  async getAllStudentsPerformance(monthRefKey, extraHolidays = []) {
+    const snapshot = await loadMonthSnapshot(monthRefKey, extraHolidays);
+
+    let present = 0;
+    let absent = 0;
+    let late = 0;
+    let halfDay = 0;
+
+    snapshot.students.forEach((student) => {
+      snapshot.workingDays.forEach((day) => {
+        const records = snapshot.recordsByStudentDate.get(`${student.uid}:${day}`);
+        const status = records ? aggregateStatus(records) : null;
+        if (status === 'Present') present += 1;
+        else if (status === 'Absent') absent += 1;
+        else if (status === 'Late') late += 1;
+        else if (status === 'Half Day') halfDay += 1;
+      });
+    });
+
+    const working = snapshot.students.length * snapshot.workingDays.length;
+    return {
+      totalStudents: snapshot.students.length,
+      totalPresent: present,
+      totalAbsent: absent,
+      totalLate: late,
+      halfDay,
+      workingDays: snapshot.workingDays.length,
+      percent: working === 0 ? 0 : round1(((present + halfDay * 0.5) / working) * 100)
+    };
+  },
+
   async getTopBottomTrades(monthRefKey, extraHolidays = []) {
     const snapshot = await loadMonthSnapshot(monthRefKey, extraHolidays);
     const withPct = snapshot.trades.map((trade) => ({

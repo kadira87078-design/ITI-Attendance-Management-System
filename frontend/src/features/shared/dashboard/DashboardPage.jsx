@@ -17,7 +17,7 @@ import { AttendanceChart } from '../../../components/charts/AttendanceChart';
 import { StudentChart } from '../../../components/charts/StudentChart';
 import { StatusPill } from '../../../components/common/StatusPill';
 import { Loader } from '../../../components/common/Loader';
-import { fmtDate, fmtShort, todayKey, monthKey, addDays, parseKey } from '../../../utils/dateUtils';
+import { fmtDate, fmtShort, todayKey, monthKey, monthLabel, addDays, parseKey } from '../../../utils/dateUtils';
 import { REQUEST_STATUSES } from '../../../constants/statuses';
 import { Button } from '../../../components/common/Button';
 
@@ -33,6 +33,7 @@ export const DashboardPage = () => {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [summary, setSummary] = useState(null);
+  const [allPerformance, setAllPerformance] = useState(null);
   const [ownMonth, setOwnMonth] = useState(null);
   const [monthPercent, setMonthPercent] = useState(null);
   const [tradeBars, setTradeBars] = useState([]);
@@ -53,13 +54,14 @@ export const DashboardPage = () => {
 
   const today = todayKey();
   const isStudent = user?.role === 'student';
+  const canViewAllStudentsPerformance = ['admin', 'principal', 'teacher'].includes(user?.role);
   const studentUid = isStudent ? user?.studentId || user?.uid || '' : '';
 
   const load = useCallback(async () => {
     setLoading(true);
     setLoadError('');
     try {
-      const [daySummary, bars, trendData, tb, myMonth, list, instPct] = await Promise.all([
+      const [daySummary, bars, trendData, tb, myMonth, list, instPct, allPerf] = await Promise.all([
         attendanceService.getDaySummary(selected, extraHolidays),
         reportService.getTradeStatsForDate(selected, extraHolidays),
         reportService.getMonthTrend(monthRef, extraHolidays),
@@ -75,7 +77,11 @@ export const DashboardPage = () => {
           }
         })(),
         reportService.getWatchlist(monthRef, extraHolidays, 75, 10),
-        reportService.getInstituteMonthPercent(monthRef, extraHolidays)
+        reportService.getInstituteMonthPercent(monthRef, extraHolidays),
+        // Staff-only aggregate; never fetched for STUDENT callers.
+        canViewAllStudentsPerformance
+          ? reportService.getAllStudentsPerformance(monthRef, extraHolidays)
+          : Promise.resolve(null)
       ]);
 
       setSummary(daySummary);
@@ -85,6 +91,7 @@ export const DashboardPage = () => {
       setOwnMonth(myMonth);
       setWatchlist(list);
       setMonthPercent(instPct);
+      setAllPerformance(allPerf);
 
       if (isStudent) {
         try {
@@ -107,7 +114,7 @@ export const DashboardPage = () => {
     } finally {
       setLoading(false);
     }
-  }, [selected, monthRef, extraHolidays, isStudent, user, today]);
+  }, [selected, monthRef, extraHolidays, isStudent, user, today, canViewAllStudentsPerformance]);
 
   useEffect(() => {
     load();
@@ -352,6 +359,26 @@ export const DashboardPage = () => {
                 <div className="hs-l">Trades</div>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {canViewAllStudentsPerformance && allPerformance && (
+        <div className="card" style={{ padding: '18px 20px', marginTop: 16 }}>
+          <h3 className="section-title">All Students Performance</h3>
+          <p className="section-sub">
+            Combined attendance for {monthLabel(monthRef)} · Sundays, holidays and 1st/3rd Saturdays excluded
+          </p>
+          <div className="grid-kpi" style={{ marginTop: 14 }}>
+            <StatCard label="Total Students" value={allPerformance.totalStudents} sub="All students" />
+            <StatCard label="Total Present" value={allPerformance.totalPresent} accent="#138454" sub="This month" />
+            <StatCard label="Total Absent" value={allPerformance.totalAbsent} accent="#c33e49" sub="This month" />
+            <StatCard
+              label="Overall Attendance Percentage"
+              value={`${allPerformance.percent}%`}
+              accent="#2864dc"
+              sub={`${allPerformance.workingDays} working days`}
+            />
           </div>
         </div>
       )}
