@@ -342,6 +342,28 @@ export const DashboardPage = () => {
             <p>
               {monthLabel(monthRef)} · {tradeBars.length} trades · {allPerformance.totalStudents} students
             </p>
+            <div className="hero-stats" style={{ marginTop: 16 }}>
+              <div className="hero-stat">
+                <div className="hs-v">{allPerformance.totalStudents}</div>
+                <div className="hs-l">Total Students</div>
+              </div>
+              <div className="hero-stat">
+                <div className="hs-v">{allPerformance.totalPresent}</div>
+                <div className="hs-l">Total Present</div>
+              </div>
+              <div className="hero-stat">
+                <div className="hs-v">{allPerformance.totalAbsent}</div>
+                <div className="hs-l">Total Absent</div>
+              </div>
+              <div className="hero-stat">
+                <div className="hs-v">{allPerformance.percent}%</div>
+                <div className="hs-l">Monthly Attendance %</div>
+              </div>
+              <div className="hero-stat">
+                <div className="hs-v">{tradeBars.length}</div>
+                <div className="hs-l">Total Trades</div>
+              </div>
+            </div>
           </div>
         </div>
       )}
