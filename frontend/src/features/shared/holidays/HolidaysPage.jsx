@@ -10,7 +10,7 @@ import { fmtDate, todayKey, addDays, isFixedHoliday } from '../../../utils/dateU
 
 export const HolidaysPage = () => {
   const { can } = useAuth();
-  const { extraHolidays, addHoliday, removeHoliday, clearAll } = useHolidays();
+  const { extraHolidays, bankHolidays, addHoliday, removeHoliday, clearAll } = useHolidays();
   const { push: pushNotification } = useNotifications();
 
   const [date, setDate] = useState('');
@@ -33,6 +33,11 @@ export const HolidaysPage = () => {
     }
     return out;
   }, [today]);
+
+  const upcomingBank = useMemo(
+    () => (bankHolidays || []).filter((h) => h.date >= today).slice(0, 6),
+    [bankHolidays, today]
+  );
 
   const submit = async (e) => {
     e.preventDefault();
@@ -70,8 +75,11 @@ export const HolidaysPage = () => {
       </div>
 
       <div className="note-box" style={{ marginBottom: 16 }}>
-        <strong>Fixed holidays:</strong> 1st and 3rd Saturday of every month. Sundays are weekly off. Extra holidays
-        below are declared by the institute and apply everywhere immediately.
+        <strong>Automatic holidays:</strong> every Sunday (red), the 1st and 3rd Saturday of each month
+        (yellow), and bank holidays from the configured holiday calendar (red) apply without manual entry.
+        Extra college holidays declared below are shown in yellow. When several rules land on the same
+        date, one reason wins (Sunday, then bank holiday, then college holiday, then Saturday) — no
+        duplicates are created.
         <br />
         <strong>Note:</strong> Declarations made on this page are stored only in this browser (session-local) —
         they are not shared institute holidays and do not reach other users&apos; calendars. Shared holiday
@@ -138,7 +146,8 @@ export const HolidaysPage = () => {
                 >
                   <span>
                     <strong style={{ color: 'var(--navy)' }}>{fmtDate(h.date)}</strong>{' '}
-                    <span style={{ color: 'var(--muted)' }}>· {h.title || 'College holiday'}</span>
+                    <span style={{ color: 'var(--muted)' }}>· {h.title || 'College holiday'}</span>{' '}
+                    <span className="pill pill-offday">College holiday</span>
                   </span>
                   {canDelete && (
                     <Button size="sm" variant="danger" onClick={() => removeHoliday(h.date)} aria-label={`Remove holiday ${h.date}`}>
@@ -166,13 +175,44 @@ export const HolidaysPage = () => {
               }}
             >
               <strong style={{ color: 'var(--navy)' }}>{fmtDate(d)}</strong>
-              <span className="pill pill-holiday">Fixed holiday</span>
+              <span className="pill pill-offday">Off day (Saturday)</span>
             </div>
           ))}
           <p style={{ color: 'var(--muted)', fontSize: 12.5, marginTop: 14 }}>
-            Sundays are weekly off and are shown in blue in all calendars.
+            Sundays are weekly off and are shown in red in all calendars. Other Saturdays are working days
+            unless declared as college holidays above.
           </p>
         </div>
+      </div>
+
+      <div className="card" style={{ padding: '20px 22px', marginTop: 16 }}>
+        <h3 className="section-title">Upcoming bank holidays</h3>
+        <p className="section-sub">Automatically identified from the configured holiday calendar · shown in red</p>
+        {upcomingBank.length === 0 ? (
+          <p style={{ color: 'var(--muted)', fontSize: 13 }}>
+            No bank holidays are loaded right now. They are fetched automatically from the configured
+            holiday-calendar source (state-specific dates need the institute&apos;s state code configured
+            at deployment); Sundays, 1st/3rd Saturdays and college holidays still apply.
+          </p>
+        ) : (
+          upcomingBank.map((h) => (
+            <div
+              key={h.date}
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                padding: '9px 2px',
+                borderBottom: '1px solid #f0f3f8',
+                fontSize: 13.5
+              }}
+            >
+              <strong style={{ color: 'var(--navy)' }}>{fmtDate(h.date)}</strong>
+              <span style={{ color: 'var(--muted)' }}>{h.title || 'Bank holiday'}</span>
+              <span className="pill pill-bank-holiday">Bank holiday</span>
+            </div>
+          ))
+        )}
       </div>
 
       <Modal

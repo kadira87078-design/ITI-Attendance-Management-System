@@ -108,7 +108,6 @@ export const tradeService = {
     const payload = {
       code: String(data.code || '').trim().toUpperCase(),
       name: String(data.name || '').trim(),
-      fullName: String(data.fullName || data.name || '').trim(),
       level: String(data.level || 'Foundation').trim(),
       capacity: Number(data.capacity || 50)
     };
@@ -119,7 +118,6 @@ export const tradeService = {
   async updateTrade(code, data) {
     const payload = { tradeId: String(code || '').trim().toUpperCase() };
     if (data.name) payload.name = String(data.name).trim();
-    if (data.fullName) payload.fullName = String(data.fullName).trim();
     if (data.level) payload.level = String(data.level).trim();
     if (data.capacity !== undefined) payload.capacity = Number(data.capacity);
     if (data.status) payload.status = String(data.status).toUpperCase();

@@ -156,6 +156,14 @@ label.field {
   background: #edf1f6;
   color: #69788c;
 }
+.pill-offday {
+  background: #fef9c3;
+  color: #854d0e;
+}
+.pill-bank-holiday {
+  background: #fdecec;
+  color: #b3261e;
+}
 .pill-pending {
   background: #fff4d6;
   color: #9a6a0b;
@@ -734,7 +742,7 @@ table.tbl {
   padding: 4px 0;
 }
 .cal-dow.sun {
-  color: var(--blue);
+  color: #d32f2f;
 }
 .cal-day {
   aspect-ratio: 1;
@@ -762,11 +770,18 @@ table.tbl {
   pointer-events: none;
 }
 .cal-day.sun {
-  color: var(--blue);
+  color: #d32f2f;
+  font-weight: 800;
+}
+.cal-day.bank-holiday {
+  color: #d32f2f;
+  font-weight: 800;
+  background: #fdecec;
 }
 .cal-day.holiday {
-  color: var(--orange);
+  color: #854d0e;
   font-weight: 800;
+  background: #fef9c3;
 }
 .cal-day.present {
   color: #138454;

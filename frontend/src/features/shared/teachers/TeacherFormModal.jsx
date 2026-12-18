@@ -1,0 +1,139 @@
+import { useEffect, useState } from 'react';
+import { Modal } from '../../../components/common/Modal';
+import { Button } from '../../../components/common/Button';
+import { Input, Select } from '../../../components/common/Input';
+import {
+  parseDDMMYYYY,
+  joiningDateDisplay,
+  yearFromCanonicalDate
+} from '../../../utils/dateUtils';
+
+/**
+ * Create/Edit teacher modal shared by the Teachers page (edit only) and
+ * the Assign page (create only). Joining date is entered/displayed as
+ * DD-MM-YYYY and submitted in the backend's canonical YYYY-MM-DD form.
+ * onSubmit(values) must resolve on success (the modal then closes) and
+ * reject/throw on failure (the modal stays open showing the error).
+ */
+export const TeacherFormModal = ({ open, mode = 'create', teacher = null, trades = [], onClose, onSubmit }) => {
+  const editing = mode === 'edit';
+  const [form, setForm] = useState({ name: '', joiningDate: '', tradeId: '', status: 'Active' });
+  const [error, setError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    setForm({
+      name: teacher?.name || '',
+      joiningDate: teacher ? joiningDateDisplay(teacher) : '',
+      tradeId: teacher?.tradeId || '',
+      status: teacher?.status || 'Active'
+    });
+    setError('');
+  }, [open, teacher, mode]);
+
+  const parsedJoiningDate = parseDDMMYYYY(form.joiningDate);
+  const joiningYear = parsedJoiningDate ? yearFromCanonicalDate(parsedJoiningDate) : null;
+
+  const submit = async () => {
+    setError('');
+    if (!form.name.trim()) return setError('Full name is required.');
+    if (!editing && !form.tradeId) {
+      return setError('Trade is required to generate the teacher Login ID (TRADE@JOINING_YEAR).');
+    }
+    if (!editing && !parsedJoiningDate) {
+      return setError('A valid joining date (DD-MM-YYYY, e.g. 15-07-2022) is required to generate the teacher Login ID.');
+    }
+    if (editing && form.joiningDate.trim() && !parsedJoiningDate) {
+      return setError('Joining date must be a valid date in DD-MM-YYYY format (e.g. 15-07-2022).');
+    }
+    setSubmitting(true);
+    try {
+      await onSubmit({
+        name: form.name.trim(),
+        joiningDate: parsedJoiningDate || '',
+        tradeId: form.tradeId,
+        status: form.status
+      });
+      onClose?.();
+    } catch (err) {
+      setError(err.message || 'Could not save the teacher.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      onClose={() => !submitting && onClose?.()}
+      title={editing ? 'Edit teacher' : 'Add Teacher'}
+      footer={
+        <>
+          <Button onClick={() => onClose?.()} disabled={submitting}>Cancel</Button>
+          <Button variant="primary" onClick={submit} disabled={submitting}>
+            {submitting ? 'Saving…' : editing ? 'Save changes' : 'Create teacher'}
+          </Button>
+        </>
+      }
+    >
+      {error && (
+        <div className="error-banner" role="alert">
+          {error}
+        </div>
+      )}
+      <Input
+        label="Full name"
+        name="name"
+        value={form.name}
+        disabled={editing}
+        onChange={(e) => setForm({ ...form, name: e.target.value })}
+        placeholder="Teacher name"
+      />
+      <Input
+        label="Joining date (DD-MM-YYYY)"
+        name="joiningDate"
+        value={form.joiningDate}
+        onChange={(e) => setForm({ ...form, joiningDate: e.target.value })}
+        placeholder="e.g. 15-07-2022"
+        autoComplete="off"
+      />
+      {form.tradeId && joiningYear && (
+        <p style={{ color: 'var(--muted)', fontSize: 12.5, margin: '0 0 10px' }}>
+          Login ID will be <strong>{`${form.tradeId.toUpperCase()}@${joiningYear}`}</strong> ·
+          initial password policy: <strong>teacher</strong>
+        </p>
+      )}
+      <div className="form-row">
+        <Select
+          label="Primary trade"
+          name="tradeId"
+          value={form.tradeId}
+          onChange={(e) => setForm({ ...form, tradeId: e.target.value })}
+        >
+          <option value="">No trade</option>
+          {trades.map((trade) => (
+            <option key={trade.code} value={trade.code}>
+              {trade.code} — {trade.name}
+            </option>
+          ))}
+        </Select>
+        <Select label="Status" name="status" value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })}>
+          <option>Active</option>
+          <option>Inactive</option>
+          <option>Suspended</option>
+        </Select>
+      </div>
+      {editing ? (
+        <p style={{ color: 'var(--muted)', fontSize: 12.5, margin: 0 }}>
+          Use the Assign page to manage this teacher&apos;s trade assignments.
+        </p>
+      ) : (
+        <p style={{ color: 'var(--muted)', fontSize: 12.5, margin: 0 }}>
+          Login ID is generated as TRADE@JOINING_YEAR (year taken from the joining date) with initial
+          password policy “teacher”. One Login ID per trade + joining year — duplicates are rejected.
+        </p>
+      )}
+    </Modal>
+  );
+};

@@ -42,7 +42,7 @@ describe('permission matrix', () => {
     }
     for (const permission of [
       'student.create', 'student.edit', 'teacher.create', 'trade.create',
-      'principal.manage', 'account.create', 'password.reset', 'assignment.manage',
+      'principal.manage', 'account.create', 'password.reset', 'assign.manage',
       'audit.view', 'database.view',
     ]) {
       assert.equal(canDo('principal', permission), false, permission);
@@ -72,12 +72,22 @@ describe('permission matrix', () => {
     assert.equal(canDo('student', 'request.approve'), false);
   });
 
-  it('permanent trade/batch deletion is ADMIN-only', () => {
+  it('permanent trade deletion is ADMIN-only', () => {
     assert.equal(canDo('admin', 'trade.permanentDelete'), true);
-    assert.equal(canDo('admin', 'batch.permanentDelete'), true);
     for (const role of ['principal', 'teacher', 'student']) {
       assert.equal(canDo(role, 'trade.permanentDelete'), false, role);
-      assert.equal(canDo(role, 'batch.permanentDelete'), false, role);
+    }
+  });
+
+  it('batch functionality is fully removed from permissions', () => {
+    for (const permission of [
+      'batch.view', 'batch.create', 'batch.edit', 'batch.delete',
+      'batch.assign', 'batch.permanentDelete', 'student.export',
+    ]) {
+      assert.equal(canDo('admin', permission), false, permission);
+      assert.equal(canDo('principal', permission), false, permission);
+      assert.equal(canDo('teacher', permission), false, permission);
+      assert.equal(canDo('student', permission), false, permission);
     }
   });
 

@@ -141,16 +141,10 @@ export const createStudent = onCall<CreateStudentRequest>(
 
     const normalizedName = name.trim();
 
-    // Trade+Batch are an all-or-nothing pair (both = assigned, neither =
-    // unassigned student with tradeId/batchId stored as "").
+    // Trade and Batch are independent optional scopes: a student may have
+    // only a trade, only a batch (legacy), or neither (unassigned).
     const hasTrade = typeof tradeId === "string" && tradeId.trim().length > 0;
     const hasBatch = typeof batchId === "string" && batchId.trim().length > 0;
-    if (hasTrade !== hasBatch) {
-      throw new HttpsError(
-        "invalid-argument",
-        "Trade and Batch must be provided together, or neither for an unassigned student.",
-      );
-    }
 
     if (!rollNumber || typeof rollNumber !== "string" || rollNumber.trim().length === 0) {
       throw new HttpsError("invalid-argument", "Roll number is required.");

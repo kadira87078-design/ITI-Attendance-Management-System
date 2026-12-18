@@ -1,15 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Plus, Pencil, KeyRound } from 'lucide-react';
+import { Pencil, KeyRound } from 'lucide-react';
 import { useAuth } from '../../../app/providers/AuthProvider';
 import { callFunction } from '../../../services/api';
 import { DataTable } from '../../../components/common/DataTable';
 import { StatusPill } from '../../../components/common/StatusPill';
-import { Modal } from '../../../components/common/Modal';
-import { Button } from '../../../components/common/Button';
-import { Input, Select } from '../../../components/common/Input';
 import { Loader } from '../../../components/common/Loader';
-
-const emptyForm = { name: '', email: '', password: '', confirmPassword: '', status: 'ACTIVE' };
+import { PrincipalFormModal } from './PrincipalFormModal';
 
 export const PrincipalsPage = () => {
   const { can } = useAuth();
@@ -18,10 +14,7 @@ export const PrincipalsPage = () => {
   const [loadError, setLoadError] = useState('');
   const [notice, setNotice] = useState('');
   const [showForm, setShowForm] = useState(false);
-  const [editing, setEditing] = useState(null);
-  const [form, setForm] = useState(emptyForm);
-  const [error, setError] = useState('');
-  const [submitting, setSubmitting] = useState(false);
+  const [editingPrincipal, setEditingPrincipal] = useState(null);
 
   const canManage = can('principal.manage');
 
@@ -42,63 +35,20 @@ export const PrincipalsPage = () => {
     load();
   }, [load]);
 
-  const openCreate = () => {
-    setEditing(null);
-    setForm(emptyForm);
-    setError('');
-    setShowForm(true);
-  };
-
   const openEdit = (principal) => {
-    setEditing(principal.uid);
-    setForm({
-      name: principal.name || '',
-      email: principal.email || '',
-      password: '',
-      confirmPassword: '',
-      status: principal.status || 'ACTIVE'
-    });
-    setError('');
+    setEditingPrincipal(principal);
     setShowForm(true);
   };
 
-  const submit = async () => {
-    setError('');
+  const submitPrincipal = async (values) => {
     setNotice('');
-    if (!form.name.trim()) return setError('Full name is required.');
-    if (!editing) {
-      if (!form.email.trim()) return setError('Email (Login ID) is required.');
-      if (!form.password || form.password.length < 12) {
-        return setError('Password must be at least 12 characters.');
-      }
-      if (form.password !== form.confirmPassword) return setError('Passwords do not match.');
-    }
-    setSubmitting(true);
-    try {
-      if (editing) {
-        await callFunction('updatePrincipal', {
-          principalUid: editing,
-          name: form.name.trim(),
-          status: form.status
-        });
-        setNotice('Principal updated.');
-      } else {
-        await callFunction('createPrincipal', {
-          name: form.name.trim(),
-          email: form.email.trim(),
-          password: form.password,
-          confirmPassword: form.confirmPassword,
-          status: form.status
-        });
-        setNotice('Principal account created. Share the Login ID and password securely.');
-      }
-      setShowForm(false);
-      load();
-    } catch (err) {
-      setError(err.message || 'Could not save principal.');
-    } finally {
-      setSubmitting(false);
-    }
+    await callFunction('updatePrincipal', {
+      principalUid: editingPrincipal.uid,
+      name: values.name,
+      status: values.status
+    });
+    setNotice('Principal updated.');
+    load();
   };
 
   const resetPassword = async (principal) => {
@@ -156,13 +106,8 @@ export const PrincipalsPage = () => {
       <div className="page-head" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 12 }}>
         <div>
           <h1>Principals</h1>
-          <p>Read-only management accounts · {principals.length} principal(s)</p>
+          <p>Read-only management accounts · {principals.length} principal(s) · Add principals from the Assign page</p>
         </div>
-        {canManage && (
-          <Button variant="primary" onClick={openCreate}>
-            <Plus size={15} /> Add Principal
-          </Button>
-        )}
       </div>
 
       {notice && (
@@ -186,36 +131,13 @@ export const PrincipalsPage = () => {
         )}
       </div>
 
-      <Modal
+      <PrincipalFormModal
         open={showForm}
-        onClose={() => !submitting && setShowForm(false)}
-        title={editing ? 'Edit Principal' : 'Add Principal'}
-        footer={
-          <>
-            <Button onClick={() => setShowForm(false)} disabled={submitting}>Cancel</Button>
-            <Button variant="primary" onClick={submit} disabled={submitting}>
-              {submitting ? 'Saving…' : editing ? 'Save changes' : 'Create Principal'}
-            </Button>
-          </>
-        }
-      >
-        {error && <div className="error-banner" role="alert">{error}</div>}
-        <Input label="Full name" name="name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Principal name" />
-        {!editing && (
-          <>
-            <Input label="Email (Login ID)" name="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} placeholder="principal@institute.edu" />
-            <div className="form-row">
-              <Input label="Password (min. 12 characters)" name="password" type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
-              <Input label="Confirm password" name="confirmPassword" type="password" value={form.confirmPassword} onChange={(e) => setForm({ ...form, confirmPassword: e.target.value })} />
-            </div>
-          </>
-        )}
-        <Select label="Account status" name="status" value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })}>
-          <option value="ACTIVE">Active</option>
-          <option value="INACTIVE">Inactive</option>
-          <option value="SUSPENDED">Suspended</option>
-        </Select>
-      </Modal>
+        mode="edit"
+        principal={editingPrincipal}
+        onClose={() => setShowForm(false)}
+        onSubmit={submitPrincipal}
+      />
     </div>
   );
 };

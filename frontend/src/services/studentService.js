@@ -1,6 +1,5 @@
 import { callFunction, fromBackendStatus, toBackendStatus } from './api';
 import { fetchAllPages } from './studentPaging';
-import { BACKEND_API_URL } from '../firebase/config';
 import { authService } from '../features/auth/services/authService';
 
 export const mapStudent = (student) => ({
@@ -20,8 +19,6 @@ export const mapStudent = (student) => ({
   rollNumber: student.rollNumber || '',
   tradeId: student.tradeId || '',
   tradeCode: student.tradeId || '',
-  batchId: student.batchId || '',
-  batch: student.batchId || '',
   status: fromBackendStatus(student.status),
   backendStatus: student.status,
   deviceUserId: student.deviceUserId || '',
@@ -39,7 +36,7 @@ export const studentService = {
   async getStudents(filters = {}) {
     // Explicit paging from the caller is honored as a single page; otherwise
     // fetch EVERY page (backend default page is only 50) so rosters of
-    // 400+ students are never silently truncated. Filters (trade/batch/
+    // 400+ students are never silently truncated. Filters (trade/
     // status) and backend role scoping are preserved on each request.
     if (Number.isInteger(filters.page) || Number.isInteger(filters.pageSize)) {
       const data = await callFunction('listStudents', filters);
@@ -73,7 +70,6 @@ export const studentService = {
     const payload = {
       name: clean(data.name),
       tradeId: clean(data.tradeId),
-      batchId: clean(data.batchId),
       rollNumber: rollUpper,
       email: useSynthetic ? `${rollUpper}${tradeUpper}@lmit.edu` : clean(data.email),
       username: clean(data.username).toLowerCase(),
@@ -112,7 +108,6 @@ export const studentService = {
   async updateStudent(id, data) {
     const payload = { studentUid: id };
     if (data.tradeId) payload.tradeId = clean(data.tradeId);
-    if (data.batchId) payload.batchId = clean(data.batchId);
     if (data.rollNumber) payload.rollNumber = clean(data.rollNumber).toUpperCase();
     if (data.status) payload.status = toBackendStatus(data.status);
     if (data.deviceUserId !== undefined) payload.deviceUserId = clean(data.deviceUserId);
@@ -156,8 +151,8 @@ export const studentService = {
   },
 
   // Manual trade assignment for an unassigned student (ADMIN only).
-  async assignStudentToTrade(id, tradeId, batchId) {
-    return callFunction('assignStudentToTrade', { studentUid: id, tradeId, batchId });
+  async assignStudentToTrade(id, tradeId) {
+    return callFunction('assignStudentToTrade', { studentUid: id, tradeId });
   },
 
   // Return an assigned student to the unassigned section (ADMIN only).
@@ -166,30 +161,12 @@ export const studentService = {
   },
 
   // Bulk roll-range assignment preview/confirm (ADMIN only).
-  async previewBulkAssignByRollRange({ tradeId, batchId, startRoll, endRoll }) {
-    return callFunction('previewBulkAssignByRollRange', { tradeId, batchId, startRoll, endRoll });
+  async previewBulkAssignByRollRange({ tradeId, startRoll, endRoll }) {
+    return callFunction('previewBulkAssignByRollRange', { tradeId, startRoll, endRoll });
   },
 
-  async assignStudentsByRollRange({ tradeId, batchId, startRoll, endRoll }) {
-    return callFunction('assignStudentsByRollRange', { tradeId, batchId, startRoll, endRoll });
-  },
-
-  // Bulk import provisions Auth accounts, so it can only run through the
-  // trusted backend (same transport as other privileged operations).
-  // `students` rows are pre-validated by the import UI; the backend
-  // re-validates everything and returns per-row results.
-  async importStudents(students, mode = 'create') {
-    if (!BACKEND_API_URL) {
-      const err = new Error(
-        'Bulk import requires the trusted backend service. Configure VITE_BACKEND_API_URL.'
-      );
-      err.code = 'failed-precondition';
-      throw err;
-    }
-    return callFunction('importStudents', {
-      students,
-      ...(mode === 'upsert' ? { mode } : {}),
-    });
+  async assignStudentsByRollRange({ tradeId, startRoll, endRoll }) {
+    return callFunction('assignStudentsByRollRange', { tradeId, startRoll, endRoll });
   },
 
   // Teacher-to-Principal student addition workflow (trusted backend).
@@ -208,7 +185,6 @@ export const studentService = {
       studentName: clean(data.studentName),
       studentRollNumber: clean(data.studentRollNumber).toUpperCase(),
       tradeId: clean(data.tradeId),
-      batchId: clean(data.batchId),
       ...(data.teacherUid ? { teacherUid: clean(data.teacherUid) } : {}),
       ...(data.username ? { username: clean(data.username).toLowerCase() } : {}),
       ...(data.phone ? { phone: clean(data.phone) } : {}),

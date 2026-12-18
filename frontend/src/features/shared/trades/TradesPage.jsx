@@ -35,7 +35,6 @@ const iconFor = (code) => {
 const emptyForm = {
   code: '',
   name: '',
-  fullName: '',
   level: 'SR',
   capacity: 50,
   status: 'Active'
@@ -43,7 +42,7 @@ const emptyForm = {
 
 export const TradesPage = () => {
   const { user, can } = useAuth();
-  const { extraHolidays } = useHolidays();
+  const { allHolidays: extraHolidays } = useHolidays();
   const navigate = useNavigate();
   const [trades, setTrades] = useState([]);
   const [stats, setStats] = useState({});
@@ -148,7 +147,6 @@ export const TradesPage = () => {
     setForm({
       code: trade.code,
       name: trade.tradeName || trade.name,
-      fullName: trade.fullName || trade.name,
       level: trade.level || 'SR',
       capacity: trade.capacity || 50,
       status: trade.status || 'Active'
@@ -442,13 +440,6 @@ export const TradesPage = () => {
             <option value="Foundation">Foundation</option>
           </Select>
         </div>
-        <Input
-          label="Full name"
-          name="fullName"
-          value={form.fullName}
-          onChange={(e) => setForm({ ...form, fullName: e.target.value })}
-          placeholder="Display name shown on trade cards"
-        />
         <div className="form-row">
           <Input
             label="Capacity"
@@ -508,7 +499,7 @@ export const TradesPage = () => {
       >
         <p style={{ margin: '0 0 12px' }}>
           This permanently deletes the trade <strong>{permanentTarget?.code}</strong> ({permanentTarget?.name}).
-          This cannot be undone. If any student, teacher, batch, assignment, request, or historical
+          This cannot be undone. If any student, teacher, assignment, request, or historical
           attendance record still references this trade, deletion will be blocked — deactivate the trade
           instead. Historical attendance is never deleted.
         </p>

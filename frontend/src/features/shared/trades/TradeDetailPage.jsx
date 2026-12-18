@@ -1,10 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, Download, Pencil, Trash2 } from 'lucide-react';
 import { useAuth } from '../../../app/providers/AuthProvider';
 import { useHolidays } from '../../../contexts/HolidayContext';
 import { attendanceService } from '../../../services/attendanceService';
-import { batchService } from '../../../services/batchService';
 import { tradeService } from '../../../services/tradeService';
 import { studentService } from '../../../services/studentService';
 import { DataTable } from '../../../components/common/DataTable';
@@ -15,17 +14,15 @@ import { Modal } from '../../../components/common/Modal';
 import { Input, Select } from '../../../components/common/Input';
 import { Loader } from '../../../components/common/Loader';
 import { todayKey, fmtDate } from '../../../utils/dateUtils';
-import { downloadCsv, INSTITUTE } from '../../../utils/csv';
 import { downloadTradeCredentials } from '../../../services/credentialExport';
 
 export const TradeDetailPage = () => {
   const { code } = useParams();
   const { user, can } = useAuth();
-  const { extraHolidays } = useHolidays();
+  const { allHolidays: extraHolidays } = useHolidays();
   const navigate = useNavigate();
 
   const [trade, setTrade] = useState(null);
-  const [batches, setBatches] = useState([]);
   const [rows, setRows] = useState([]);
   const [date, setDate] = useState(todayKey());
   const [loading, setLoading] = useState(true);
@@ -35,7 +32,7 @@ export const TradeDetailPage = () => {
   const [credBusy, setCredBusy] = useState('');
   const [trades, setTrades] = useState([]);
   const [editTarget, setEditTarget] = useState(null);
-  const [editForm, setEditForm] = useState({ name: '', rollNumber: '', tradeId: '', batchId: '' });
+  const [editForm, setEditForm] = useState({ name: '', rollNumber: '', tradeId: '' });
   const [editError, setEditError] = useState('');
   const [editBusy, setEditBusy] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null);
@@ -63,13 +60,11 @@ export const TradeDetailPage = () => {
       }
       setTrade(found);
 
-      const [all, batchList, tradeList] = await Promise.all([
+      const [all, tradeList] = await Promise.all([
         attendanceService.getAttendanceForDate(date, extraHolidays),
-        user?.role === 'student' ? Promise.resolve([]) : batchService.getBatches(),
         tradeService.getTrades()
       ]);
       setRows(all.filter((row) => row.tradeId === found.code));
-      setBatches(batchList);
       setTrades(tradeList);
     } catch (err) {
       if (err.code === 'permission-denied' || err.code === 'not-found') {
@@ -86,23 +81,9 @@ export const TradeDetailPage = () => {
     load();
   }, [load]);
 
-  const batchById = useMemo(() => new Map(batches.map((batch) => [batch.id, batch])), [batches]);
-
   const present = rows.filter((row) => row.status === 'Present').length;
   const absent = rows.filter((row) => row.status === 'Absent').length;
   const late = rows.filter((row) => row.status === 'Late').length;
-
-  const exportCsv = () => {
-    const header = [INSTITUTE, '', `Trade attendance — ${trade?.code}`, `Date: ${date}`, ''];
-    const cols = ['Name', 'Roll Number', 'Batch', 'Status'];
-    const body = rows.map((row) => [
-      row.name,
-      row.rollNumber,
-      batchById.get(row.batchId)?.name || row.batchId,
-      row.status
-    ]);
-    downloadCsv(`trade-${code}-${date}.csv`, [...header, cols, ...body]);
-  };
 
   const onDownloadCredentials = async (kind) => {
     setCredBusy(kind);
@@ -139,21 +120,13 @@ export const TradeDetailPage = () => {
     setEditForm({
       name: row.name || '',
       rollNumber: row.rollNumber || '',
-      tradeId: row.tradeId || '',
-      batchId: row.batchId || '',
+      tradeId: row.tradeId || ''
     });
     setEditError('');
   };
 
   const changeEditTrade = (tradeId) => {
-    setEditForm((current) => {
-      if (!tradeId) return { ...current, tradeId: '', batchId: '' };
-      const selected = batches.find(
-        (batch) => batch.id === current.batchId && (!batch.tradeId || batch.tradeId === tradeId),
-      );
-      const fallback = batches.find((batch) => !batch.tradeId || batch.tradeId === tradeId);
-      return { ...current, tradeId, batchId: selected?.id || fallback?.id || '' };
-    });
+    setEditForm((current) => ({ ...current, tradeId }));
   };
 
   const submitEdit = async () => {
@@ -163,8 +136,8 @@ export const TradeDetailPage = () => {
     if (!/^[0-9]+$/.test(editForm.rollNumber.trim())) {
       return setEditError('Roll Number must contain digits only (0–9).');
     }
-    if (!editForm.tradeId || !editForm.batchId) {
-      return setEditError('Select both Trade and Batch. Removing a student from a trade is done from the Student Section.');
+    if (!editForm.tradeId) {
+      return setEditError('Select a Trade. Removing a student from a trade is done from the Student Section.');
     }
     setEditBusy(true);
     setEditError('');
@@ -172,8 +145,7 @@ export const TradeDetailPage = () => {
       const result = await studentService.updateStudent(editTarget.uid, {
         name: editForm.name.trim(),
         rollNumber: editForm.rollNumber.trim(),
-        tradeId: editForm.tradeId,
-        batchId: editForm.batchId,
+        tradeId: editForm.tradeId
       });
       setCredNotice(result.notice || 'Student updated.');
       setEditTarget(null);
@@ -210,11 +182,6 @@ export const TradeDetailPage = () => {
     },
     { key: 'rollNumber', label: 'Roll number', sortable: true },
     { key: 'loginId', label: 'LOGIN ID', sortable: true, render: (row) => row.loginId || '—' },
-    {
-      key: 'batchId',
-      label: 'Batch',
-      render: (row) => batchById.get(row.batchId)?.name || row.batchId || '—'
-    },
     {
       key: 'status',
       label: 'Attendance',
@@ -294,11 +261,6 @@ export const TradeDetailPage = () => {
               style={{ width: 170 }}
             />
           </div>
-          {can('student.export') && (
-            <Button onClick={exportCsv}>
-              <Download size={15} /> Export CSV
-            </Button>
-          )}
           {can('credentials.export') && (
             <Button onClick={() => onDownloadCredentials('student')} disabled={credBusy === 'student'}>
               <Download size={15} /> Student credentials
@@ -368,15 +330,9 @@ export const TradeDetailPage = () => {
               <option key={t.code} value={t.code}>{t.code} — {t.name}</option>
             ))}
           </Select>
-          <Select label="Batch" name="editBatch" value={editForm.batchId} disabled={!editForm.tradeId} onChange={(e) => setEditForm({ ...editForm, batchId: e.target.value })}>
-            <option value="">{editForm.tradeId ? 'Select batch' : 'Select trade first'}</option>
-            {batches.filter((b) => !editForm.tradeId || !b.tradeId || b.tradeId === editForm.tradeId).map((b) => (
-              <option key={b.id} value={b.id}>{b.name}</option>
-            ))}
-          </Select>
         </div>
         <p style={{ color: 'var(--muted)', fontSize: 12.5, margin: 0 }}>
-          Changing Trade/Batch transfers this student. Their Login ID updates to the new
+          Changing Trade transfers this student. Their Login ID updates to the new
           Roll+Trade format; attendance history is preserved. To make a student unassigned,
           use Remove from Trade in the Student Section.
         </p>
@@ -407,7 +363,6 @@ export const TradeDetailPage = () => {
           <div className="kv"><div className="k">Roll number</div><div className="v">{deleteTarget?.rollNumber || '—'}</div></div>
           <div className="kv"><div className="k">Login ID</div><div className="v">{deleteTarget?.loginId || '—'}</div></div>
           <div className="kv"><div className="k">Trade</div><div className="v">{deleteTarget?.tradeId || '—'}</div></div>
-          <div className="kv"><div className="k">Batch</div><div className="v">{batchById.get(deleteTarget?.batchId)?.name || deleteTarget?.batchId || '—'}</div></div>
         </div>
       </Modal>
     </div>

@@ -1,14 +1,16 @@
-import { createContext, useContext, useCallback, useEffect, useState } from 'react';
-import { holidayService, loadExtraHolidays } from '../services/holidayService';
-import { isFixedHoliday, isSunday } from '../utils/dateUtils';
+import { createContext, useContext, useCallback, useEffect, useMemo, useState } from 'react';
+import { holidayService, loadExtraHolidays, getBankHolidays } from '../services/holidayService';
+import { classifyDayOff } from '../utils/dateUtils';
 
 const HolidayContext = createContext(null);
 
 export const HolidayProvider = ({ children }) => {
   const [extraHolidays, setExtraHolidays] = useState(() => loadExtraHolidays());
+  const [bankHolidays, setBankHolidays] = useState([]);
 
   useEffect(() => {
     holidayService.getExtraHolidays().then(setExtraHolidays);
+    getBankHolidays().then(setBankHolidays);
   }, []);
 
   const addHoliday = useCallback(async (date, title = 'College holiday') => {
@@ -34,24 +36,55 @@ export const HolidayProvider = ({ children }) => {
     [extraHolidays]
   );
 
-  const isHoliday = useCallback((key) => isFixedHoliday(key) || isExtra(key), [isExtra]);
-
-  const isOffDay = useCallback((key) => isHoliday(key) || isSunday(key), [isHoliday]);
-
-  const holidayTitle = useCallback(
-    (key) => {
-      const found = extraHolidays.find((h) => h.date === key);
-      if (found) return found.title;
-      if (isFixedHoliday(key)) return 'Fixed holiday (Saturday)';
-      if (isSunday(key)) return 'Weekly off (Sunday)';
-      return '';
-    },
-    [extraHolidays]
+  // One winning classification per date (Sunday > Bank > College >
+  // 1st/3rd Saturday), shared by calendars and attendance calculations.
+  const holidayInfo = useCallback(
+    (key) => classifyDayOff(key, { collegeHolidays: extraHolidays, bankHolidays }),
+    [extraHolidays, bankHolidays]
   );
+
+  const isHoliday = useCallback(
+    (key) => {
+      const kind = holidayInfo(key).kind;
+      return kind === 'college-holiday' || kind === 'bank-holiday' || kind === 'saturday-off';
+    },
+    [holidayInfo]
+  );
+
+  const isOffDay = useCallback((key) => holidayInfo(key).isOff, [holidayInfo]);
+
+  const holidayTitle = useCallback((key) => holidayInfo(key).title, [holidayInfo]);
+
+  // Manual + bank entries merged (de-duplicated by date) for passing into
+  // attendance/report services, which recognise any listed date as off.
+  const allHolidays = useMemo(() => {
+    const byDate = new Map();
+    for (const h of extraHolidays) {
+      if (h?.date) byDate.set(h.date, { date: h.date, title: h.title || 'College holiday' });
+    }
+    for (const h of bankHolidays) {
+      if (h?.date && !byDate.has(h.date)) {
+        byDate.set(h.date, { date: h.date, title: h.title || 'Bank holiday' });
+      }
+    }
+    return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
+  }, [extraHolidays, bankHolidays]);
 
   return (
     <HolidayContext.Provider
-      value={{ extraHolidays, addHoliday, removeHoliday, clearAll, isHoliday, isExtra, isOffDay, holidayTitle }}
+      value={{
+        extraHolidays,
+        bankHolidays,
+        allHolidays,
+        addHoliday,
+        removeHoliday,
+        clearAll,
+        isHoliday,
+        isExtra,
+        isOffDay,
+        holidayTitle,
+        holidayInfo
+      }}
     >
       {children}
     </HolidayContext.Provider>

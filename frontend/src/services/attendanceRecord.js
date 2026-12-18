@@ -121,10 +121,6 @@ export const normalizeAttendanceRecord = (record = {}) => {
     subjectId: record.subjectId || '',
     rollNumber: record.rollNumber || '',
     tradeId: record.tradeId || '',
-    batchId:
-      record.batchId !== undefined && record.batchId !== null
-        ? record.batchId
-        : record.classGroupId ?? null,
     inTime,
     outTime,
     inLabel: inTime || '—',

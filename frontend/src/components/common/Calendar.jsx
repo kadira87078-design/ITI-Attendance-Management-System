@@ -21,6 +21,7 @@ export const Calendar = ({
   onMonthChange,
   getDayClass,
   isHoliday,
+  holidayInfo,
   showLegend = true,
   daySummary
 }) => {
@@ -64,12 +65,19 @@ export const Calendar = ({
         ))}
         {monthDays.map((day) => {
           const future = isFutureDate(day);
-          const sun = isSunday(day);
-          const hol = isHoliday ? isHoliday(day) : false;
+          const info = holidayInfo ? holidayInfo(day) : null;
+          const sun = info ? info.kind === 'sunday' : isSunday(day);
+          const bank = info ? info.kind === 'bank-holiday' : false;
+          const hol = info
+            ? info.kind === 'college-holiday' || info.kind === 'saturday-off'
+            : isHoliday
+              ? isHoliday(day)
+              : false;
           const extraClass = getDayClass ? getDayClass(day) : '';
           const classes = [
             'cal-day',
             sun ? 'sun' : '',
+            bank ? 'bank-holiday' : '',
             hol ? 'holiday' : '',
             day === today ? 'today' : '',
             selected === day ? 'selected' : '',
@@ -98,12 +106,15 @@ export const Calendar = ({
             <i className="lg-dot" style={{ background: 'var(--blue)' }} /> Today
           </span>
           <span>
-            <i className="lg-dot" style={{ background: '#fff1e6', border: '1px solid #f0c9a8' }} /> Holiday
+            <i className="lg-dot" style={{ background: '#fef9c3', border: '1px solid #eab308' }} /> Holiday
+          </span>
+          <span>
+            <i className="lg-dot" style={{ background: '#fdecec', border: '1px solid #f3b3b3' }} /> Bank holiday
           </span>
           <span>
             <i className="lg-dot" style={{ background: '#dde8fd' }} /> Selected
           </span>
-          <span style={{ color: 'var(--blue)', fontWeight: 700 }}>Sunday</span>
+          <span style={{ color: '#d32f2f', fontWeight: 700 }}>Sunday</span>
         </div>
       )}
       {daySummary}

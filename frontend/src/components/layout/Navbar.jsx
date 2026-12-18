@@ -12,8 +12,7 @@ const CRUMBS = {
   '/trades': 'Trades',
   '/holidays': 'Holidays',
   '/teachers': 'Teachers',
-  '/batches': 'Batches',
-  '/assignments': 'Teacher Assignments',
+  '/assign': 'Assign',
   '/requests': 'Requests',
   '/profile': 'My Profile'
 };

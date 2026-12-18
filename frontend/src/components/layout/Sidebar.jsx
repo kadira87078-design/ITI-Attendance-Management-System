@@ -6,7 +6,6 @@ import {
   CalendarDays,
   UserCog,
   UserRoundCheck,
-  Layers,
   FileText,
   UserRound,
   ShieldCheck
@@ -20,8 +19,7 @@ export const MENU_ITEMS = [
   { key: 'holidays', label: 'Holidays', to: '/holidays', icon: CalendarDays, roles: ['admin', 'principal', 'teacher', 'student'] },
   { key: 'teachers', label: 'Teachers', to: '/teachers', icon: UserCog, roles: ['admin', 'principal'] },
   { key: 'principals', label: 'Principals', to: '/principals', icon: ShieldCheck, roles: ['admin'] },
-  { key: 'batches', label: 'Batches', to: '/batches', icon: Layers, roles: ['admin', 'principal', 'teacher'] },
-  { key: 'assignments', label: 'Assignments', to: '/assignments', icon: UserRoundCheck, roles: ['admin', 'principal'] },
+  { key: 'assign', label: 'Assign', to: '/assign', icon: UserRoundCheck, roles: ['admin', 'principal'] },
   { key: 'requests', label: 'Requests', to: '/requests', icon: FileText, roles: ['principal', 'teacher', 'student'] },
   { key: 'profile', label: 'My Profile', to: '/profile', icon: UserRound, roles: ['admin', 'principal', 'teacher', 'student'] }
 ];

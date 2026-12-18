@@ -71,7 +71,7 @@ describe('normalizeAttendanceRecord', () => {
     assert.equal(row.backendStatus, 'PRESENT');
     assert.equal(row.rollNumber, 'ITI2024001');
     assert.equal(row.tradeId, 'RACS');
-    assert.equal(row.batchId, 'BATCH-1');
+    assert.equal('batchId' in row, false);
   });
 
   it('preserves a null check-out as an em dash label', () => {

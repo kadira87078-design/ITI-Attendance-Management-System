@@ -12,9 +12,8 @@ import { getSessionRole, getSessionUid } from '../firebase/session';
 import { normalizeAttendanceRecord, summarizeDayTimes } from './attendanceRecord';
 import {
   addDays,
+  classifyDayOff,
   eachDayOfMonth,
-  isFixedHoliday,
-  isSunday,
   monthKey,
   todayKey
 } from '../utils/dateUtils';
@@ -24,8 +23,12 @@ import { studentService } from './studentService';
 export const isExtraHoliday = (key, extraHolidays = []) =>
   extraHolidays.some((h) => (typeof h === 'string' ? h : h.date) === key);
 
-export const isOffDay = (key, extraHolidays = []) =>
-  isSunday(key) || isFixedHoliday(key) || isExtraHoliday(key, extraHolidays);
+// Sundays, bank holidays, manual college holidays and 1st/3rd Saturdays
+// are all off days, via the shared classifyDayOff priority rules. Callers
+// may pass the merged manual+bank list (HolidayContext.allHolidays) as
+// extraHolidays, or pass bankHolidays separately.
+export const isOffDay = (key, extraHolidays = [], bankHolidays = []) =>
+  classifyDayOff(key, { collegeHolidays: extraHolidays, bankHolidays }).isOff;
 
 const STATUS_PRIORITY = { Present: 3, Late: 2, Absent: 1 };
 

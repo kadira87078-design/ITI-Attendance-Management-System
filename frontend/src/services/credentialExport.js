@@ -13,12 +13,12 @@ export async function downloadTradeCredentials(kind, tradeCode) {
   const XLSX = await import('xlsx');
   const isTeacher = kind === 'teacher';
   const headers = isTeacher
-    ? ['Teacher Name', 'Teacher ID', 'Trade', 'Batch', 'Login ID', 'Initial Password']
-    : ['Student Name', 'Roll Number', 'Trade', 'Batch', 'Login ID', 'Initial Password'];
+    ? ['Teacher Name', 'Teacher ID', 'Trade', 'Login ID', 'Initial Password']
+    : ['Student Name', 'Roll Number', 'Trade', 'Login ID', 'Initial Password'];
   const body = rows.map((r) =>
     isTeacher
-      ? [r.teacherName || '', r.teacherId || '', r.trade || '', r.batch || '', r.loginId || '', r.passwordPolicy || '']
-      : [r.studentName || '', r.rollNumber || '', r.trade || '', r.batch || '', r.loginId || '', r.passwordPolicy || '']
+      ? [r.teacherName || '', r.teacherId || '', r.trade || '', r.loginId || '', r.passwordPolicy || '']
+      : [r.studentName || '', r.rollNumber || '', r.trade || '', r.loginId || '', r.passwordPolicy || '']
   );
   const sheet = XLSX.utils.aoa_to_sheet([headers, ...body]);
   const workbook = XLSX.utils.book_new();

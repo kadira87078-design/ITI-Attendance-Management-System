@@ -16,7 +16,6 @@ export const assignmentService = {
           id: docSnap.id,
           teacherUid: data.teacherUid || '',
           tradeId: data.tradeId || '',
-          batchId: data.batchId || '',
           createdAt: data.createdAt?.toDate?.()?.toISOString?.() || null
         };
       });
@@ -29,14 +28,9 @@ export const assignmentService = {
     return callFunction('assignTeacherToTrade', { teacherUid, tradeId });
   },
 
-  async assignToBatch(teacherUid, batchId) {
-    return callFunction('assignTeacherToBatch', { teacherUid, batchId });
-  },
-
-  async remove(teacherUid, { tradeId, batchId }) {
+  async remove(teacherUid, { tradeId }) {
     const payload = { teacherUid };
     if (tradeId) payload.tradeId = tradeId;
-    if (batchId) payload.batchId = batchId;
     return callFunction('removeTeacherAssignment', payload);
   }
 };

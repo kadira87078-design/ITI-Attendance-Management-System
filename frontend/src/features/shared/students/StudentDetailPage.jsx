@@ -1,31 +1,27 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, Download } from 'lucide-react';
+import { ArrowLeft } from 'lucide-react';
 import { useAuth } from '../../../app/providers/AuthProvider';
 import { useHolidays } from '../../../contexts/HolidayContext';
 import { attendanceService } from '../../../services/attendanceService';
-import { batchService } from '../../../services/batchService';
 import { studentService } from '../../../services/studentService';
 import { tradeService } from '../../../services/tradeService';
 import { Avatar } from '../../../components/common/Avatar';
 import { Donut, DonutLegend } from '../../../components/common/Donut';
 import { Calendar } from '../../../components/common/Calendar';
 import { StatusPill } from '../../../components/common/StatusPill';
-import { Button } from '../../../components/common/Button';
 import { Loader } from '../../../components/common/Loader';
 import { DataTable } from '../../../components/common/DataTable';
 import { fmtDate, todayKey } from '../../../utils/dateUtils';
-import { downloadCsv, INSTITUTE } from '../../../utils/csv';
 
 export const StudentDetailPage = () => {
   const { id } = useParams();
-  const { user, can } = useAuth();
-  const { extraHolidays, isHoliday, holidayTitle } = useHolidays();
+  const { user } = useAuth();
+  const { allHolidays: extraHolidays, isHoliday, holidayTitle, holidayInfo } = useHolidays();
   const navigate = useNavigate();
 
   const [student, setStudent] = useState(null);
   const [trade, setTrade] = useState(null);
-  const [batch, setBatch] = useState(null);
   const [monthRef, setMonthRef] = useState(todayKey());
   const [selected, setSelected] = useState(todayKey());
   const [monthData, setMonthData] = useState(null);
@@ -56,12 +52,8 @@ export const StudentDetailPage = () => {
       }
       setStudent(s);
 
-      const [tradeList, batchList] = await Promise.all([
-        tradeService.getTrades(),
-        user?.role === 'student' ? Promise.resolve([]) : batchService.getBatches()
-      ]);
+      const tradeList = await tradeService.getTrades();
       setTrade(tradeList.find((item) => item.code === s.tradeId) || null);
-      setBatch(batchList.find((item) => item.id === s.batchId) || null);
 
       const [month, day] = await Promise.all([
         attendanceService.getStudentMonth(s, monthRef, extraHolidays),
@@ -94,29 +86,6 @@ export const StudentDetailPage = () => {
     },
     [monthData]
   );
-
-  const exportMonth = () => {
-    if (!student || !monthData) return;
-    const header = [
-      INSTITUTE,
-      '',
-      `Attendance report — ${student.name}`,
-      `Roll: ${student.rollNumber} · Trade: ${student.tradeId}`,
-      ''
-    ];
-    const cols = ['Date', 'Status', 'In Time', 'Out Time'];
-    const body = monthData.days.map((d) => [
-      d.date,
-      d.status,
-      d.inLabel || '—',
-      d.outLabel || '—'
-    ]);
-    downloadCsv(`attendance-${student.rollNumber}-${monthRef.slice(0, 7)}.csv`, [
-      ...header,
-      cols,
-      ...body
-    ]);
-  };
 
   if (loading && !student && !notFound) return <Loader label="Loading student…" />;
 
@@ -207,11 +176,6 @@ export const StudentDetailPage = () => {
             </p>
           </div>
         </div>
-        {can('student.export') && (
-          <Button onClick={exportMonth}>
-            <Download size={15} /> Export CSV
-          </Button>
-        )}
       </div>
 
       {loadError && <div className="error-banner" role="alert">{loadError}</div>}
@@ -229,10 +193,6 @@ export const StudentDetailPage = () => {
           <div className="kv">
             <div className="k">Trade</div>
             <div className="v">{trade ? `${student.tradeId} — ${trade.name}` : student.tradeId || '—'}</div>
-          </div>
-          <div className="kv">
-            <div className="k">Batch</div>
-            <div className="v">{batch?.name || student.batchId || '—'}</div>
           </div>
           <div className="kv">
             <div className="k">Device user ID</div>
@@ -312,6 +272,7 @@ export const StudentDetailPage = () => {
               onMonthChange={setMonthRef}
               getDayClass={dayClass}
               isHoliday={isHoliday}
+              holidayInfo={holidayInfo}
             />
           </div>
         </div>

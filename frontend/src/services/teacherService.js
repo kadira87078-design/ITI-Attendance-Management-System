@@ -1,14 +1,15 @@
 import { callFunction, fromBackendStatus, toBackendStatus } from './api';
 import { authService } from '../features/auth/services/authService';
+import { joiningYearOf } from '../utils/dateUtils';
 
 export const mapTeacher = (teacher) => ({
   id: teacher.uid,
   uid: teacher.uid,
   teacherId: teacher.teacherId || '',
-  joiningYear: teacher.joiningYear || null,
+  joiningYear: joiningYearOf(teacher),
   loginId:
     teacher.loginId ||
-    (teacher.tradeId && teacher.joiningYear ? `${teacher.tradeId}@${teacher.joiningYear}` : ''),
+    (teacher.tradeId && joiningYearOf(teacher) ? `${teacher.tradeId}@${joiningYearOf(teacher)}` : ''),
   name: teacher.name || '',
   email: teacher.email || '',
   username: teacher.username || teacher.email || '',
@@ -17,7 +18,6 @@ export const mapTeacher = (teacher) => ({
   joiningDate: teacher.joiningDate || '',
   designation: teacher.designation || '',
   tradeId: teacher.tradeId || '',
-  batchId: teacher.batchId || '',
   trades: teacher.tradeId ? [teacher.tradeId] : [],
   status: fromBackendStatus(teacher.status),
   backendStatus: teacher.status
@@ -25,18 +25,11 @@ export const mapTeacher = (teacher) => ({
 
 const clean = (value) => String(value || '').trim();
 
-const assignInitialScope = async (uid, tradeId, batchId) => {
+const assignInitialScope = async (uid, tradeId) => {
   const warnings = [];
   if (tradeId) {
     try {
       await callFunction('assignTeacherToTrade', { teacherUid: uid, tradeId });
-    } catch (err) {
-      if (err.code !== 'already-exists') warnings.push(err.message);
-    }
-  }
-  if (batchId) {
-    try {
-      await callFunction('assignTeacherToBatch', { teacherUid: uid, batchId });
     } catch (err) {
       if (err.code !== 'already-exists') warnings.push(err.message);
     }
@@ -75,12 +68,17 @@ export const teacherService = {
       status: toBackendStatus(data.status || 'Active')
     };
     if (data.tradeId) payload.tradeId = clean(data.tradeId);
-    if (data.batchId) payload.batchId = clean(data.batchId);
-    if (data.joiningYear) payload.joiningYear = clean(data.joiningYear);
+    // Joining date is stored canonically (YYYY-MM-DD); the backend derives
+    // the joining year for the Login ID from it. Legacy callers may still
+    // supply joiningYear alone.
+    const joiningDate = clean(data.joiningDate);
+    const derivedYear = joiningDate ? String(joiningDate).slice(0, 4) : '';
+    const joiningYear = derivedYear || clean(data.joiningYear);
+    if (joiningDate) payload.joiningDate = joiningDate;
+    if (joiningYear) payload.joiningYear = joiningYear;
     // Login ID is TRADE@JOINING_YEAR; the Auth email is a synthetic unique
     // address derived from both (never shown as the Login ID).
     const tradeCode = clean(data.tradeId).toUpperCase();
-    const joiningYear = clean(data.joiningYear);
     if (tradeCode && joiningYear) {
       payload.email = `${tradeCode.toLowerCase()}${joiningYear}@lmit.edu`;
       payload.password = 'teacher';
@@ -104,12 +102,11 @@ export const teacherService = {
 
     const assignmentWarnings = await assignInitialScope(
       result.uid,
-      payload.tradeId,
-      payload.batchId
+      payload.tradeId
     );
 
     return {
-      ...mapTeacher({ ...result, tradeId: payload.tradeId, batchId: payload.batchId }),
+      ...mapTeacher({ ...result, tradeId: payload.tradeId }),
       notice: result.notice,
       profileWarning,
       assignmentWarning: assignmentWarnings.join(' ')
@@ -120,8 +117,8 @@ export const teacherService = {
     const current = await this.getTeacherById(id);
     const payload = { teacherUid: id };
     if (data.tradeId) payload.tradeId = clean(data.tradeId);
-    if (data.batchId) payload.batchId = clean(data.batchId);
     if (data.teacherId) payload.teacherId = clean(data.teacherId);
+    if (data.joiningDate !== undefined) payload.joiningDate = clean(data.joiningDate);
     if (data.joiningYear) payload.joiningYear = clean(data.joiningYear);
     if (data.status) payload.status = toBackendStatus(data.status);
 
@@ -142,17 +139,8 @@ export const teacherService = {
 
     const assignmentWarnings = [];
     const oldTrade = current?.tradeId || '';
-    const oldBatch = current?.batchId || '';
-    const tradeCleared = data.tradeId !== undefined && !clean(data.tradeId);
-    const batchCleared = data.batchId !== undefined && !clean(data.batchId);
 
-    if (tradeCleared && oldTrade) {
-      try {
-        await callFunction('removeTeacherAssignment', { teacherUid: id, tradeId: oldTrade });
-      } catch (err) {
-        if (err.code !== 'not-found') assignmentWarnings.push(err.message);
-      }
-    } else if (payload.tradeId && payload.tradeId !== oldTrade) {
+    if (payload.tradeId && payload.tradeId !== oldTrade) {
       if (oldTrade) {
         try {
           await callFunction('removeTeacherAssignment', { teacherUid: id, tradeId: oldTrade });
@@ -160,24 +148,7 @@ export const teacherService = {
           if (err.code !== 'not-found') assignmentWarnings.push(err.message);
         }
       }
-      assignmentWarnings.push(...(await assignInitialScope(id, payload.tradeId, null)));
-    }
-
-    if (batchCleared && oldBatch) {
-      try {
-        await callFunction('removeTeacherAssignment', { teacherUid: id, batchId: oldBatch });
-      } catch (err) {
-        if (err.code !== 'not-found') assignmentWarnings.push(err.message);
-      }
-    } else if (payload.batchId && payload.batchId !== oldBatch) {
-      if (oldBatch) {
-        try {
-          await callFunction('removeTeacherAssignment', { teacherUid: id, batchId: oldBatch });
-        } catch (err) {
-          if (err.code !== 'not-found') assignmentWarnings.push(err.message);
-        }
-      }
-      assignmentWarnings.push(...(await assignInitialScope(id, null, payload.batchId)));
+      assignmentWarnings.push(...(await assignInitialScope(id, payload.tradeId)));
     }
 
     const fresh = await this.getTeacherById(id);

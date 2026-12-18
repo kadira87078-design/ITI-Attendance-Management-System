@@ -547,16 +547,10 @@ async function provisionStudent(caller, row, options = {}) {
   }
   const normalizedName = name.trim();
 
-  // Trade+Batch are an all-or-nothing pair: both present (assigned) or
-  // both absent (unassigned student, tradeId/batchId stored as "").
+  // Trade and Batch are independent optional scopes: a student may have
+  // only a trade, only a batch (legacy), or neither (unassigned).
   const hasTrade = typeof tradeId === "string" && tradeId.trim().length > 0;
   const hasBatch = typeof batchId === "string" && batchId.trim().length > 0;
-  if (hasTrade !== hasBatch) {
-    throw new HttpError(
-      "invalid-argument",
-      "Trade and Batch must be provided together, or neither for an unassigned student.",
-    );
-  }
 
   if (!rollNumber || typeof rollNumber !== "string" || rollNumber.trim().length === 0) {
     throw new HttpError("invalid-argument", "Roll number is required.");
@@ -591,17 +585,21 @@ async function provisionStudent(caller, row, options = {}) {
     admissionDate: "Admission date",
   });
 
-  if (checkTradeBatchExists && hasTrade) {
-    const tradeDoc = await adminDb
-      .collection("trades")
-      .doc(tradeId.trim().toUpperCase())
-      .get();
-    if (!tradeDoc.exists) {
-      throw new HttpError("not-found", "Specified trade does not exist.");
+  if (checkTradeBatchExists && (hasTrade || hasBatch)) {
+    if (hasTrade) {
+      const tradeDoc = await adminDb
+        .collection("trades")
+        .doc(tradeId.trim().toUpperCase())
+        .get();
+      if (!tradeDoc.exists) {
+        throw new HttpError("not-found", "Specified trade does not exist.");
+      }
     }
-    const batchDoc = await adminDb.collection("batches").doc(batchId.trim()).get();
-    if (!batchDoc.exists) {
-      throw new HttpError("not-found", "Specified batch does not exist.");
+    if (hasBatch) {
+      const batchDoc = await adminDb.collection("batches").doc(batchId.trim()).get();
+      if (!batchDoc.exists) {
+        throw new HttpError("not-found", "Specified batch does not exist.");
+      }
     }
   }
 
@@ -1080,6 +1078,12 @@ async function updateTrade(ctx) {
 
   if (name !== undefined && typeof name === "string" && name.trim().length > 0) {
     updateData.name = name.trim();
+    // Full Name is no longer collected by the UI: keep the stored legacy
+    // fullName mirror in sync with the trade name unless a caller still
+    // supplies an explicit fullName.
+    if (!(typeof fullName === "string" && fullName.trim().length > 0)) {
+      updateData.fullName = name.trim();
+    }
   }
   if (fullName !== undefined && typeof fullName === "string" && fullName.trim().length > 0) {
     updateData.fullName = fullName.trim();
@@ -2538,8 +2542,6 @@ const bulkImportStudents = async (ctx) => {
       invalidReason = "Roll number is required.";
     } else if (!ROLL_NUMERIC_REGEX.test(String(row.rollNumber).trim())) {
       invalidReason = "Roll Number must contain digits only (0–9).";
-    } else if (rowHasTrade !== rowHasBatch) {
-      invalidReason = "Trade and Batch must be provided together, or neither for an unassigned student.";
     } else if (row.status !== undefined && !isValidStatus(row.status)) {
       invalidReason = `Invalid status. Allowed values: ${USER_STATUSES.join(", ")}.`;
     } else if (
@@ -2570,10 +2572,12 @@ const bulkImportStudents = async (ctx) => {
           .doc(row.tradeId.trim().toUpperCase())
           .get();
         tradeExists = tradeDoc.exists;
-        if (tradeExists) {
-          const batchDoc = await adminDb.collection("batches").doc(row.batchId.trim()).get();
-          batchExists = batchDoc.exists;
-          if (batchExists) batchTradeId = String(batchDoc.data()?.tradeId || "").trim();
+      }
+      if (rowHasBatch) {
+        const batchDoc = await adminDb.collection("batches").doc(row.batchId.trim()).get();
+        batchExists = batchDoc.exists;
+        if (batchExists && rowHasTrade) {
+          batchTradeId = String(batchDoc.data()?.tradeId || "").trim();
         }
       }
     } catch (err) {
@@ -5180,29 +5184,32 @@ async function updateStudent(ctx) {
     const tradeCheck = await adminDb.collection("trades").doc(String(tradeId).trim().toUpperCase()).get();
     if (!tradeCheck.exists) throw new HttpError("not-found", "Trade not found.");
     updateData.tradeId = String(tradeId).trim();
+    // Batch is no longer part of the student UI: changing the trade
+    // drops any legacy batch association.
+    if (batchId === undefined) updateData.batchId = "";
   }
   if (batchId !== undefined && isNonEmptyString(batchId)) {
     const batchCheck = await adminDb.collection("batches").doc(String(batchId).trim()).get();
     if (!batchCheck.exists) throw new HttpError("not-found", "Batch not found.");
     updateData.batchId = String(batchId).trim();
   }
-  // Trade/Batch pair integrity: when either side is being changed, the
-  // resulting pair must be complete and the batch must belong to the trade.
+  // Trade/Batch integrity: when both are present, the batch must belong
+  // to the trade. They are independently optional (trade-only or
+  // batch-only legacy data is preserved).
   if (updateData.tradeId !== undefined || updateData.batchId !== undefined) {
     const existingForPair = studentDoc.data() || {};
     const finalTrade = updateData.tradeId || existingForPair.tradeId || "";
-    const finalBatch = updateData.batchId || existingForPair.batchId || "";
-    if (!finalTrade || !finalBatch) {
-      throw new HttpError(
-        "invalid-argument",
-        "Trade and Batch must be provided together, or neither for an unassigned student.",
-      );
-    }
-    const finalBatchDoc = await adminDb.collection("batches").doc(String(finalBatch).trim()).get();
-    if (!finalBatchDoc.exists) throw new HttpError("not-found", "Batch not found.");
-    const finalBatchTrade = String((finalBatchDoc.data() || {}).tradeId || "").trim();
-    if (finalBatchTrade && finalBatchTrade.toUpperCase() !== String(finalTrade).trim().toUpperCase()) {
-      throw new HttpError("failed-precondition", "Batch does not belong to the selected trade.");
+    const finalBatch =
+      updateData.batchId !== undefined
+        ? updateData.batchId
+        : existingForPair.batchId || "";
+    if (finalTrade && finalBatch) {
+      const finalBatchDoc = await adminDb.collection("batches").doc(String(finalBatch).trim()).get();
+      if (!finalBatchDoc.exists) throw new HttpError("not-found", "Batch not found.");
+      const finalBatchTrade = String((finalBatchDoc.data() || {}).tradeId || "").trim();
+      if (finalBatchTrade && finalBatchTrade.toUpperCase() !== String(finalTrade).trim().toUpperCase()) {
+        throw new HttpError("failed-precondition", "Batch does not belong to the selected trade.");
+      }
     }
   }
   if (rollNumber !== undefined && isNonEmptyString(rollNumber)) {
@@ -5333,19 +5340,23 @@ async function updateStudent(ctx) {
 
 async function resolveAssignmentTarget(data) {
   const tradeIdRaw = data && data.tradeId;
-  const batchIdRaw = data && data.batchId;
-  if (!isNonEmptyString(tradeIdRaw) || !isNonEmptyString(batchIdRaw)) {
-    throw new HttpError("invalid-argument", "Trade and Batch are required for assignment.");
+  if (!isNonEmptyString(tradeIdRaw)) {
+    throw new HttpError("invalid-argument", "Trade is required for assignment.");
   }
   const tradeDoc = await adminDb.collection("trades").doc(String(tradeIdRaw).trim().toUpperCase()).get();
   if (!tradeDoc.exists) throw new HttpError("not-found", "Trade not found.");
-  const batchDoc = await adminDb.collection("batches").doc(String(batchIdRaw).trim()).get();
-  if (!batchDoc.exists) throw new HttpError("not-found", "Batch not found.");
-  const batchTrade = String((batchDoc.data() || {}).tradeId || "").trim();
-  if (batchTrade && batchTrade.toUpperCase() !== tradeDoc.id.toUpperCase()) {
-    throw new HttpError("failed-precondition", "Batch does not belong to the selected trade.");
+  // Batch is optional: when supplied it must exist and belong to the trade.
+  let batchId = "";
+  if (isNonEmptyString(data && data.batchId)) {
+    const batchDoc = await adminDb.collection("batches").doc(String(data.batchId).trim()).get();
+    if (!batchDoc.exists) throw new HttpError("not-found", "Batch not found.");
+    const batchTrade = String((batchDoc.data() || {}).tradeId || "").trim();
+    if (batchTrade && batchTrade.toUpperCase() !== tradeDoc.id.toUpperCase()) {
+      throw new HttpError("failed-precondition", "Batch does not belong to the selected trade.");
+    }
+    batchId = batchDoc.id;
   }
-  return { tradeId: tradeDoc.id, batchId: batchDoc.id };
+  return { tradeId: tradeDoc.id, batchId };
 }
 
 function loginIdForAssignment(rollNumber, tradeId) {
@@ -5408,7 +5419,9 @@ async function assignStudentToTrade(ctx) {
     tradeId: target.tradeId,
     batchId: target.batchId,
     loginId,
-    notice: `Student assigned to ${target.tradeId} (${target.batchId}).`,
+    notice: target.batchId
+      ? `Student assigned to ${target.tradeId} (batch ${target.batchId}).`
+      : `Student assigned to trade ${target.tradeId}.`,
   };
 }
 

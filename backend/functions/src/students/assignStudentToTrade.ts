@@ -20,22 +20,23 @@ const ROLL_NUMERIC_RE = /^[0-9]+$/;
 
 async function resolveAssignmentTarget(data: { tradeId?: string; batchId?: string }) {
   const tradeIdRaw = data?.tradeId;
-  const batchIdRaw = data?.batchId;
-  if (
-    !tradeIdRaw || typeof tradeIdRaw !== "string" || tradeIdRaw.trim().length === 0 ||
-    !batchIdRaw || typeof batchIdRaw !== "string" || batchIdRaw.trim().length === 0
-  ) {
-    throw new HttpsError("invalid-argument", "Trade and Batch are required for assignment.");
+  if (!tradeIdRaw || typeof tradeIdRaw !== "string" || tradeIdRaw.trim().length === 0) {
+    throw new HttpsError("invalid-argument", "Trade is required for assignment.");
   }
   const tradeDoc = await adminDb.collection("trades").doc(tradeIdRaw.trim().toUpperCase()).get();
   if (!tradeDoc.exists) throw new HttpsError("not-found", "Trade not found.");
-  const batchDoc = await adminDb.collection("batches").doc(batchIdRaw.trim()).get();
-  if (!batchDoc.exists) throw new HttpsError("not-found", "Batch not found.");
-  const batchTrade = String((batchDoc.data() || {}).tradeId || "").trim();
-  if (batchTrade && batchTrade.toUpperCase() !== tradeDoc.id.toUpperCase()) {
-    throw new HttpsError("failed-precondition", "Batch does not belong to the selected trade.");
+  // Batch is optional: when supplied it must exist and belong to the trade.
+  let batchId = "";
+  if (data?.batchId && typeof data.batchId === "string" && data.batchId.trim().length > 0) {
+    const batchDoc = await adminDb.collection("batches").doc(data.batchId.trim()).get();
+    if (!batchDoc.exists) throw new HttpsError("not-found", "Batch not found.");
+    const batchTrade = String((batchDoc.data() || {}).tradeId || "").trim();
+    if (batchTrade && batchTrade.toUpperCase() !== tradeDoc.id.toUpperCase()) {
+      throw new HttpsError("failed-precondition", "Batch does not belong to the selected trade.");
+    }
+    batchId = batchDoc.id;
   }
-  return { tradeId: tradeDoc.id, batchId: batchDoc.id };
+  return { tradeId: tradeDoc.id, batchId };
 }
 
 function loginIdForAssignment(rollNumber: string, tradeId: string): string {
@@ -45,7 +46,7 @@ function loginIdForAssignment(rollNumber: string, tradeId: string): string {
 export interface AssignStudentToTradeRequest {
   studentUid: string;
   tradeId: string;
-  batchId: string;
+  batchId?: string;
 }
 
 export const assignStudentToTrade = onCall<AssignStudentToTradeRequest>(async (request) => {
@@ -89,7 +90,7 @@ export const assignStudentToTrade = onCall<AssignStudentToTradeRequest>(async (r
     action: AuditAction.STUDENT_ASSIGNED,
     details: { studentUid: uid, rollNumber: assignedRoll, tradeId: target.tradeId, batchId: target.batchId, loginId, assignedBy: caller.uid },
   });
-  return { uid, tradeId: target.tradeId, batchId: target.batchId, loginId, notice: `Student assigned to ${target.tradeId} (${target.batchId}).` };
+  return { uid, tradeId: target.tradeId, batchId: target.batchId, loginId, notice: target.batchId ? `Student assigned to ${target.tradeId} (batch ${target.batchId}).` : `Student assigned to trade ${target.tradeId}.` };
 });
 
 export const unassignStudent = onCall<{ studentUid: string }>(async (request) => {
@@ -210,7 +211,7 @@ async function computeBulkAssignCandidates(start: bigint, end: bigint) {
 
 export interface BulkAssignRequest {
   tradeId: string;
-  batchId: string;
+  batchId?: string;
   startRoll: string;
   endRoll: string;
 }

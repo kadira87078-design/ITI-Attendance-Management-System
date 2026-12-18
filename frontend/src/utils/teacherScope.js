@@ -12,25 +12,22 @@ export const chunkIds = (items, size = IN_QUERY_LIMIT) => {
 /**
  * Teacher assignment scope from teacher_assignments (the single source of
  * truth mirrored by Firestore rules via deterministic assignment IDs).
- * Returns trade/batch IDs assigned to the teacher.
+ * Returns trade IDs assigned to the teacher. Batch assignments are no
+ * longer offered in the UI.
  */
 export const getTeacherScopeIds = async (uid) => {
-  if (!uid) return { tradeIds: [], batchIds: [] };
+  if (!uid) return { tradeIds: [] };
   const snap = await getDocs(
     query(collection(db, 'teacher_assignments'), where('teacherUid', '==', uid))
   );
   const tradeIds = new Set();
-  const batchIds = new Set();
   snap.forEach((doc) => {
     const data = doc.data() || {};
     if (typeof data.tradeId === 'string' && data.tradeId.trim()) {
       tradeIds.add(data.tradeId.trim());
     }
-    if (typeof data.batchId === 'string' && data.batchId.trim()) {
-      batchIds.add(data.batchId.trim());
-    }
   });
-  return { tradeIds: [...tradeIds], batchIds: [...batchIds] };
+  return { tradeIds: [...tradeIds] };
 };
 
 export const assertValidListStatus = (status) => {

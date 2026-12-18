@@ -94,7 +94,6 @@ const readUserProfile = async (firebaseUser) => {
     joiningYear: null,
     loginId: data.loginId || null,
     tradeId: '',
-    batchId: '',
     trades: []
   };
 
@@ -136,7 +135,6 @@ const readUserProfile = async (firebaseUser) => {
     profile.roll = student.rollNumber || '';
     profile.rollNumber = student.rollNumber || '';
     profile.tradeId = student.tradeId || '';
-    profile.batchId = student.batchId || '';
     profile.phone = student.phone || profile.phone;
     profile.address = student.address || profile.address;
     profile.dateOfBirth = student.dateOfBirth || '';
@@ -163,7 +161,6 @@ const readUserProfile = async (firebaseUser) => {
         : null);
     profile.loginId = teacher.loginId || profile.loginId;
     profile.tradeId = teacher.tradeId || '';
-    profile.batchId = teacher.batchId || '';
     profile.phone = teacher.phone || profile.phone;
     profile.address = teacher.address || profile.address;
     profile.joiningDate = teacher.joiningDate || '';

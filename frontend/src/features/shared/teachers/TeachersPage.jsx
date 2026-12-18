@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Plus, Pencil, Trash2, UserCog } from 'lucide-react';
+import { Pencil, Trash2, UserCog } from 'lucide-react';
 import { useAuth } from '../../../app/providers/AuthProvider';
-import { batchService } from '../../../services/batchService';
 import { teacherService } from '../../../services/teacherService';
 import { tradeService } from '../../../services/tradeService';
 import { DataTable } from '../../../components/common/DataTable';
@@ -10,30 +9,21 @@ import { SearchBar } from '../../../components/common/SearchBar';
 import { StatusPill } from '../../../components/common/StatusPill';
 import { Modal } from '../../../components/common/Modal';
 import { Button } from '../../../components/common/Button';
-import { Input, Select } from '../../../components/common/Input';
+import { Input } from '../../../components/common/Input';
 import { Loader } from '../../../components/common/Loader';
-
-const emptyForm = {
-  name: '',
-  joiningYear: '',
-  tradeId: '',
-  batchId: '',
-  status: 'Active'
-};
+import { TeacherFormModal } from './TeacherFormModal';
+import { joiningDateDisplay } from '../../../utils/dateUtils';
 
 export const TeachersPage = () => {
   const { can } = useAuth();
   const [teachers, setTeachers] = useState([]);
   const [trades, setTrades] = useState([]);
-  const [batches, setBatches] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [notice, setNotice] = useState('');
   const [search, setSearch] = useState('');
   const [showForm, setShowForm] = useState(false);
-  const [editing, setEditing] = useState(null);
-  const [form, setForm] = useState(emptyForm);
-  const [error, setError] = useState('');
+  const [editingTeacher, setEditingTeacher] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [permanentTarget, setPermanentTarget] = useState(null);
@@ -41,7 +31,6 @@ export const TeachersPage = () => {
   const [permanentError, setPermanentError] = useState('');
   const [permanentBusy, setPermanentBusy] = useState(false);
 
-  const canCreate = can('teacher.create');
   const canEdit = can('teacher.edit');
   const canDelete = can('teacher.delete');
   const canPermanentDelete = can('teacher.permanentDelete');
@@ -50,14 +39,12 @@ export const TeachersPage = () => {
     setLoading(true);
     setLoadError('');
     try {
-      const [teacherList, tradeList, batchList] = await Promise.all([
+      const [teacherList, tradeList] = await Promise.all([
         teacherService.getTeachers(),
-        tradeService.getTrades(),
-        batchService.getBatches()
+        tradeService.getTrades()
       ]);
       setTeachers(teacherList);
       setTrades(tradeList);
-      setBatches(batchList);
     } catch (err) {
       setLoadError(err.message || 'Could not load teachers.');
     } finally {
@@ -70,102 +57,31 @@ export const TeachersPage = () => {
   }, [load]);
 
   const tradeById = useMemo(() => new Map(trades.map((t) => [t.code, t])), [trades]);
-  const batchById = useMemo(() => new Map(batches.map((b) => [b.id, b])), [batches]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q) return teachers;
     return teachers.filter((teacher) =>
-      `${teacher.name} ${teacher.email} ${teacher.username || ''} ${teacher.teacherId || ''} ${teacher.loginId || ''} ${teacher.joiningYear || ''} ${teacher.tradeId} ${teacher.batchId}`
+      `${teacher.name} ${teacher.email} ${teacher.username || ''} ${teacher.teacherId || ''} ${teacher.loginId || ''} ${joiningDateDisplay(teacher)} ${teacher.joiningYear || ''} ${teacher.tradeId}`
         .toLowerCase()
         .includes(q)
     );
   }, [teachers, search]);
 
-  const batchOptions = useMemo(
-    () =>
-      batches.filter(
-        (batch) => !batch.tradeId || !form.tradeId || batch.tradeId === form.tradeId
-      ),
-    [batches, form.tradeId]
-  );
-
-  const openCreate = () => {
-    setEditing(null);
-    setForm(emptyForm);
-    setError('');
-    setShowForm(true);
-  };
-
   const openEdit = (teacher) => {
-    setEditing(teacher.uid);
-    setForm({
-      name: teacher.name,
-      joiningYear: teacher.joiningYear ? String(teacher.joiningYear) : '',
-      tradeId: teacher.tradeId,
-      batchId: teacher.batchId,
-      status: teacher.status || 'Active'
-    });
-    setError('');
+    setEditingTeacher(teacher);
     setShowForm(true);
   };
 
-  const changeTrade = (tradeId) => {
-    setForm((current) => {
-      const selected = batches.find(
-        (batch) => batch.id === current.batchId && (!batch.tradeId || batch.tradeId === tradeId)
-      );
-      const fallback = batches.find((batch) => !batch.tradeId || batch.tradeId === tradeId);
-      return {
-        ...current,
-        tradeId,
-        batchId: selected?.id || fallback?.id || ''
-      };
-    });
-  };
-
-  const submit = async () => {
-    setError('');
+  const submitTeacher = async (values) => {
     setNotice('');
-    if (!form.name.trim()) return setError('Full name is required.');
-    if (!editing && !form.tradeId) {
-      return setError('Trade is required to generate the teacher Login ID (TRADE@JOINING_YEAR).');
-    }
-    if (!editing && !/^\d{4}$/.test(String(form.joiningYear || '').trim())) {
-      return setError('Joining year (4 digits, e.g. 2022) is required to generate the teacher Login ID.');
-    }
-    if (editing && form.joiningYear && !/^\d{4}$/.test(String(form.joiningYear).trim())) {
-      return setError('Joining year must be 4 digits (e.g. 2022).');
-    }
-
-    setSubmitting(true);
-    try {
-      if (editing) {
-        const result = await teacherService.updateTeacher(editing, form);
-        setNotice(
-          [result.notice, result.warning, result.assignmentWarning]
-            .filter(Boolean)
-            .join(' ') || 'Teacher updated.'
-        );
-      } else {
-        const result = await teacherService.createTeacher(form);
-        setNotice(
-          [
-            `Teacher created. Login ID: ${result.loginId || '—'} (initial password policy: “teacher”).`,
-            result.profileWarning,
-            result.assignmentWarning
-          ]
-            .filter(Boolean)
-            .join(' ')
-        );
-      }
-      setShowForm(false);
-      load();
-    } catch (err) {
-      setError(err.message || 'Could not save the teacher.');
-    } finally {
-      setSubmitting(false);
-    }
+    const result = await teacherService.updateTeacher(editingTeacher.uid, values);
+    setNotice(
+      [result.notice, result.warning, result.assignmentWarning]
+        .filter(Boolean)
+        .join(' ') || 'Teacher updated.'
+    );
+    load();
   };
 
   const confirmDelete = async () => {
@@ -224,9 +140,10 @@ export const TeachersPage = () => {
           : '—'
     },
     {
-      key: 'batchId',
-      label: 'Primary batch',
-      render: (teacher) => batchById.get(teacher.batchId)?.name || teacher.batchId || '—'
+      key: 'joiningDate',
+      label: 'Joining date',
+      sortable: true,
+      render: (teacher) => joiningDateDisplay(teacher) || '—'
     },
     {
       key: 'status',
@@ -241,8 +158,8 @@ export const TeachersPage = () => {
             label: 'Actions',
             render: (teacher) => (
               <span className="row-actions">
-                <Link className="btn btn-sm" to={`/assignments?teacher=${teacher.uid}`}>
-                  <UserCog size={13} /> Assignments
+                <Link className="btn btn-sm" to={`/assign?teacher=${teacher.uid}`}>
+                  <UserCog size={13} /> Assign
                 </Link>
                 {canEdit && (
                   <button type="button" className="btn btn-sm" aria-label={`Edit ${teacher.name}`} onClick={() => openEdit(teacher)}>
@@ -280,13 +197,8 @@ export const TeachersPage = () => {
       <div className="page-head" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 12 }}>
         <div>
           <h1>Teachers</h1>
-          <p>{teachers.length} teachers · managed by the Administrator</p>
+          <p>{teachers.length} teachers · managed by the Administrator · Add teachers from the Assign page</p>
         </div>
-        {canCreate && (
-          <Button variant="primary" onClick={openCreate}>
-            <Plus size={15} /> Create teacher
-          </Button>
-        )}
       </div>
 
       {notice && (
@@ -318,90 +230,14 @@ export const TeachersPage = () => {
         )}
       </div>
 
-      <Modal
+      <TeacherFormModal
         open={showForm}
-        onClose={() => !submitting && setShowForm(false)}
-        title={editing ? 'Edit teacher' : 'Create teacher'}
-        footer={
-          <>
-            <Button onClick={() => setShowForm(false)} disabled={submitting}>Cancel</Button>
-            <Button variant="primary" onClick={submit} disabled={submitting}>
-              {submitting ? 'Saving…' : editing ? 'Save changes' : 'Create teacher'}
-            </Button>
-          </>
-        }
-      >
-        {error && (
-          <div className="error-banner" role="alert">
-            {error}
-          </div>
-        )}
-        <Input
-          label="Full name"
-          name="name"
-          value={form.name}
-          disabled={!!editing}
-          onChange={(e) => setForm({ ...form, name: e.target.value })}
-          placeholder="Teacher name"
-        />
-        <Input
-          label="Joining year"
-          name="joiningYear"
-          value={form.joiningYear}
-          onChange={(e) => setForm({ ...form, joiningYear: e.target.value })}
-          placeholder="e.g. 2022"
-        />
-        {form.tradeId && /^\d{4}$/.test(String(form.joiningYear || '').trim()) && (
-          <p style={{ color: 'var(--muted)', fontSize: 12.5, margin: '0 0 10px' }}>
-            Login ID will be <strong>{`${form.tradeId.toUpperCase()}@${String(form.joiningYear).trim()}`}</strong> ·
-            initial password policy: <strong>teacher</strong>
-          </p>
-        )}
-        <div className="form-row">
-          <Select
-            label="Primary trade"
-            name="tradeId"
-            value={form.tradeId}
-            onChange={(e) => changeTrade(e.target.value)}
-          >
-            <option value="">No trade</option>
-            {trades.map((trade) => (
-              <option key={trade.code} value={trade.code}>
-                {trade.code} — {trade.name}
-              </option>
-            ))}
-          </Select>
-          <Select
-            label="Primary batch"
-            name="batchId"
-            value={form.batchId}
-            onChange={(e) => setForm({ ...form, batchId: e.target.value })}
-          >
-            <option value="">No batch</option>
-            {batchOptions.map((batch) => (
-              <option key={batch.id} value={batch.id}>
-                {batch.name}
-              </option>
-            ))}
-          </Select>
-        </div>
-        <Select label="Status" name="status" value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })}>
-          <option>Active</option>
-          <option>Inactive</option>
-          <option>Suspended</option>
-        </Select>
-        {editing ? (
-          <p style={{ color: 'var(--muted)', fontSize: 12.5, margin: 0 }}>
-            The backend update API supports trade, batch and status. Use the Assignments page to
-            manage trade/batch scopes.
-          </p>
-        ) : (
-          <p style={{ color: 'var(--muted)', fontSize: 12.5, margin: 0 }}>
-            Login ID is generated as TRADE@JOINING_YEAR with initial password policy
-            “teacher”. One Login ID per trade + joining year — duplicates are rejected.
-          </p>
-        )}
-      </Modal>
+        mode="edit"
+        teacher={editingTeacher}
+        trades={trades}
+        onClose={() => setShowForm(false)}
+        onSubmit={submitTeacher}
+      />
 
       <Modal
         open={!!deleteTarget}
@@ -457,7 +293,7 @@ export const TeachersPage = () => {
           <div className="kv"><div className="k">Teacher name</div><div className="v">{permanentTarget?.name || '—'}</div></div>
           <div className="kv"><div className="k">Login ID</div><div className="v">{permanentTarget?.loginId || permanentTarget?.teacherId || permanentTarget?.email || '—'}</div></div>
           <div className="kv"><div className="k">Trade</div><div className="v">{permanentTarget?.tradeId || '—'}</div></div>
-          <div className="kv"><div className="k">Batch</div><div className="v">{batchById.get(permanentTarget?.batchId)?.name || permanentTarget?.batchId || '—'}</div></div>
+          <div className="kv"><div className="k">Joining date</div><div className="v">{joiningDateDisplay(permanentTarget || {}) || '—'}</div></div>
         </div>
         <Input
           label={`Type the Login ID (${permanentTarget?.loginId || permanentTarget?.teacherId || permanentTarget?.email || '—'}) to confirm`}

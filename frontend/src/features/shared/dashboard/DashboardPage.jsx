@@ -23,7 +23,7 @@ import { Button } from '../../../components/common/Button';
 
 export const DashboardPage = () => {
   const { user } = useAuth();
-  const { extraHolidays, isHoliday } = useHolidays();
+  const { allHolidays: extraHolidays, isHoliday, holidayInfo } = useHolidays();
   const { requests, decideRequest, pendingCount } = useRequests();
   const { push: pushNotification } = useNotifications();
   const navigate = useNavigate();
@@ -411,6 +411,7 @@ export const DashboardPage = () => {
             onSelect={onSelectDay}
             onMonthChange={onMonthChange}
             isHoliday={isHoliday}
+            holidayInfo={holidayInfo}
             daySummary={
               summary && !isStudent ? (
                 <div className="day-stats">

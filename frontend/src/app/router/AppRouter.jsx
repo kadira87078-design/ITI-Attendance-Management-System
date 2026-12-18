@@ -12,7 +12,6 @@ import { TradeDetailPage } from '../../features/shared/trades/TradeDetailPage';
 import { HolidaysPage } from '../../features/shared/holidays/HolidaysPage';
 import { TeachersPage } from '../../features/shared/teachers/TeachersPage';
 import { PrincipalsPage } from '../../features/shared/principals/PrincipalsPage';
-import { BatchesPage } from '../../features/shared/batches/BatchesPage';
 import { AssignmentsPage } from '../../features/shared/assignments/AssignmentsPage';
 import { RequestsPage } from '../../features/shared/requests/RequestsPage';
 import { ProfilePage } from '../../features/shared/profile/ProfilePage';
@@ -39,8 +38,9 @@ export const AppRouter = () => (
       <Route path="holidays" element={<HolidaysPage />} />
       <Route path="teachers" element={<RoleRoute roles={['admin', 'principal']}><TeachersPage /></RoleRoute>} />
       <Route path="principals" element={<RoleRoute roles={['admin']}><PrincipalsPage /></RoleRoute>} />
-      <Route path="batches" element={<RoleRoute roles={['admin', 'principal', 'teacher']}><BatchesPage /></RoleRoute>} />
-      <Route path="assignments" element={<RoleRoute roles={['admin', 'principal']}><AssignmentsPage /></RoleRoute>} />
+      <Route path="assign" element={<RoleRoute roles={['admin', 'principal']}><AssignmentsPage /></RoleRoute>} />
+      {/* Legacy path: Assignment section was renamed to Assign. */}
+      <Route path="assignments" element={<Navigate to="/assign" replace />} />
       {/* ADMIN has no access to this page (both Holiday Requests and the
           Student Addition section are removed from the ADMIN surface;
           backend and rules deny ADMIN on both workflows). */}

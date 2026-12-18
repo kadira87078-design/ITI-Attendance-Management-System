@@ -155,6 +155,11 @@ export const updateStudent = onCall<UpdateStudentRequest>(
         throw new HttpsError("not-found", "Trade not found.");
       }
       updateData.tradeId = tradeId.trim();
+      // Batch is no longer part of the student UI: changing the trade
+      // drops any legacy batch association.
+      if (batchId === undefined) {
+        updateData.batchId = "";
+      }
     }
     if (batchId !== undefined && typeof batchId === "string" && batchId.trim().length > 0) {
       const batchCheck = await adminDb.collection("batches").doc(batchId.trim()).get();
@@ -163,25 +168,25 @@ export const updateStudent = onCall<UpdateStudentRequest>(
       }
       updateData.batchId = batchId.trim();
     }
-    // Trade/Batch pair integrity (mirrors server): a changed side requires
-    // a complete, belonging pair.
+    // Trade/Batch integrity: when both are present, the batch must belong
+    // to the trade. They are independently optional (trade-only or
+    // batch-only legacy data is preserved).
     if (updateData.tradeId !== undefined || updateData.batchId !== undefined) {
       const existingForPair = studentDoc.data() || {};
       const finalTrade = (updateData.tradeId as string) || (existingForPair.tradeId as string) || "";
-      const finalBatch = (updateData.batchId as string) || (existingForPair.batchId as string) || "";
-      if (!finalTrade || !finalBatch) {
-        throw new HttpsError(
-          "invalid-argument",
-          "Trade and Batch must be provided together, or neither for an unassigned student.",
-        );
-      }
-      const finalBatchDoc = await adminDb.collection("batches").doc(finalBatch.trim()).get();
-      if (!finalBatchDoc.exists) {
-        throw new HttpsError("not-found", "Batch not found.");
-      }
-      const finalBatchTrade = String((finalBatchDoc.data() || {}).tradeId || "").trim();
-      if (finalBatchTrade && finalBatchTrade.toUpperCase() !== finalTrade.trim().toUpperCase()) {
-        throw new HttpsError("failed-precondition", "Batch does not belong to the selected trade.");
+      const finalBatch =
+        updateData.batchId !== undefined
+          ? (updateData.batchId as string)
+          : ((existingForPair.batchId as string) || "");
+      if (finalTrade && finalBatch) {
+        const finalBatchDoc = await adminDb.collection("batches").doc(finalBatch.trim()).get();
+        if (!finalBatchDoc.exists) {
+          throw new HttpsError("not-found", "Batch not found.");
+        }
+        const finalBatchTrade = String((finalBatchDoc.data() || {}).tradeId || "").trim();
+        if (finalBatchTrade && finalBatchTrade.toUpperCase() !== finalTrade.trim().toUpperCase()) {
+          throw new HttpsError("failed-precondition", "Batch does not belong to the selected trade.");
+        }
       }
     }
     if (rollNumber !== undefined && typeof rollNumber === "string" && rollNumber.trim().length > 0) {

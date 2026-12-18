@@ -66,6 +66,11 @@ export const updateTrade = onCall<UpdateTradeRequest>(
 
     if (name !== undefined && typeof name === "string" && name.trim().length > 0) {
       updateData.name = name.trim();
+      // Full Name is no longer collected by the UI: keep the stored legacy
+      // fullName mirror in sync unless a caller supplies an explicit one.
+      if (!(typeof fullName === "string" && fullName.trim().length > 0)) {
+        updateData.fullName = name.trim();
+      }
     }
     if (fullName !== undefined && typeof fullName === "string" && fullName.trim().length > 0) {
       updateData.fullName = fullName.trim();

@@ -13,7 +13,6 @@ import { REQUEST_STATUSES } from '../../../constants/statuses';
 import { fmtDate, fmtShort, todayKey } from '../../../utils/dateUtils';
 import { studentService } from '../../../services/studentService';
 import { tradeService } from '../../../services/tradeService';
-import { batchService } from '../../../services/batchService';
 import { BACKEND_API_URL } from '../../../firebase/config';
 
 export const RequestsPage = () => {
@@ -45,13 +44,11 @@ export const RequestsPage = () => {
   const [sarSuccess, setSarSuccess] = useState('');
   const [sarBusy, setSarBusy] = useState(false);
   const [sarTrades, setSarTrades] = useState([]);
-  const [sarBatches, setSarBatches] = useState([]);
 
   const [sarForm, setSarForm] = useState({
     studentName: '',
     studentRollNumber: '',
     tradeId: '',
-    batchId: '',
     username: '',
     teacherUid: ''
   });
@@ -69,18 +66,13 @@ export const RequestsPage = () => {
   useEffect(() => {
     if (!BACKEND_API_URL) return;
     // STUDENTs use this page only for their own holiday requests: never
-    // load the student-addition workflow (backend denies STUDENTs anyway)
-    // or batches (backend denies STUDENTs); trades still feed the
-    // optional holiday-request trade select.
+    // load the student-addition workflow (backend denies STUDENTs anyway);
+    // trades still feed the optional holiday-request trade select.
     if (!isStudent) loadStudentRequests();
     (async () => {
       try {
         const tradeList = await tradeService.getTrades();
         setSarTrades(tradeList);
-        if (!isStudent) {
-          const batchList = await batchService.getBatches();
-          setSarBatches(batchList);
-        }
       } catch {
         // Selects stay empty; submission validation will surface the issue.
       }
@@ -95,12 +87,11 @@ export const RequestsPage = () => {
     if (!sarForm.studentName.trim()) return setSarError('Student name is required.');
     if (!sarForm.studentRollNumber.trim()) return setSarError('Roll number is required.');
     if (!sarForm.tradeId) return setSarError('Select a trade.');
-    if (!sarForm.batchId) return setSarError('Select a batch.');
     setSarBusy(true);
     try {
       const result = await studentService.submitStudentAdditionRequest(sarForm);
       setSarSuccess(`Student addition request submitted (${result.requestId}). Awaiting Principal approval.`);
-      setSarForm({ studentName: '', studentRollNumber: '', tradeId: '', batchId: '', username: '', teacherUid: '' });
+      setSarForm({ studentName: '', studentRollNumber: '', tradeId: '', username: '', teacherUid: '' });
       await loadStudentRequests();
     } catch (err) {
       setSarError(err.message || 'Could not submit the student addition request.');
@@ -376,7 +367,7 @@ export const RequestsPage = () => {
                     label="Trade *"
                     name="sarTrade"
                     value={sarForm.tradeId}
-                    onChange={(e) => setSarForm({ ...sarForm, tradeId: e.target.value, batchId: '' })}
+                    onChange={(e) => setSarForm({ ...sarForm, tradeId: e.target.value })}
                   >
                     <option value="">Select trade</option>
                     {sarTrades.map((t) => (
@@ -384,21 +375,6 @@ export const RequestsPage = () => {
                         {t.code} — {t.name}
                       </option>
                     ))}
-                  </Select>
-                  <Select
-                    label="Batch *"
-                    name="sarBatch"
-                    value={sarForm.batchId}
-                    onChange={(e) => setSarForm({ ...sarForm, batchId: e.target.value })}
-                  >
-                    <option value="">Select batch</option>
-                    {sarBatches
-                      .filter((b) => !sarForm.tradeId || !b.tradeId || b.tradeId === sarForm.tradeId)
-                      .map((b) => (
-                        <option key={b.id} value={b.id}>
-                          {b.name}
-                        </option>
-                      ))}
                   </Select>
                 </div>
                 <Button type="submit" variant="primary" style={{ marginTop: 14 }} disabled={sarBusy}>
@@ -415,7 +391,7 @@ export const RequestsPage = () => {
                     <tr>
                       <th style={{ textAlign: 'left', padding: '4px 6px' }}>Student</th>
                       <th style={{ textAlign: 'left', padding: '4px 6px' }}>Roll</th>
-                      <th style={{ textAlign: 'left', padding: '4px 6px' }}>Trade / Batch</th>
+                      <th style={{ textAlign: 'left', padding: '4px 6px' }}>Trade</th>
                       <th style={{ textAlign: 'left', padding: '4px 6px' }}>Status</th>
                       {isPrincipal && <th style={{ textAlign: 'left', padding: '4px 6px' }}>Action</th>}
                     </tr>
@@ -429,7 +405,7 @@ export const RequestsPage = () => {
                         </td>
                         <td style={{ padding: '4px 6px' }}>{r.studentRollNumber}</td>
                         <td style={{ padding: '4px 6px' }}>
-                          {r.tradeId} / {r.batchId}
+                          {r.tradeId}
                         </td>
                         <td style={{ padding: '4px 6px' }}>
                           <StatusPill status={r.status === 'PENDING' ? 'Pending' : r.status === 'APPROVED' ? 'Active' : 'Inactive'} />
