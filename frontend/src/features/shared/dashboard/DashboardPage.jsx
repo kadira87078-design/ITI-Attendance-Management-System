@@ -315,6 +315,16 @@ export const DashboardPage = () => {
         </div>
       )}
 
+      {!isStudent && allPerformance && (
+        <div className="grid-kpi">
+          <StatCard label="Total Students (Monthly)" value={allPerformance.totalStudents} sub="All trades" />
+          <StatCard label="Total Present (Monthly)" value={allPerformance.totalPresent} accent="#138454" sub="This month" />
+          <StatCard label="Total Absent (Monthly)" value={allPerformance.totalAbsent} accent="#c33e49" sub="This month" />
+          <StatCard label="Monthly Attendance %" value={`${allPerformance.percent}%`} accent="#2864dc" sub={`${allPerformance.workingDays} working days`} />
+          <StatCard label="Total Trades" value={tradeBars.length} sub="This month" />
+        </div>
+      )}
+
       {isStudent && ownMonth && (
         <div className="grid-kpi" style={{ gridTemplateColumns: 'repeat(auto-fit,minmax(150px,1fr))' }}>
           <StatCard label="Present (month)" value={ownMonth.present} accent="#138454" sub={`${ownMonth.percent}% this month`} />
@@ -332,28 +342,6 @@ export const DashboardPage = () => {
             <p>
               {monthLabel(monthRef)} · {tradeBars.length} trades · {allPerformance.totalStudents} students
             </p>
-            <div className="hero-stats" style={{ marginTop: 16 }}>
-              <div className="hero-stat">
-                <div className="hs-v">{allPerformance.totalStudents}</div>
-                <div className="hs-l">Total Students</div>
-              </div>
-              <div className="hero-stat">
-                <div className="hs-v">{allPerformance.totalPresent}</div>
-                <div className="hs-l">Total Present</div>
-              </div>
-              <div className="hero-stat">
-                <div className="hs-v">{allPerformance.totalAbsent}</div>
-                <div className="hs-l">Total Absent</div>
-              </div>
-              <div className="hero-stat">
-                <div className="hs-v">{allPerformance.percent}%</div>
-                <div className="hs-l">Monthly Attendance %</div>
-              </div>
-              <div className="hero-stat">
-                <div className="hs-v">{tradeBars.length}</div>
-                <div className="hs-l">Total Trades</div>
-              </div>
-            </div>
           </div>
         </div>
       )}
