@@ -2,6 +2,7 @@ import { attendanceService, isOffDay } from './attendanceService';
 import { studentService } from './studentService';
 import { tradeService } from './tradeService';
 import { eachDayOfMonth, monthKey, parseKey, todayKey } from '../utils/dateUtils';
+import { attendanceStatusLabel } from './attendanceRecord';
 
 const round1 = (n) => Math.round(n * 10) / 10;
 const CACHE_TTL_MS = 5000;
@@ -23,8 +24,9 @@ const STATUS_WEIGHT = { Present: 3, Late: 2, Absent: 1 };
 const aggregateStatus = (records) => {
   let best = null;
   records.forEach((record) => {
-    if (!best || (STATUS_WEIGHT[record.status] || 0) > (STATUS_WEIGHT[best] || 0)) {
-      best = record.status;
+    const status = attendanceStatusLabel(record.status);
+    if (!best || (STATUS_WEIGHT[status] || 0) > (STATUS_WEIGHT[best] || 0)) {
+      best = status;
     }
   });
   return best;
