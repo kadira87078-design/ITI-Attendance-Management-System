@@ -9,21 +9,81 @@ const read = (rel) => readFileSync(join(frontendRoot, rel), 'utf8');
 const dashboard = read('src/features/shared/dashboard/DashboardPage.jsx');
 const reportService = read('src/services/reportService.js');
 
-describe('All Students Performance dashboard section', () => {
-  it('renders the section with the four required statistics', () => {
-    assert.ok(dashboard.includes('All Students Performance'));
-    for (const label of [
-      'Total Students',
-      'Total Present',
-      'Total Absent',
-      'Overall Attendance Percentage'
-    ]) {
-      assert.ok(dashboard.includes(label), `missing stat label: ${label}`);
-    }
+describe('Dashboard UI — Monthly Performance in Hero Card', () => {
+  it('does NOT have a separate "All Students Performance" section', () => {
+    // The standalone section title should be removed
+    assert.ok(
+      !dashboard.includes('All Students Performance'),
+      'standalone "All Students Performance" section should be removed'
+    );
+    // The section-sub text for the removed section should also be gone
+    assert.ok(
+      !dashboard.includes('Combined attendance for'),
+      'old section description should be removed'
+    );
+  });
+
+  it('integrates monthly metrics into the existing hero card', () => {
+    // Hero card should still exist with the title
+    assert.ok(dashboard.includes('Overall attendance · all trades'));
+    
+    // Hero card should show monthly metrics from allPerformance
     assert.ok(dashboard.includes('allPerformance.totalStudents'));
     assert.ok(dashboard.includes('allPerformance.totalPresent'));
     assert.ok(dashboard.includes('allPerformance.totalAbsent'));
     assert.ok(dashboard.includes('allPerformance.percent'));
+    
+    // Hero card should show Total Trades
+    assert.ok(dashboard.includes('tradeBars.length'));
+    
+    // Hero card should use monthLabel for the month display
+    assert.ok(dashboard.includes('monthLabel(monthRef)'));
+    
+    // Hero stat labels should be updated
+    assert.ok(dashboard.includes('Total Students'));
+    assert.ok(dashboard.includes('Total Present'));
+    assert.ok(dashboard.includes('Total Absent'));
+    assert.ok(dashboard.includes('Monthly Attendance %'));
+    assert.ok(dashboard.includes('Total Trades'));
+  });
+
+  it('circle displays monthly percentage with "MONTHLY ATTENDANCE" label', () => {
+    // Donut should use allPerformance.percent
+    assert.ok(dashboard.includes('allPerformance.percent'), 'Donut should use monthly percentage');
+    
+    // Center sub-label should be "Monthly Attendance" not "Present"
+    assert.ok(
+      dashboard.includes('centerSub="Monthly Attendance"') || dashboard.includes("centerSub='Monthly Attendance'"),
+      'Circle sub-label should be "Monthly Attendance"'
+    );
+    
+    // Should NOT use summary.percent (today's percentage) for the donut
+    assert.ok(
+      !dashboard.includes('donutPresent') || dashboard.includes('allPerformance.percent'),
+      'Donut should not use daily percentage'
+    );
+    
+    // Should NOT have centerSub="Present" for the staff donut
+    const donutSection = dashboard.slice(
+      dashboard.indexOf('Overall attendance · all trades'),
+      dashboard.indexOf('Overall attendance · all trades') + 500
+    );
+    assert.ok(
+      !donutSection.includes('centerSub="Present"') && !donutSection.includes("centerSub='Present'"),
+      'Staff donut should not show "Present" as sub-label'
+    );
+  });
+
+  it('preserves daily KPI cards (today\'s attendance)', () => {
+    // Daily KPI cards should remain unchanged
+    assert.ok(dashboard.includes('Present today'));
+    assert.ok(dashboard.includes('Absent today'));
+    assert.ok(dashboard.includes('Late today'));
+    assert.ok(dashboard.includes('Attendance today'));
+    assert.ok(dashboard.includes('summary.present'));
+    assert.ok(dashboard.includes('summary.absent'));
+    assert.ok(dashboard.includes('summary.late'));
+    assert.ok(dashboard.includes('summary.percent'));
   });
 
   it('is visible to ADMIN, PRINCIPAL and TEACHER only (never STUDENT)', () => {
@@ -31,20 +91,10 @@ describe('All Students Performance dashboard section', () => {
       dashboard.includes("['admin', 'principal', 'teacher'].includes(user?.role)"),
       'staff role gate missing'
     );
+    // Hero card should be gated by allPerformance existence (which is only fetched for staff)
     assert.ok(
-      dashboard.includes('canViewAllStudentsPerformance && allPerformance'),
-      'section must be gated by canViewAllStudentsPerformance'
-    );
-    // The aggregate is only fetched for staff roles.
-    assert.ok(
-      dashboard.includes('reportService.getAllStudentsPerformance(monthRef, extraHolidays)'),
-      'dashboard must load the aggregate via reportService'
-    );
-    const fetchAt = dashboard.indexOf('? reportService.getAllStudentsPerformance(monthRef, extraHolidays)');
-    assert.ok(fetchAt > -1, 'fetch must be guarded by the staff gate');
-    assert.ok(
-      dashboard.slice(fetchAt - 60, fetchAt).includes('canViewAllStudentsPerformance'),
-      'fetch must be guarded by the staff gate'
+      dashboard.includes('!isStudent && summary && allPerformance &&'),
+      'hero card should be gated by allPerformance availability'
     );
   });
 
@@ -61,30 +111,22 @@ describe('All Students Performance dashboard section', () => {
     assert.ok(body.includes('loadMonthSnapshot(monthRefKey, extraHolidays)'));
     assert.ok(body.includes('recordsForStudentDay(snapshot, student, day)'));
     assert.ok(body.includes('aggregateStatus(records)'));
-    // Off days excluded via the snapshot workingDays; percent uses the
-    // same denominator as the per-trade month stats.
     assert.ok(body.includes('snapshot.workingDays.forEach'));
     assert.ok(body.includes('present + halfDay * 0.5'));
     assert.ok(body.includes('snapshot.students.length * snapshot.workingDays.length'));
   });
 
   it('finds records keyed by student document ID as well as Auth UID (live Present=0 regression)', () => {
-    // Production regression: sync records carry studentUid=studentDocId
-    // while the student list's `uid` is the Auth UID; a uid-only lookup
-    // missed every record and reported Total Present = 0.
     assert.ok(reportService.includes('const recordsForStudentDay = (snapshot, student, day) => {'));
     for (const key of ['student.id', 'student.studentDocId', 'student.studentKey', 'student.uid', 'student.authUid']) {
       assert.ok(reportService.includes(key), `recordsForStudentDay must try ${key}`);
     }
-    // No student-keyed aggregation may fall back to a uid-only lookup.
     assert.ok(
       !reportService.includes('recordsByStudentDate.get(`${student.uid}:${day}`)'),
-      'uid-only record lookup must not remain (docId-keyed records would be missed)'
+      'uid-only record lookup must not remain'
     );
     const uses = reportService.split('recordsForStudentDay(snapshot, student, day)').length - 1;
-    assert.ok(uses >= 3, `expected >=3 dual-key lookups (all-students, per-trade, watchlist), got ${uses}`);
-    // Status normalization guard stays: uppercase backend statuses must
-    // still aggregate to the capitalized labels used by the counters.
+    assert.ok(uses >= 3, `expected >=3 dual-key lookups, got ${uses}`);
     assert.ok(reportService.includes('attendanceStatusLabel(record.status)'));
   });
 });

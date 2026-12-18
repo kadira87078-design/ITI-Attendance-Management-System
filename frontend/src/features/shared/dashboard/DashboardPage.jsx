@@ -35,7 +35,6 @@ export const DashboardPage = () => {
   const [summary, setSummary] = useState(null);
   const [allPerformance, setAllPerformance] = useState(null);
   const [ownMonth, setOwnMonth] = useState(null);
-  const [monthPercent, setMonthPercent] = useState(null);
   const [tradeBars, setTradeBars] = useState([]);
   const [trend, setTrend] = useState([]);
   const [topBottom, setTopBottom] = useState({ top5: [], bottom5: [] });
@@ -61,7 +60,7 @@ export const DashboardPage = () => {
     setLoading(true);
     setLoadError('');
     try {
-      const [daySummary, bars, trendData, tb, myMonth, list, instPct, allPerf] = await Promise.all([
+      const [daySummary, bars, trendData, tb, myMonth, list, allPerf] = await Promise.all([
         attendanceService.getDaySummary(selected, extraHolidays),
         reportService.getTradeStatsForDate(selected, extraHolidays),
         reportService.getMonthTrend(monthRef, extraHolidays),
@@ -77,7 +76,6 @@ export const DashboardPage = () => {
           }
         })(),
         reportService.getWatchlist(monthRef, extraHolidays, 75, 10),
-        reportService.getInstituteMonthPercent(monthRef, extraHolidays),
         // Staff-only aggregate; never fetched for STUDENT callers.
         canViewAllStudentsPerformance
           ? reportService.getAllStudentsPerformance(monthRef, extraHolidays)
@@ -90,7 +88,6 @@ export const DashboardPage = () => {
       setTopBottom(tb);
       setOwnMonth(myMonth);
       setWatchlist(list);
-      setMonthPercent(instPct);
       setAllPerformance(allPerf);
 
       if (isStudent) {
@@ -217,7 +214,6 @@ export const DashboardPage = () => {
 
   if (loading && !summary) return <Loader label="Loading dashboard…" />;
 
-  const donutPresent = summary?.percent ?? 0;
   const selectedIsHoliday = isHoliday(selected);
 
   const attendanceColumns = [
@@ -328,57 +324,36 @@ export const DashboardPage = () => {
         </div>
       )}
 
-      {!isStudent && summary && (
+      {!isStudent && summary && allPerformance && (
         <div className="card hero">
-          <Donut percent={donutPresent} centerLabel={`${donutPresent}%`} centerSub="Present" />
+          <Donut percent={allPerformance.percent} centerLabel={`${allPerformance.percent}%`} centerSub="Monthly Attendance" />
           <div style={{ flex: '1 1 280px' }}>
             <h2>Overall attendance · all trades</h2>
             <p>
-              {fmtDate(selected)} · {monthPercent != null ? `Month average ${monthPercent}% · ` : ''}
-              {tradeBars.length} trades · {summary.total} students
+              {monthLabel(monthRef)} · {tradeBars.length} trades · {allPerformance.totalStudents} students
             </p>
             <div className="hero-stats" style={{ marginTop: 16 }}>
               <div className="hero-stat">
-                <div className="hs-v">{summary.total}</div>
-                <div className="hs-l">Total</div>
+                <div className="hs-v">{allPerformance.totalStudents}</div>
+                <div className="hs-l">Total Students</div>
               </div>
               <div className="hero-stat">
-                <div className="hs-v">{summary.present}</div>
-                <div className="hs-l">Present</div>
+                <div className="hs-v">{allPerformance.totalPresent}</div>
+                <div className="hs-l">Total Present</div>
               </div>
               <div className="hero-stat">
-                <div className="hs-v">{summary.absent}</div>
-                <div className="hs-l">Absent</div>
+                <div className="hs-v">{allPerformance.totalAbsent}</div>
+                <div className="hs-l">Total Absent</div>
               </div>
               <div className="hero-stat">
-                <div className="hs-v">{summary.late}</div>
-                <div className="hs-l">Late</div>
+                <div className="hs-v">{allPerformance.percent}%</div>
+                <div className="hs-l">Monthly Attendance %</div>
               </div>
               <div className="hero-stat">
                 <div className="hs-v">{tradeBars.length}</div>
-                <div className="hs-l">Trades</div>
+                <div className="hs-l">Total Trades</div>
               </div>
             </div>
-          </div>
-        </div>
-      )}
-
-      {canViewAllStudentsPerformance && allPerformance && (
-        <div className="card" style={{ padding: '18px 20px', marginTop: 16 }}>
-          <h3 className="section-title">All Students Performance</h3>
-          <p className="section-sub">
-            Combined attendance for {monthLabel(monthRef)} · Sundays, holidays and 1st/3rd Saturdays excluded
-          </p>
-          <div className="grid-kpi" style={{ marginTop: 14 }}>
-            <StatCard label="Total Students" value={allPerformance.totalStudents} sub="All students" />
-            <StatCard label="Total Present" value={allPerformance.totalPresent} accent="#138454" sub="This month" />
-            <StatCard label="Total Absent" value={allPerformance.totalAbsent} accent="#c33e49" sub="This month" />
-            <StatCard
-              label="Overall Attendance Percentage"
-              value={`${allPerformance.percent}%`}
-              accent="#2864dc"
-              sub={`${allPerformance.workingDays} working days`}
-            />
           </div>
         </div>
       )}
