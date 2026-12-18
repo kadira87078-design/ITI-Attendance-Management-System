@@ -74,16 +74,19 @@ describe('Dashboard UI — Monthly Performance in Hero Card', () => {
     );
   });
 
-  it('preserves daily KPI cards (today\'s attendance)', () => {
-    // Daily KPI cards should remain unchanged
-    assert.ok(dashboard.includes('Present today'));
-    assert.ok(dashboard.includes('Absent today'));
-    assert.ok(dashboard.includes('Late today'));
-    assert.ok(dashboard.includes('Attendance today'));
-    assert.ok(dashboard.includes('summary.present'));
-    assert.ok(dashboard.includes('summary.absent'));
-    assert.ok(dashboard.includes('summary.late'));
-    assert.ok(dashboard.includes('summary.percent'));
+  it('removes daily KPI cards (today\'s attendance) and keeps monthly KPI cards', () => {
+    // Daily KPI cards should be removed
+    assert.ok(!dashboard.includes('Present today'), 'Present today should be removed');
+    assert.ok(!dashboard.includes('Absent today'), 'Absent today should be removed');
+    assert.ok(!dashboard.includes('Late today'), 'Late today should be removed');
+    assert.ok(!dashboard.includes('Attendance today'), 'Attendance today should be removed');
+    
+    // Monthly KPI cards should remain
+    assert.ok(dashboard.includes('Total Students (Monthly)'));
+    assert.ok(dashboard.includes('Total Present (Monthly)'));
+    assert.ok(dashboard.includes('Total Absent (Monthly)'));
+    assert.ok(dashboard.includes('Monthly Attendance %'));
+    assert.ok(dashboard.includes('Total Trades'));
   });
 
   it('is visible to ADMIN, PRINCIPAL and TEACHER only (never STUDENT)', () => {

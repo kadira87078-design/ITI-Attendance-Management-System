@@ -305,16 +305,6 @@ export const DashboardPage = () => {
         <div className="refresh-bar" role="progressbar" aria-label="Refreshing dashboard" />
       )}
 
-      {!isStudent && summary && (
-        <div className="grid-kpi">
-          <StatCard label="Total students" value={summary.total} sub="All trades" />
-          <StatCard label="Present today" value={summary.present} accent="#138454" sub={fmtShort(selected)} />
-          <StatCard label="Absent today" value={summary.absent} accent="#c33e49" sub={fmtShort(selected)} />
-          <StatCard label="Late today" value={summary.late} accent="#c2410c" sub={fmtShort(selected)} />
-          <StatCard label="Attendance today" value={`${summary.percent}%`} accent="#2864dc" sub="Present / total" />
-        </div>
-      )}
-
       {!isStudent && allPerformance && (
         <div className="grid-kpi">
           <StatCard label="Total Students (Monthly)" value={allPerformance.totalStudents} sub="All trades" />
