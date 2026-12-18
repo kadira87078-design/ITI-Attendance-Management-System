@@ -87,6 +87,21 @@ const loadMonthSnapshot = (monthRefKey, extraHolidays = []) => {
 
 const recordDateInRange = (date, start, end) => date >= start && date <= end;
 
+// Attendance records are keyed by the identity stored on the record
+// (student document ID for sync/new-format records, Auth UID for legacy
+// manual records), while the student list carries both identifiers.
+// Look up under every identity the student is known by so records are
+// never missed because of the keying difference.
+const recordsForStudentDay = (snapshot, student, day) => {
+  const keys = [student.id, student.studentDocId, student.studentKey, student.uid, student.authUid];
+  for (const key of keys) {
+    if (!key) continue;
+    const records = snapshot.recordsByStudentDate.get(`${key}:${day}`);
+    if (records) return records;
+  }
+  return undefined;
+};
+
 const currentMonthDayStats = (snapshot) => {
   const byDay = new Map();
   snapshot.days.forEach((day) => {
@@ -119,7 +134,7 @@ const studentPercentForTrade = (snapshot, tradeCode) => {
   students.forEach((student) => {
     snapshot.days.forEach((day) => {
       if (snapshot.offDaySet.has(day)) return;
-      const records = snapshot.recordsByStudentDate.get(`${student.uid}:${day}`);
+      const records = recordsForStudentDay(snapshot, student, day);
       const status = records ? aggregateStatus(records) : null;
       if (status === 'Present') present += 1;
       else if (status === 'Half Day') halfDay += 1;
@@ -230,7 +245,7 @@ export const reportService = {
 
     snapshot.students.forEach((student) => {
       snapshot.workingDays.forEach((day) => {
-        const records = snapshot.recordsByStudentDate.get(`${student.uid}:${day}`);
+        const records = recordsForStudentDay(snapshot, student, day);
         const status = records ? aggregateStatus(records) : null;
         if (status === 'Present') present += 1;
         else if (status === 'Absent') absent += 1;
@@ -273,7 +288,7 @@ export const reportService = {
 
       snapshot.days.forEach((day) => {
         if (snapshot.offDaySet.has(day)) return;
-        const records = snapshot.recordsByStudentDate.get(`${student.uid}:${day}`);
+        const records = recordsForStudentDay(snapshot, student, day);
         const status = records ? aggregateStatus(records) : null;
         if (!status) return;
         recordedDays += 1;

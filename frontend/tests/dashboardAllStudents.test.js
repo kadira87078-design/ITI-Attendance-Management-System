@@ -59,12 +59,32 @@ describe('All Students Performance dashboard section', () => {
     assert.ok(reportService.includes('async getAllStudentsPerformance(monthRefKey, extraHolidays = [])'));
     const body = reportService.slice(reportService.indexOf('getAllStudentsPerformance'));
     assert.ok(body.includes('loadMonthSnapshot(monthRefKey, extraHolidays)'));
-    assert.ok(body.includes('recordsByStudentDate.get(`${student.uid}:${day}`)'));
+    assert.ok(body.includes('recordsForStudentDay(snapshot, student, day)'));
     assert.ok(body.includes('aggregateStatus(records)'));
     // Off days excluded via the snapshot workingDays; percent uses the
     // same denominator as the per-trade month stats.
     assert.ok(body.includes('snapshot.workingDays.forEach'));
     assert.ok(body.includes('present + halfDay * 0.5'));
     assert.ok(body.includes('snapshot.students.length * snapshot.workingDays.length'));
+  });
+
+  it('finds records keyed by student document ID as well as Auth UID (live Present=0 regression)', () => {
+    // Production regression: sync records carry studentUid=studentDocId
+    // while the student list's `uid` is the Auth UID; a uid-only lookup
+    // missed every record and reported Total Present = 0.
+    assert.ok(reportService.includes('const recordsForStudentDay = (snapshot, student, day) => {'));
+    for (const key of ['student.id', 'student.studentDocId', 'student.studentKey', 'student.uid', 'student.authUid']) {
+      assert.ok(reportService.includes(key), `recordsForStudentDay must try ${key}`);
+    }
+    // No student-keyed aggregation may fall back to a uid-only lookup.
+    assert.ok(
+      !reportService.includes('recordsByStudentDate.get(`${student.uid}:${day}`)'),
+      'uid-only record lookup must not remain (docId-keyed records would be missed)'
+    );
+    const uses = reportService.split('recordsForStudentDay(snapshot, student, day)').length - 1;
+    assert.ok(uses >= 3, `expected >=3 dual-key lookups (all-students, per-trade, watchlist), got ${uses}`);
+    // Status normalization guard stays: uppercase backend statuses must
+    // still aggregate to the capitalized labels used by the counters.
+    assert.ok(reportService.includes('attendanceStatusLabel(record.status)'));
   });
 });
