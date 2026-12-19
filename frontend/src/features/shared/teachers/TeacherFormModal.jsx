@@ -7,6 +7,7 @@ import {
   joiningDateDisplay,
   yearFromCanonicalDate
 } from '../../../utils/dateUtils';
+import { isValidPhoneInput, PHONE_REQUIRED_MESSAGE, PHONE_INVALID_MESSAGE } from '../../../utils/phone';
 
 /**
  * Create/Edit teacher modal shared by the Teachers page (edit only) and
@@ -17,7 +18,7 @@ import {
  */
 export const TeacherFormModal = ({ open, mode = 'create', teacher = null, trades = [], onClose, onSubmit }) => {
   const editing = mode === 'edit';
-  const [form, setForm] = useState({ name: '', joiningDate: '', tradeId: '', status: 'Active' });
+  const [form, setForm] = useState({ name: '', joiningDate: '', tradeId: '', status: 'Active', phone: '' });
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
@@ -27,7 +28,8 @@ export const TeacherFormModal = ({ open, mode = 'create', teacher = null, trades
       name: teacher?.name || '',
       joiningDate: teacher ? joiningDateDisplay(teacher) : '',
       tradeId: teacher?.tradeId || '',
-      status: teacher?.status || 'Active'
+      status: teacher?.status || 'Active',
+      phone: teacher?.phone || ''
     });
     setError('');
   }, [open, teacher, mode]);
@@ -47,13 +49,20 @@ export const TeacherFormModal = ({ open, mode = 'create', teacher = null, trades
     if (editing && form.joiningDate.trim() && !parsedJoiningDate) {
       return setError('Joining date must be a valid date in DD-MM-YYYY format (e.g. 15-07-2022).');
     }
+    // Phase 2: phone required for new teacher registrations; optional on
+    // edit (legacy teachers may have none) but validated when supplied.
+    if (!editing && !form.phone.trim()) return setError(PHONE_REQUIRED_MESSAGE);
+    if (form.phone.trim() && !isValidPhoneInput(form.phone)) {
+      return setError(PHONE_INVALID_MESSAGE);
+    }
     setSubmitting(true);
     try {
       await onSubmit({
         name: form.name.trim(),
         joiningDate: parsedJoiningDate || '',
         tradeId: form.tradeId,
-        status: form.status
+        status: form.status,
+        phone: form.phone.trim()
       });
       onClose?.();
     } catch (err) {
@@ -97,6 +106,13 @@ export const TeacherFormModal = ({ open, mode = 'create', teacher = null, trades
         onChange={(e) => setForm({ ...form, joiningDate: e.target.value })}
         placeholder="e.g. 15-07-2022"
         autoComplete="off"
+      />
+      <Input
+        label={editing ? 'Phone' : 'Phone *'}
+        name="phone"
+        value={form.phone}
+        onChange={(e) => setForm({ ...form, phone: e.target.value })}
+        placeholder="Phone number"
       />
       {form.tradeId && joiningYear && (
         <p style={{ color: 'var(--muted)', fontSize: 12.5, margin: '0 0 10px' }}>

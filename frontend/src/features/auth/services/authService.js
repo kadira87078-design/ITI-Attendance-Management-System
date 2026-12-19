@@ -4,19 +4,16 @@ import {
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signOut,
-  updatePassword,
-  updateProfile
+  updatePassword
 } from 'firebase/auth';
 import {
   Timestamp,
   doc,
   getDoc,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
-  writeBatch
+  setDoc
 } from 'firebase/firestore';
 import { auth, db } from '../../../firebase/client';
+import { getCachedProfile } from '../../../firebase/session';
 import { normalizeRole } from '../../../constants/roles';
 import { callFunction, fromBackendStatus } from '../../../services/api';
 
@@ -142,6 +139,10 @@ const readUserProfile = async (firebaseUser) => {
     profile.parentGuardianName = student.parentGuardianName || '';
     profile.parentGuardianPhone = student.parentGuardianPhone || '';
     profile.loginId = student.loginId || profile.loginId;
+    // Mirror the teacher branch: TradesPage/TradeDetailPage scope a
+    // student's visible trades from profile.trades, so it must be populated
+    // from the assigned tradeId (empty when unassigned).
+    profile.trades = profile.tradeId ? [String(profile.tradeId).trim().toUpperCase()] : [];
   }
 
   if (role === 'teacher') {
@@ -165,7 +166,7 @@ const readUserProfile = async (firebaseUser) => {
     profile.address = teacher.address || profile.address;
     profile.joiningDate = teacher.joiningDate || '';
     profile.designation = teacher.designation || '';
-    profile.trades = profile.tradeId ? [profile.tradeId] : [];
+    profile.trades = profile.tradeId ? [String(profile.tradeId).trim().toUpperCase()] : [];
   }
 
   return profile;
@@ -230,60 +231,56 @@ export const authService = {
     }
   },
 
-  async updateDisplayName(name) {
+  /**
+   * Display-name self-service. Only ADMIN/PRINCIPAL are allowed by the
+   * backend updateOwnProfile callable (teachers/students have their names
+   * managed by the Administrator). The backend also syncs the Auth
+   * displayName and users/{uid}.name atomically with role checks.
+   */
+  async updateDisplayName(name, role = null) {
     const user = auth.currentUser;
     if (!user) throw new Error('You are not signed in.');
+    // Defence-in-depth (server enforces authoritatively): display-name
+    // self-editing is ADMIN/PRINCIPAL only.
+    const effectiveRole = String(role || getCachedProfile()?.role || '').toLowerCase();
+    if (effectiveRole && !['admin', 'principal'].includes(effectiveRole)) {
+      throw new Error('Your display name cannot be edited directly. Please contact your administrator for assistance.');
+    }
     const value = String(name || '').trim();
     if (!value) throw new Error('Display name cannot be empty.');
     try {
-      await updateProfile(user, { displayName: value });
-      await updateDoc(doc(db, 'users', user.uid), {
-        name: value,
-        updatedAt: serverTimestamp()
-      });
-      return true;
+      return await callFunction('updateOwnProfile', { name: value });
     } catch (err) {
-      if (err?.code?.startsWith('auth/')) throw friendlyAuthError(err);
       throw new Error(err?.message || 'Could not update your display name.');
     }
   },
 
   /**
-   * Self-service contact/profile fields. Firestore rules restrict which
-   * fields each role may write on its own documents (students: phone,
-   * address, dateOfBirth, parentGuardianPhone; teachers: phone, address;
-   * users doc mirror: phone/address subset allowed by users rules).
-   * Only non-empty provided fields are written.
+   * Self-service contact fields routed through the trusted backend
+   * `updateOwnProfile` callable. Server-side policy:
+   *   - ADMIN/PRINCIPAL: phone + home address
+   *   - TEACHER: phone + home address (never display name)
+   *   - STUDENT: no self-edit (backend rejects with permission-denied)
+   * Uniqueness and normalization of phone numbers are enforced by the
+   * backend against the cross-role phone index; direct Firestore writes to
+   * these profile fields are denied by security rules.
    */
   async updateOwnProfileFields(fields = {}, role = null) {
     const user = auth.currentUser;
     if (!user) throw new Error('You are not signed in.');
-    const allowed = ['phone', 'address', 'dateOfBirth', 'parentGuardianPhone'];
-    const updates = {};
-    for (const key of allowed) {
-      if (typeof fields[key] === 'string' && fields[key].trim()) {
-        updates[key] = fields[key].trim();
-      }
+    const effectiveRole = role || user.role || '';
+    if (!['admin', 'principal', 'teacher'].includes(String(effectiveRole).toLowerCase())) {
+      throw new Error('Your contact details cannot be edited directly. Please contact your administrator for assistance.');
     }
-    if (!Object.keys(updates).length) return;
-    const now = serverTimestamp();
-    const batch = writeBatch(db);
-    // users/{uid} owner rules only permit phone (not address) self-edits;
-    // address lives on the role profile document only.
-    const usersUpdates = { updatedAt: now };
-    if (updates.phone) usersUpdates.phone = updates.phone;
-    batch.update(doc(db, 'users', user.uid), usersUpdates);
-    if (role === 'student') {
-      batch.update(doc(db, 'students', user.uid), { ...updates, updatedAt: now });
-    } else if (role === 'teacher') {
-      const teacherUpdates = {};
-      if (updates.phone) teacherUpdates.phone = updates.phone;
-      if (updates.address) teacherUpdates.address = updates.address;
-      if (Object.keys(teacherUpdates).length) {
-        batch.update(doc(db, 'teachers', user.uid), { ...teacherUpdates, updatedAt: now });
-      }
+    const payload = {};
+    if (typeof fields.phone === 'string') payload.phone = fields.phone.trim();
+    if (typeof fields.address === 'string') payload.address = fields.address.trim();
+    if (!Object.keys(payload).length) return null;
+    try {
+      return await callFunction('updateOwnProfile', payload);
+    } catch (err) {
+      throw new Error(err?.message || 'Could not update your contact details.');
     }
-    await batch.commit();
   },
 
   /**

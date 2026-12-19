@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { Bell, ChevronDown, LogOut, UserRound } from 'lucide-react';
+import { Bell, ChevronDown, LogOut, Menu, UserRound } from 'lucide-react';
 import { useAuth } from '../../app/providers/AuthProvider';
 import { useNotifications } from '../../contexts/NotificationContext';
 import { Avatar } from '../common/Avatar';
@@ -33,7 +33,7 @@ const timeAgo = (iso) => {
   return `${Math.floor(hrs / 24)}d ago`;
 };
 
-export const Navbar = () => {
+export const Navbar = ({ navOpen = false, onOpenNav }) => {
   const { user, logout } = useAuth();
   const { notifications, unreadCount, markAllRead, markRead } = useNotifications();
   const [openMenu, setOpenMenu] = useState(null);
@@ -68,11 +68,23 @@ export const Navbar = () => {
 
   return (
     <header className="topbar">
-      <nav className="crumb" aria-label="Breadcrumb">
-        <span className="crumb-inst">Lalji Mehrotra Technical Institute</span>
-        <span aria-hidden="true">/</span>
-        <strong>{crumbFor(location.pathname)}</strong>
-      </nav>
+      <div className="topbar-left">
+        <button
+          type="button"
+          className="icon-btn menu-btn"
+          aria-label="Open navigation menu"
+          aria-controls="app-sidebar"
+          aria-expanded={navOpen}
+          onClick={onOpenNav}
+        >
+          <Menu size={19} />
+        </button>
+        <nav className="crumb" aria-label="Breadcrumb">
+          <span className="crumb-inst">Lalji Mehrotra Technical Institute</span>
+          <span aria-hidden="true">/</span>
+          <strong>{crumbFor(location.pathname)}</strong>
+        </nav>
+      </div>
 
       <div className="topbar-right" ref={wrapRef}>
         <div className="dropdown">

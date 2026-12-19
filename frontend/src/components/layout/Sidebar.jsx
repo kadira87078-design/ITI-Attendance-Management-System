@@ -8,7 +8,8 @@ import {
   UserRoundCheck,
   FileText,
   UserRound,
-  ShieldCheck
+  ShieldCheck,
+  X
 } from 'lucide-react';
 import { useAuth } from '../../app/providers/AuthProvider';
 
@@ -24,45 +25,61 @@ export const MENU_ITEMS = [
   { key: 'profile', label: 'My Profile', to: '/profile', icon: UserRound, roles: ['admin', 'principal', 'teacher', 'student'] }
 ];
 
-export const Sidebar = () => {
+export const Sidebar = ({ open = false, onClose }) => {
   const { user } = useAuth();
   const items = MENU_ITEMS.filter((m) => m.roles.includes(user?.role));
   const studentsTo =
     user?.role === 'student' && user?.studentId ? `/students/${user.studentId}` : '/students';
 
   return (
-    <aside className="side" aria-label="Primary">
-      <div className="side-brand">
-        <img src="/assets/logo.png" alt="Lalji Mehrotra Technical Institute logo" />
-        <div className="b-txt">
-          <div className="b-name">Lalji Mehrotra Technical Institute</div>
-          <div className="b-sub">Attendance System</div>
+    <>
+      <div
+        className={`side-overlay${open ? ' open' : ''}`}
+        onClick={onClose}
+        aria-hidden="true"
+      />
+      <aside id="app-sidebar" className={`side${open ? ' open' : ''}`} aria-label="Primary">
+        <div className="side-brand">
+          <img src="/assets/logo.png" alt="Lalji Mehrotra Technical Institute logo" />
+          <div className="b-txt">
+            <div className="b-name">Lalji Mehrotra Technical Institute</div>
+            <div className="b-sub">Attendance System</div>
+          </div>
+          <button
+            type="button"
+            className="side-close icon-btn"
+            aria-label="Close navigation menu"
+            onClick={onClose}
+          >
+            <X size={18} />
+          </button>
         </div>
-      </div>
-      <nav className="side-nav">
-        {items.map((item) => {
-          const Icon = item.icon;
-          const to = item.key === 'students' ? studentsTo : item.to;
-          const label =
-            item.key === 'students' && user?.role === 'student' ? item.studentLabel : item.label;
-          return (
-            <NavLink
-              key={item.key}
-              to={to}
-              className={({ isActive }) => `side-link${isActive ? ' active' : ''}`}
-              aria-label={label}
-            >
-              <Icon size={19} aria-hidden="true" />
-              <span>{label}</span>
-            </NavLink>
-          );
-        })}
-      </nav>
-      <div className="side-foot">
-        Lalji Mehrotra Technical Institute
-        <br />
-        Attendance System
-      </div>
-    </aside>
+        <nav className="side-nav">
+          {items.map((item) => {
+            const Icon = item.icon;
+            const to = item.key === 'students' ? studentsTo : item.to;
+            const label =
+              item.key === 'students' && user?.role === 'student' ? item.studentLabel : item.label;
+            return (
+              <NavLink
+                key={item.key}
+                to={to}
+                onClick={onClose}
+                className={({ isActive }) => `side-link${isActive ? ' active' : ''}`}
+                aria-label={label}
+              >
+                <Icon size={19} aria-hidden="true" />
+                <span>{label}</span>
+              </NavLink>
+            );
+          })}
+        </nav>
+        <div className="side-foot">
+          Lalji Mehrotra Technical Institute
+          <br />
+          Attendance System
+        </div>
+      </aside>
+    </>
   );
 };

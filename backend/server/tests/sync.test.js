@@ -1353,13 +1353,24 @@ describe("Student Master sync", () => {
   let syncMaster;
   let previewMaster;
 
-  const masterRow = (overrides = {}) => ({
-    name: "Aarav Sharma",
-    rollNumber: "ITI2024001",
-    tradeId: "RACS",
-    batchId: "BATCH-1",
-    ...overrides,
-  });
+  // Phase 2: sync-created students require a valid phone. Rows for NEW
+  // rolls (rollNumber overridden) get a deterministic unique phone derived
+  // from the roll; rows targeting the seeded existing student keep no
+  // phone so update/unchanged behaviour is exercised as before.
+  const masterRow = (overrides = {}) => {
+    const row = {
+      name: "Aarav Sharma",
+      rollNumber: "ITI2024001",
+      tradeId: "RACS",
+      batchId: "BATCH-1",
+      ...overrides,
+    };
+    if (overrides.rollNumber && !("phone" in overrides)) {
+      const digits = String(overrides.rollNumber).replace(/\D/g, "") || "1001";
+      row.phone = `91${digits.padStart(10, "0").slice(-10)}`;
+    }
+    return row;
+  };
 
   const deviceCtx = (rows, { deviceId = MASTER_DEVICE, key = MASTER_KEY } = {}) => ({
     req: { headers: { "x-sync-device-id": deviceId, "x-sync-key": key } },
@@ -1540,6 +1551,31 @@ describe("Student Master sync", () => {
     const untouched = db.read("students", STUDENT_B);
     assert.equal(untouched.status, "ACTIVE");
     assert.equal(untouched.name, "Diya Patel");
+  });
+
+  it("requires a valid phone for new sync creations (Phase 2)", async () => {
+    const missing = await previewMaster(
+      deviceCtx([masterRow({ rollNumber: "3010", phone: "" })]),
+    );
+    assert.equal(missing.results[0].status, "invalid");
+    assert.match(missing.results[0].reason, /Phone number is required/);
+
+    const malformed = await previewMaster(
+      deviceCtx([masterRow({ rollNumber: "3011", phone: "12345" })]),
+    );
+    assert.equal(malformed.results[0].status, "invalid");
+    assert.match(malformed.results[0].reason, /Invalid phone number/);
+    assert.equal(provisionCalls.length, 0);
+  });
+
+  it("normalizes phone updates through sync instead of storing the raw value (Phase 2)", async () => {
+    const result = await syncMaster(
+      deviceCtx([masterRow({ name: "Aarav Sharma", phone: "+91 98111-22222" })]),
+    );
+    assert.equal(result.results[0].status, "updated");
+    const student = db.read("students", STUDENT_A);
+    assert.equal(student.phone, "919811122222");
+    assert.equal(student.phoneNormalized, "919811122222");
   });
 });
 

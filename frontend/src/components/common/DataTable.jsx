@@ -66,7 +66,7 @@ export const DataTable = ({ columns, rows, onRowClick, emptyMessage }) => {
               }
             >
               {columns.map((col) => (
-                <td key={col.key}>{col.render ? col.render(row) : row[col.key]}</td>
+                <td key={col.key} data-label={col.label}>{col.render ? col.render(row) : row[col.key]}</td>
               ))}
             </tr>
           ))}

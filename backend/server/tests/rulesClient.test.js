@@ -285,6 +285,26 @@ describe("Firestore rules (client SDK, emulator)", { skip: !enabled }, () => {
       ),
       403,
     );
+    // Self profile/contact edits (incl. teachers' phone/address) are only
+    // accepted through the backend updateOwnProfile callable.
+    assert.equal(
+      await fsReq(
+        fx.teacherFits.token,
+        "PATCH",
+        `/teachers/${fx.teacherFits.uid}?updateMask.fieldPaths=phone`,
+        fields({ phone: "9999999999" }),
+      ),
+      403,
+    );
+    assert.equal(
+      await fsReq(
+        fx.teacherFits.token,
+        "PATCH",
+        `/users/${fx.teacherFits.uid}?updateMask.fieldPaths=name`,
+        fields({ name: "Renamed" }),
+      ),
+      403,
+    );
   });
 
   it("TEACHER: date-wide attendance list never leaks out-of-scope records", async () => {
@@ -340,7 +360,7 @@ describe("Firestore rules (client SDK, emulator)", { skip: !enabled }, () => {
     assert.equal(sq.status, 200, `constrained list should succeed, got ${sq.status}`);
   });
 
-  it("STUDENT: own reads only, protected-field writes denied", async () => {
+  it("STUDENT: own reads only, protected-field and profile writes denied", async () => {
     assert.equal(await fsReq(fx.student.token, "GET", `/students/${fx.student.uid}`), 200);
     assert.equal(await fsReq(fx.student.token, "GET", `/users/${fx.student.uid}`), 200);
     assert.equal(await fsReq(fx.student.token, "GET", `/students/${fx.studentFits.uid}`), 403);
@@ -362,6 +382,35 @@ describe("Firestore rules (client SDK, emulator)", { skip: !enabled }, () => {
         "PATCH",
         `/users/${fx.student.uid}?updateMask.fieldPaths=role`,
         fields({ role: "PRINCIPAL" }),
+      ),
+      403,
+    );
+    // Fix E/F: no direct client self-edits of profile/contact fields; the
+    // trusted backend callable `updateOwnProfile` is the only path.
+    assert.equal(
+      await fsReq(
+        fx.student.token,
+        "PATCH",
+        `/students/${fx.student.uid}?updateMask.fieldPaths=phone`,
+        fields({ phone: "9999999999" }),
+      ),
+      403,
+    );
+    assert.equal(
+      await fsReq(
+        fx.student.token,
+        "PATCH",
+        `/users/${fx.student.uid}?updateMask.fieldPaths=phone`,
+        fields({ phone: "9999999999" }),
+      ),
+      403,
+    );
+    assert.equal(
+      await fsReq(
+        fx.student.token,
+        "PATCH",
+        `/users/${fx.student.uid}?updateMask.fieldPaths=name`,
+        fields({ name: "Renamed" }),
       ),
       403,
     );
@@ -426,5 +475,22 @@ describe("Firestore rules (client SDK, emulator)", { skip: !enabled }, () => {
         `${label} create`,
       );
     }
+  });
+
+  it("PHONE INDEX: no client role may read or write uniqueness reservations", async () => {
+    for (const [label, token] of [
+      ["admin", fx.admin.token],
+      ["principal", fx.principal.token],
+      ["teacher", fx.teacherFits.token],
+      ["student", fx.student.token],
+    ]) {
+      assert.equal(await fsReq(token, "GET", `/phone_index/919999999999`), 403, `${label} read`);
+      assert.equal(
+        await fsReq(token, "POST", `/phone_index?documentId=919888888888`, fields({ uid: fx.student.uid })),
+        403,
+        `${label} create`,
+      );
+    }
+    assert.notEqual(await fsReq(null, "GET", `/phone_index/919999999999`), 200);
   });
 });

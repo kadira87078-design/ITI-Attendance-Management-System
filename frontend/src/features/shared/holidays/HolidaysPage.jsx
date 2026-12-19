@@ -86,7 +86,7 @@ export const HolidaysPage = () => {
         requests are submitted by teachers/students and decided by the Principal on the Requests page.
       </div>
 
-      <div className="grid-2" style={{ gridTemplateColumns: '1fr 1fr' }}>
+      <div className="grid-2 holidays-grid">
         <div className="card" style={{ padding: '20px 22px' }}>
           <h3 className="section-title">Extra holidays ({extraHolidays.length})</h3>
           <p className="section-sub">Declared holidays beyond the fixed schedule</p>
@@ -114,7 +114,7 @@ export const HolidaysPage = () => {
                   onChange={(e) => setTitle(e.target.value)}
                 />
               </div>
-              <div style={{ display: 'flex', gap: 8 }}>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                 <Button type="submit" variant="primary">
                   <CalendarPlus size={15} /> Mark holiday
                 </Button>
@@ -140,6 +140,8 @@ export const HolidaysPage = () => {
                     display: 'flex',
                     justifyContent: 'space-between',
                     alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: 8,
                     padding: '10px 2px',
                     borderBottom: '1px solid #f0f3f8'
                   }}

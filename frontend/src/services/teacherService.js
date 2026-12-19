@@ -68,6 +68,8 @@ export const teacherService = {
       status: toBackendStatus(data.status || 'Active')
     };
     if (data.tradeId) payload.tradeId = clean(data.tradeId);
+    // Required for new registrations (server enforces validity/uniqueness).
+    if (clean(data.phone)) payload.phone = clean(data.phone);
     // Joining date is stored canonically (YYYY-MM-DD); the backend derives
     // the joining year for the Login ID from it. Legacy callers may still
     // supply joiningYear alone.
@@ -120,6 +122,7 @@ export const teacherService = {
     if (data.teacherId) payload.teacherId = clean(data.teacherId);
     if (data.joiningDate !== undefined) payload.joiningDate = clean(data.joiningDate);
     if (data.joiningYear) payload.joiningYear = clean(data.joiningYear);
+    if (data.phone !== undefined) payload.phone = clean(data.phone);
     if (data.status) payload.status = toBackendStatus(data.status);
 
     const result = await callFunction('updateTeacher', payload);

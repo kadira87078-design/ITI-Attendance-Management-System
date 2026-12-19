@@ -1,4 +1,4 @@
-:root {
+﻿:root {
   --navy: #14243a;
   --navy-2: #1b3250;
   --blue: #2864dc;
@@ -184,6 +184,8 @@ label.field {
 /* Tables */
 .tbl-wrap {
   overflow-x: auto;
+  max-width: 100%;
+  -webkit-overflow-scrolling: touch;
 }
 table.tbl {
   width: 100%;
@@ -406,6 +408,27 @@ table.tbl {
   color: #7e93b0;
   border-top: 1px solid rgba(255, 255, 255, 0.08);
 }
+.side-overlay,
+.icon-btn.side-close,
+.icon-btn.menu-btn {
+  display: none;
+}
+.side-close {
+  margin-left: auto;
+  flex-shrink: 0;
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.16);
+  color: #fff;
+}
+.side-close:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+.topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
 
 /* Topbar */
 .topbar {
@@ -575,6 +598,7 @@ table.tbl {
   justify-content: center;
   z-index: 100;
   padding: 18px;
+  overflow-y: auto;
 }
 .modal-card {
   background: #fff;
@@ -607,6 +631,7 @@ table.tbl {
   justify-content: flex-end;
   gap: 10px;
   padding: 0 22px 20px;
+  flex-wrap: wrap;
 }
 
 .form-row {
@@ -1052,6 +1077,7 @@ table.tbl {
   padding: 12px 14px;
   background: #f8fafd;
   font-size: 12.5px;
+  overflow-x: auto;
 }
 .demo-creds summary {
   cursor: pointer;
@@ -1126,6 +1152,7 @@ table.tbl {
 }
 .row-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
 .top5-grid {
@@ -1190,6 +1217,20 @@ table.tbl {
   font-weight: 600;
   color: #22374f;
   margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+.page-head > div,
+.page-head h1,
+.page-head p {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.grid-kpi-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.holidays-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 .footer-note {
   text-align: center;
@@ -1210,27 +1251,67 @@ table.tbl {
 /* Responsive */
 @media (max-width: 1100px) {
   .grid-kpi {
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .grid-kpi-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .grid-2 {
-    grid-template-columns: 340px 1fr;
+    grid-template-columns: 340px minmax(0, 1fr);
+  }
+  .holidays-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 @media (max-width: 900px) {
+  /* Mobile/tablet navigation becomes an off-canvas drawer opened from the
+     topbar hamburger, so content gets the full viewport width. */
   .side {
-    width: 70px;
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: 272px;
+    max-width: 84vw;
+    height: 100vh;
+    height: 100dvh;
+    z-index: 90;
+    overflow-y: auto;
+    transform: translateX(-102%);
+    transition: transform 0.2s ease;
+    box-shadow: 0 18px 40px rgba(20, 36, 58, 0.35);
+    visibility: hidden;
   }
-  .side-brand .b-txt,
-  .side-link span,
-  .side-foot {
-    display: none;
+  .side.open {
+    transform: translateX(0);
+    visibility: visible;
   }
-  .side-link {
-    justify-content: center;
-    padding: 11px 0;
+  .side-overlay {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: rgba(20, 36, 58, 0.48);
+    z-index: 85;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s ease;
+  }
+  .side-overlay.open {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .icon-btn.side-close {
+    display: inline-flex;
+  }
+  .icon-btn.menu-btn {
+    display: inline-flex;
+    flex-shrink: 0;
   }
   .grid-2 {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .holidays-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
   /* Single column: flatten dashboard columns and order cards as
      calendar, per-trade, trend, donut, top 5. */
@@ -1269,9 +1350,76 @@ table.tbl {
     padding: 18px 16px 36px;
   }
 }
+/* Phones: tables become stacked label/value cards so every column and row
+   action stays visible and tappable without sideways scrolling. */
+@media (max-width: 700px) {
+  .tbl-wrap {
+    overflow-x: visible;
+  }
+  .card > .tbl-wrap {
+    padding: 10px;
+  }
+  table.tbl,
+  table.tbl tbody,
+  table.tbl tr,
+  table.tbl td {
+    display: block;
+    width: 100%;
+  }
+  table.tbl thead {
+    display: none;
+  }
+  table.tbl tr {
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    padding: 4px 12px;
+    margin: 0 0 12px;
+    background: #fff;
+  }
+  table.tbl tbody tr:last-child {
+    margin-bottom: 0;
+  }
+  table.tbl td {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 8px 0;
+    border-bottom: 1px solid #eef2f7;
+    text-align: right;
+    overflow-wrap: anywhere;
+    min-width: 0;
+  }
+  table.tbl td:last-child {
+    border-bottom: none;
+  }
+  table.tbl td::before {
+    content: attr(data-label);
+    flex: 0 0 38%;
+    text-align: left;
+    font-size: 11px;
+    font-weight: 700;
+    color: #5b718c;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    padding-top: 2px;
+  }
+  table.tbl td[data-label='']::before,
+  table.tbl td:not([data-label])::before {
+    display: none;
+  }
+  table.tbl td > .row-actions {
+    flex: 1;
+    justify-content: flex-end;
+  }
+  .pagination {
+    padding: 12px;
+  }
+}
 @media (max-width: 640px) {
   .grid-kpi {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
   }
   .crumb .crumb-inst {
     display: none;
@@ -1284,6 +1432,64 @@ table.tbl {
   }
   .hero {
     gap: 18px;
+    padding: 18px 16px;
+  }
+  .topbar {
+    height: 62px;
+    padding: 0 12px;
+    gap: 8px;
+  }
+  .topbar-right {
+    gap: 6px;
+  }
+  .app-content {
+    padding: 14px 12px 30px;
+  }
+  .page-head h1 {
+    font-size: 20px;
+  }
+  .modal-backdrop {
+    padding: 10px;
+  }
+  .modal-head {
+    padding: 16px 16px 0;
+  }
+  .modal-body {
+    padding: 14px 16px 18px;
+  }
+  .modal-foot {
+    padding: 0 16px 16px;
+  }
+  .modal-foot .btn {
+    flex: 1 1 130px;
+  }
+  .login-page {
+    padding: 14px;
+  }
+  .login-card {
+    padding: 24px 18px;
+  }
+  .filters .f-item,
+  .filters .f-item.search {
+    flex: 1 1 100%;
+  }
+  .dash-card,
+  .card {
+    min-width: 0;
+  }
+  .cal-grid {
+    padding: 6px 8px 12px;
+    gap: 2px;
+  }
+  .cal-head {
+    padding: 12px 12px 6px;
+  }
+  .cal-legend {
+    padding: 0 12px 12px;
+    gap: 10px;
+  }
+  .hbar-row .hb-label {
+    width: 72px;
   }
 }
 @media (max-width: 520px) {

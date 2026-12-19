@@ -53,8 +53,14 @@ export const TradeDetailPage = () => {
         setNotFound(true);
         return;
       }
-      // Teachers may only open the trade assigned to them.
-      if (user?.role === 'teacher' && !(user.trades || []).includes(found.code)) {
+      // Teachers and students may only open their own assigned trade.
+      // Phase 2.2 (B2): case-insensitive comparison (legacy docs may store
+      // caller-case tradeId; trade doc IDs are canonical).
+      const myTradeCodes = (user.trades || []).map((c) => String(c).trim().toUpperCase());
+      if (
+        (user?.role === 'teacher' || user?.role === 'student') &&
+        !myTradeCodes.includes(String(found.code).trim().toUpperCase())
+      ) {
         setNotFound(true);
         return;
       }
@@ -246,7 +252,7 @@ export const TradeDetailPage = () => {
             </span>
           </div>
         </div>
-        <div style={{ display: 'flex', gap: 8, alignItems: 'flex-end' }}>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'flex-end', flexWrap: 'wrap' }}>
           <div>
             <label className="field" htmlFor="trade-date">
               Date
@@ -276,8 +282,12 @@ export const TradeDetailPage = () => {
       )}
       {loadError && <div className="error-banner" role="alert">{loadError}</div>}
 
-      <div className="grid-kpi" style={{ gridTemplateColumns: 'repeat(4,1fr)', marginBottom: 16 }}>
-        <StatCard label="Students in trade" value={trade?.currentEnrollment ?? rows.length} sub={fmtDate(date)} />
+      <div className="grid-kpi grid-kpi-4" style={{ marginBottom: 16 }}>
+        {user?.role === 'student' ? (
+          <StatCard label="Your attendance" value={rows[0]?.status || 'No record'} sub={fmtDate(date)} />
+        ) : (
+          <StatCard label="Students in trade" value={trade?.currentEnrollment ?? rows.length} sub={fmtDate(date)} />
+        )}
         <StatCard label="Present" value={present} accent="#138454" />
         <StatCard label="Absent" value={absent} accent="#c33e49" />
         <StatCard label="Late" value={late} accent="#c2410c" />

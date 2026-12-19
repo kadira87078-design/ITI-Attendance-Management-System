@@ -174,7 +174,8 @@ export const AssignmentsPage = () => {
       email: values.email,
       password: values.password,
       confirmPassword: values.confirmPassword,
-      status: values.status
+      status: values.status,
+      phone: values.phone
     });
     setNotice('Principal account created. Share the Login ID and password securely.');
     load();

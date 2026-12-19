@@ -218,10 +218,17 @@ export const TradesPage = () => {
     }
   };
 
-  // Teachers only see the trade recorded on their own profile.
+  // Teachers and students only see the trade(s) recorded on their own
+  // profile (students never see other trades or other students' trades).
   const isTeacher = user?.role === 'teacher';
-  const myTrades = isTeacher ? user.trades || [] : null;
-  const visibleTrades = myTrades ? trades.filter((trade) => myTrades.includes(trade.code)) : trades;
+  const isStudent = user?.role === 'student';
+  const myTrades = isTeacher || isStudent ? user.trades || [] : null;
+  // Phase 2.2 (B2): compare trade codes case-insensitively — legacy student
+  // docs may store caller-case tradeId while trade doc IDs are canonical.
+  const myTradeCodes = myTrades ? myTrades.map((c) => String(c).trim().toUpperCase()) : null;
+  const visibleTrades = myTradeCodes
+    ? trades.filter((trade) => myTradeCodes.includes(String(trade.code).trim().toUpperCase()))
+    : trades;
 
   if (loading && !trades.length) return <Loader label="Loading trades…" />;
 
@@ -232,7 +239,7 @@ export const TradesPage = () => {
           <h1>Trades</h1>
           <p>
             {visibleTrades.length} trades · attendance for {today}
-            {isTeacher && myTrades.length ? ` · Showing your trade: ${myTrades.join(', ')}` : ''}
+            {(isTeacher || isStudent) && myTrades.length ? ` · Showing your trade: ${myTrades.join(', ')}` : ''}
           </p>
         </div>
         {(canExportCredentials || canCreate) && (
@@ -274,6 +281,11 @@ export const TradesPage = () => {
           No trade is assigned to you yet. Please contact the Principal.
         </div>
       ) : null}
+      {isStudent && !visibleTrades.length && !loading ? (
+        <div className="card" style={{ padding: 28, textAlign: 'center', color: 'var(--muted)' }}>
+          No trade is assigned to you yet. Please contact your administrator for assistance.
+        </div>
+      ) : null}
 
       <div className="grid-trades">
         {visibleTrades.map((trade) => {
@@ -303,7 +315,7 @@ export const TradesPage = () => {
               <div className="t-name">{trade.name || trade.tradeName}</div>
               <div className="t-meta">
                 <span style={{ color: 'var(--muted)', fontSize: 13 }}>
-                  {trade.currentEnrollment}/{trade.capacity} enrolled
+                  {isStudent ? 'Your assigned trade' : `${trade.currentEnrollment}/${trade.capacity} enrolled`}
                 </span>
                 <span className="pill pill-present">{stat?.percent ?? 0}%</span>
               </div>

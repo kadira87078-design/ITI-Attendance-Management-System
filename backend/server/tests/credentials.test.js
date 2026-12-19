@@ -102,8 +102,8 @@ describe("resolveStudentCredentials", () => {
 
     assert.equal(result.normalizedEmail, "student-s-1234-5@iti.edu");
     // Fixed policy password (not a random undisclosed temp password), so
-    // bulk-imported students can sign in with Login ID + "students".
-    assert.equal(result.passwordForAuth, "students");
+    // bulk-imported students can sign in with Login ID + "student".
+    assert.equal(result.passwordForAuth, "student");
     assert.match(result.credentialNotice, /initial|policy/i);
   });
 });

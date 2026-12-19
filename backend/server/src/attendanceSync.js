@@ -1158,6 +1158,17 @@ const MASTER_OPTIONAL_STRING_FIELDS = [
 ];
 const MASTER_OPTIONAL_DATE_FIELDS = ["dateOfBirth", "admissionDate"];
 
+// Format validation only (the canonical normalize/reserve policy lives in
+// handlers.js and is injected into the apply path). Mirrors the handlers
+// rule: optional leading +, digits/spaces/hyphens/dots/parentheses, 7-15 digits.
+function isValidSyncPhone(value) {
+  const raw = String(value || "").trim();
+  if (!raw) return false;
+  if (!/^\+?[0-9\s().-]+$/.test(raw)) return false;
+  const digits = raw.replace(/\D/g, "");
+  return digits.length >= 7 && digits.length <= 15;
+}
+
 function validateStudentMasterRow(row) {
   const errors = [];
   if (!row || typeof row !== "object" || Array.isArray(row)) {
@@ -1225,6 +1236,11 @@ function validateStudentMasterRow(row) {
         optional[field] = row[field].trim();
       }
     }
+  }
+  if (optional.phone !== undefined && !isValidSyncPhone(optional.phone)) {
+    errors.push(
+      "Invalid phone number. Use 7-15 digits (spaces, hyphens, dots, parentheses and an optional leading + are allowed).",
+    );
   }
   for (const field of MASTER_OPTIONAL_DATE_FIELDS) {
     if (row[field] !== undefined && row[field] !== null && String(row[field]).trim() !== "") {
@@ -1325,6 +1341,14 @@ async function resolveStudentMasterRow(db, auth, value) {
   }
 
   if (!existingDoc) {
+    // Phase 2: every new registration must carry a valid phone number.
+    // (Updates to existing students without a phone on file are unaffected.)
+    if (!value.phone) {
+      return {
+        action: "invalid",
+        reason: "Phone number is required for new student registration.",
+      };
+    }
     // New creations via sync must follow the numeric Roll Number rule;
     // updates to existing legacy records are handled above without
     // rewriting their roll numbers.
@@ -1380,6 +1404,8 @@ async function processStudentMasterRows({
   db,
   auth,
   provisionStudent,
+  normalizePhoneNumber,
+  reservePhoneNumber,
   audit,
   now,
   actor,
@@ -1483,6 +1509,7 @@ async function processStudentMasterRows({
       try {
         const created = await provisionStudent(actor.provisionCaller, value, {
           checkTradeBatchExists: true,
+          requirePhone: true,
           useProvidedCredentials: false,
         });
         summary.created += 1;
@@ -1521,9 +1548,45 @@ async function processStudentMasterRows({
     try {
       const timestamp = clock();
       const studentRef = db.collection("students").doc(resolved.studentUid);
-      await studentRef.update({ ...resolved.updates, updatedAt: timestamp });
+      // Phase 2: phone changes through sync go through the same canonical
+      // normalization + phone_index reservation as every other flow (no
+      // more direct raw writes bypassing global uniqueness).
+      let reservedSyncPhone = null;
+      let previousSyncPhone = "";
+      if (resolved.updates.phone !== undefined) {
+        const ownerUid =
+          (resolved.existingData && resolved.existingData.uid) || resolved.studentUid;
+        previousSyncPhone = (resolved.existingData && resolved.existingData.phone) || "";
+        if (typeof normalizePhoneNumber === "function") {
+          const normalizedSyncPhone = normalizePhoneNumber(resolved.updates.phone);
+          if (typeof reservePhoneNumber === "function") {
+            await reservePhoneNumber(normalizedSyncPhone, ownerUid, previousSyncPhone);
+            reservedSyncPhone = normalizedSyncPhone;
+          }
+          resolved.updates.phone = normalizedSyncPhone;
+          resolved.updates.phoneNormalized = normalizedSyncPhone;
+        } else {
+          const digits = String(resolved.updates.phone).replace(/\D/g, "");
+          resolved.updates.phone = digits;
+          resolved.updates.phoneNormalized = digits;
+        }
+      }
+      try {
+        await studentRef.update({ ...resolved.updates, updatedAt: timestamp });
+      } catch (updateErr) {
+        if (reservedSyncPhone !== null && typeof reservePhoneNumber === "function") {
+          try {
+            const ownerUid =
+              (resolved.existingData && resolved.existingData.uid) || resolved.studentUid;
+            await reservePhoneNumber(previousSyncPhone, ownerUid, reservedSyncPhone || "");
+          } catch {
+            // Best-effort index rollback; original error is mapped below.
+          }
+        }
+        throw updateErr;
+      }
 
-      const userSyncFields = ["name", "username", "phone", "address", "status"].filter(
+      const userSyncFields = ["name", "username", "phone", "phoneNormalized", "address", "status"].filter(
         (field) => field in resolved.updates,
       );
       if (userSyncFields.length > 0) {
@@ -1573,8 +1636,17 @@ async function processStudentMasterRows({
         changedFields: resolved.changedFields,
       });
     } catch (err) {
-      summary.failed += 1;
-      results.push({ index, rollNumber: echoRoll, status: "failed", reason: (err && err.message) || "Failed to update student." });
+      const code = (err && err.code) || "unknown";
+      if (code === "already-exists") {
+        summary.duplicate += 1;
+        results.push({ index, rollNumber: echoRoll, status: "duplicate", reason: (err && err.message) || "Failed to update student." });
+      } else if (code === "invalid-argument") {
+        summary.invalid += 1;
+        results.push({ index, rollNumber: echoRoll, status: "invalid", reason: (err && err.message) || "Failed to update student." });
+      } else {
+        summary.failed += 1;
+        results.push({ index, rollNumber: echoRoll, status: "failed", reason: (err && err.message) || "Failed to update student." });
+      }
     }
   }
 
@@ -1644,13 +1716,24 @@ function createPreviewSyncMappingHandler({ db, HttpError }) {
   };
 }
 
-function createStudentMasterSyncHandler({ db, auth, audit, HttpError, now, provisionStudent }) {
+function createStudentMasterSyncHandler({
+  db,
+  auth,
+  audit,
+  HttpError,
+  now,
+  provisionStudent,
+  normalizePhoneNumber,
+  reservePhoneNumber,
+}) {
   return async function syncStudentMaster(ctx) {
     const actor = await authenticateStudentMaster(ctx, db, { HttpError });
     return processStudentMasterRows({
       db,
       auth,
       provisionStudent,
+      normalizePhoneNumber,
+      reservePhoneNumber,
       audit,
       now,
       actor,
@@ -1700,6 +1783,7 @@ module.exports = {
   createSyncAttendanceHandler,
   createPreviewSyncMappingHandler,
   validateStudentMasterRow,
+  isValidSyncPhone,
   resolveStudentMasterRow,
   processStudentMasterRows,
   authenticateStudentMaster,

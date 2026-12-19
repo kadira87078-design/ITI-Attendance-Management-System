@@ -1,9 +1,10 @@
 /**
  * Firestore Security Rules tests for the students collection (emulator only).
  * Skipped unless both emulator host env vars are set. Covers: own-profile
- * reads, cross-student denial, self-editable fields (incl. dateOfBirth and
- * parentGuardianPhone), forbidden trade/status changes, principal list,
- * unassigned-teacher denial, and unauthenticated denial.
+ * reads, cross-student denial, denied client self-edits (profile/contact
+ * writes are server-only via updateOwnProfile), forbidden trade/status
+ * changes, principal list, unassigned-teacher denial, and unauthenticated
+ * denial.
  * Fixtures (hybrid-rules-* users, RULES* students) are left in place.
  */
 import * as admin from "firebase-admin";
@@ -148,7 +149,7 @@ describeE("students firestore.rules (emulator)", () => {
     expect(await fsStatus("GET", `/students/${studentA.uid}`, null)).toBe(403);
   });
 
-  it("allows student self-edit of permitted fields including dateOfBirth/parentGuardianPhone", async () => {
+  it("denies student direct self-edit of profile/contact fields (Fix E/F)", async () => {
     const body = stringFields({
       phone: "9999999999",
       dateOfBirth: "2010-05-17",
@@ -157,7 +158,9 @@ describeE("students firestore.rules (emulator)", () => {
     const path =
       `/students/${studentA.uid}` +
       `?updateMask.fieldPaths=phone&updateMask.fieldPaths=dateOfBirth&updateMask.fieldPaths=parentGuardianPhone`;
-    expect(await fsStatus("PATCH", path, studentA.token, body)).toBe(200);
+    // Profile writes must go through the role-checked updateOwnProfile
+    // callable so phone normalization/uniqueness cannot be bypassed.
+    expect(await fsStatus("PATCH", path, studentA.token, body)).toBe(403);
   });
 
   it("denies student self-edit of tradeId and status", async () => {

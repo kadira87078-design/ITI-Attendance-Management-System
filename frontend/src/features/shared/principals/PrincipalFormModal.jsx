@@ -2,8 +2,9 @@ import { useEffect, useState } from 'react';
 import { Modal } from '../../../components/common/Modal';
 import { Button } from '../../../components/common/Button';
 import { Input, Select } from '../../../components/common/Input';
+import { isValidPhoneInput, PHONE_REQUIRED_MESSAGE, PHONE_INVALID_MESSAGE } from '../../../utils/phone';
 
-const emptyForm = { name: '', email: '', password: '', confirmPassword: '', status: 'ACTIVE' };
+const emptyForm = { name: '', email: '', password: '', confirmPassword: '', status: 'ACTIVE', phone: '' };
 
 /**
  * Create/Edit principal modal shared by the Principals page (edit only)
@@ -25,7 +26,8 @@ export const PrincipalFormModal = ({ open, mode = 'create', principal = null, on
             email: principal?.email || '',
             password: '',
             confirmPassword: '',
-            status: principal?.status || 'ACTIVE'
+            status: principal?.status || 'ACTIVE',
+            phone: principal?.phone || ''
           }
         : emptyForm
     );
@@ -42,6 +44,12 @@ export const PrincipalFormModal = ({ open, mode = 'create', principal = null, on
       }
       if (form.password !== form.confirmPassword) return setError('Passwords do not match.');
     }
+    // Phase 2: phone required for new principal registrations; optional on
+    // edit (legacy principals may have none) but validated when supplied.
+    if (!editing && !form.phone.trim()) return setError(PHONE_REQUIRED_MESSAGE);
+    if (form.phone.trim() && !isValidPhoneInput(form.phone)) {
+      return setError(PHONE_INVALID_MESSAGE);
+    }
     setSubmitting(true);
     try {
       await onSubmit({
@@ -49,7 +57,8 @@ export const PrincipalFormModal = ({ open, mode = 'create', principal = null, on
         email: form.email.trim(),
         password: form.password,
         confirmPassword: form.confirmPassword,
-        status: form.status
+        status: form.status,
+        phone: form.phone.trim()
       });
       onClose?.();
     } catch (err) {
@@ -75,6 +84,7 @@ export const PrincipalFormModal = ({ open, mode = 'create', principal = null, on
     >
       {error && <div className="error-banner" role="alert">{error}</div>}
       <Input label="Full name" name="name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Principal name" />
+      <Input label={editing ? 'Phone' : 'Phone *'} name="phone" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} placeholder="Phone number" />
       {!editing && (
         <>
           <Input label="Email (Login ID)" name="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} placeholder="principal@institute.edu" />

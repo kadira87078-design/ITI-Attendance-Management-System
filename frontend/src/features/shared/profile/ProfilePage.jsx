@@ -25,8 +25,6 @@ export const ProfilePage = () => {
   const [nameError, setNameError] = useState('');
   const [phone, setPhone] = useState('');
   const [address, setAddress] = useState('');
-  const [dateOfBirth, setDateOfBirth] = useState('');
-  const [parentGuardianPhone, setParentGuardianPhone] = useState('');
   const [contactSaving, setContactSaving] = useState(false);
   const [contactError, setContactError] = useState('');
   const [contactMessage, setContactMessage] = useState('');
@@ -35,8 +33,6 @@ export const ProfilePage = () => {
     setDisplayName(user?.name || '');
     setPhone(user?.phone || '');
     setAddress(user?.address || '');
-    setDateOfBirth(user?.dateOfBirth || '');
-    setParentGuardianPhone(user?.parentGuardianPhone || '');
   }, [user]);
 
   if (!user) return null;
@@ -44,6 +40,14 @@ export const ProfilePage = () => {
   const isStudent = user.role === 'student';
   const isTeacher = user.role === 'teacher';
   const isAdmin = user.role === 'admin';
+  const isPrincipal = user.role === 'principal';
+  // Fix E: display-name self-editing is reserved for ADMIN/PRINCIPAL;
+  // TEACHER/STUDENT names are managed by the Administrator.
+  const canEditDisplayName = (isAdmin || isPrincipal) && can('profile.edit');
+  // Fix F: students cannot edit their own contact details. Teachers and
+  // ADMIN/PRINCIPAL may edit their own phone/home address via the trusted
+  // backend callable (Fix A + C uniqueness enforcement).
+  const canEditContact = (isAdmin || isPrincipal || isTeacher) && can('profile.edit');
 
   const submitPassword = async () => {
     setPwError('');
@@ -78,7 +82,7 @@ export const ProfilePage = () => {
 
     setNameSaving(true);
     try {
-      await authService.updateDisplayName(value);
+      await authService.updateDisplayName(value, user.role);
       await refreshUser();
       setNameMessage('Display name updated.');
     } catch (err) {
@@ -89,14 +93,22 @@ export const ProfilePage = () => {
   };
 
   const saveContact = async () => {
+    if (!canEditContact) return;
     setContactError('');
     setContactMessage('');
+    // Send only changed fields: an unchanged (possibly legacy-format) phone
+    // must never block an address-only save, and an untouched phone must
+    // never be cleared because the address was edited.
+    const payload = {};
+    if (phone.trim() !== String(user.phone || '').trim()) payload.phone = phone.trim();
+    if (address.trim() !== String(user.address || '').trim()) payload.address = address.trim();
+    if (!Object.keys(payload).length) {
+      setContactMessage('No changes to save.');
+      return;
+    }
     setContactSaving(true);
     try {
-      await authService.updateOwnProfileFields(
-        { phone, address, dateOfBirth, parentGuardianPhone },
-        user.role
-      );
+      await authService.updateOwnProfileFields(payload, user.role);
       await refreshUser();
       setContactMessage('Contact details updated.');
     } catch (err) {
@@ -105,6 +117,10 @@ export const ProfilePage = () => {
       setContactSaving(false);
     }
   };
+
+  const contactUnchanged =
+    phone.trim() === String(user.phone || '').trim() &&
+    address.trim() === String(user.address || '').trim();
 
   return (
     <div>
@@ -135,48 +151,66 @@ export const ProfilePage = () => {
           )}
         </div>
 
-        <div style={{ marginTop: 22, maxWidth: 520 }}>
-          <div className="form-row" style={{ alignItems: 'end' }}>
-            <Input label="Display name" name="displayName" value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
-            <Button onClick={saveDisplayName} disabled={nameSaving || displayName.trim() === user.name}>
-              {nameSaving ? 'Saving…' : 'Save name'}
-            </Button>
-          </div>
-          {nameError && <div className="error-banner" role="alert" style={{ marginTop: 10 }}>{nameError}</div>}
-          {nameMessage && (
-            <div className="error-banner" role="status" style={{ marginTop: 10, background: '#e6f7ef', borderColor: '#bfe6d2', color: '#138454' }}>
-              {nameMessage}
+        {canEditDisplayName && (
+          <div style={{ marginTop: 22, maxWidth: 520 }}>
+            <div className="form-row" style={{ alignItems: 'end' }}>
+              <Input label="Display name" name="displayName" value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
+              <Button onClick={saveDisplayName} disabled={nameSaving || displayName.trim() === user.name}>
+                {nameSaving ? 'Saving...' : 'Save name'}
+              </Button>
             </div>
-          )}
-        </div>
+            {nameError && <div className="error-banner" role="alert" style={{ marginTop: 10 }}>{nameError}</div>}
+            {nameMessage && (
+              <div className="error-banner" role="status" style={{ marginTop: 10, background: '#e6f7ef', borderColor: '#bfe6d2', color: '#138454' }}>
+                {nameMessage}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="card" style={{ padding: '24px 26px', marginBottom: 16 }}>
         <h3 className="section-title">Contact details</h3>
-        <p className="section-sub">You can update your own contact information. Role, trade and account status are managed by the Administrator.</p>
-        <div style={{ marginTop: 14, maxWidth: 640, display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <div className="form-row">
-            <Input label="Phone" name="phone" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Phone number" />
-            <Input label="Address" name="address" value={address} onChange={(e) => setAddress(e.target.value)} placeholder="Home address" />
-          </div>
-          {isStudent && (
-            <div className="form-row">
-              <Input label="Date of birth" name="dateOfBirth" type="date" value={dateOfBirth} onChange={(e) => setDateOfBirth(e.target.value)} />
-              <Input label="Parent/Guardian phone" name="parentGuardianPhone" value={parentGuardianPhone} onChange={(e) => setParentGuardianPhone(e.target.value)} placeholder="Guardian phone" />
+        {canEditContact ? (
+          <>
+            <p className="section-sub">
+              You can update your own phone number and home address. Role, trade and account status are managed by the Administrator.
+            </p>
+            <div style={{ marginTop: 14, maxWidth: 640, display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div className="form-row">
+                <Input label="Phone" name="phone" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Phone number" />
+                <Input label="Home address" name="address" value={address} onChange={(e) => setAddress(e.target.value)} placeholder="Home address" />
+              </div>
+              <div>
+                <Button onClick={saveContact} disabled={contactSaving || contactUnchanged}>
+                  {contactSaving ? 'Saving...' : 'Save contact details'}
+                </Button>
+              </div>
+              {contactError && <div className="error-banner" role="alert">{contactError}</div>}
+              {contactMessage && (
+                <div className="error-banner" role="status" style={{ background: '#e6f7ef', borderColor: '#bfe6d2', color: '#138454' }}>
+                  {contactMessage}
+                </div>
+              )}
             </div>
-          )}
-          <div>
-            <Button onClick={saveContact} disabled={contactSaving}>
-              {contactSaving ? 'Saving…' : 'Save contact details'}
-            </Button>
-          </div>
-          {contactError && <div className="error-banner" role="alert">{contactError}</div>}
-          {contactMessage && (
-            <div className="error-banner" role="status" style={{ background: '#e6f7ef', borderColor: '#bfe6d2', color: '#138454' }}>
-              {contactMessage}
+          </>
+        ) : (
+          <>
+            <p className="section-sub">
+              Your contact details cannot be edited directly. Please contact your administrator for assistance.
+            </p>
+            <div className="kv-grid" style={{ marginTop: 14 }}>
+              <div className="kv"><div className="k">Phone</div><div className="v">{user.phone || '—'}</div></div>
+              <div className="kv"><div className="k">Home address</div><div className="v">{user.address || '—'}</div></div>
+              {isStudent && (
+                <>
+                  <div className="kv"><div className="k">Date of birth</div><div className="v">{user.dateOfBirth || '—'}</div></div>
+                  <div className="kv"><div className="k">Parent/Guardian phone</div><div className="v">{user.parentGuardianPhone || '—'}</div></div>
+                </>
+              )}
             </div>
-          )}
-        </div>
+          </>
+        )}
       </div>
 
       <div className="card" style={{ padding: '22px 24px' }}>

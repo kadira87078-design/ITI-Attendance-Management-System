@@ -14,6 +14,7 @@ import { fmtDate, fmtShort, todayKey } from '../../../utils/dateUtils';
 import { studentService } from '../../../services/studentService';
 import { tradeService } from '../../../services/tradeService';
 import { BACKEND_API_URL } from '../../../firebase/config';
+import { isValidPhoneInput, PHONE_REQUIRED_MESSAGE, PHONE_INVALID_MESSAGE } from '../../../utils/phone';
 
 export const RequestsPage = () => {
   const { user, can } = useAuth();
@@ -50,6 +51,7 @@ export const RequestsPage = () => {
     studentRollNumber: '',
     tradeId: '',
     username: '',
+    phone: '',
     teacherUid: ''
   });
 
@@ -87,11 +89,14 @@ export const RequestsPage = () => {
     if (!sarForm.studentName.trim()) return setSarError('Student name is required.');
     if (!sarForm.studentRollNumber.trim()) return setSarError('Roll number is required.');
     if (!sarForm.tradeId) return setSarError('Select a trade.');
+    // Approval provisions a new registration, which requires a valid phone.
+    if (!sarForm.phone?.trim()) return setSarError(PHONE_REQUIRED_MESSAGE);
+    if (!isValidPhoneInput(sarForm.phone)) return setSarError(PHONE_INVALID_MESSAGE);
     setSarBusy(true);
     try {
       const result = await studentService.submitStudentAdditionRequest(sarForm);
       setSarSuccess(`Student addition request submitted (${result.requestId}). Awaiting Principal approval.`);
-      setSarForm({ studentName: '', studentRollNumber: '', tradeId: '', username: '', teacherUid: '' });
+      setSarForm({ studentName: '', studentRollNumber: '', tradeId: '', username: '', phone: '', teacherUid: '' });
       await loadStudentRequests();
     } catch (err) {
       setSarError(err.message || 'Could not submit the student addition request.');
@@ -363,6 +368,13 @@ export const RequestsPage = () => {
                     onChange={(e) => setSarForm({ ...sarForm, username: e.target.value.toLowerCase() })}
                     placeholder="Derived from roll if blank"
                   />
+                  <Input
+                    label="Phone *"
+                    name="sarPhone"
+                    value={sarForm.phone}
+                    onChange={(e) => setSarForm({ ...sarForm, phone: e.target.value })}
+                    placeholder="Student phone number"
+                  />
                   <Select
                     label="Trade *"
                     name="sarTrade"
@@ -386,32 +398,33 @@ export const RequestsPage = () => {
               {sarList.length === 0 ? (
                 <EmptyState message="No student addition requests yet." />
               ) : (
-                <table style={{ width: '100%', fontSize: 13, borderCollapse: 'collapse' }}>
-                  <thead>
+                <div className="tbl-wrap">
+                  <table className="tbl">
+                    <thead>
                     <tr>
-                      <th style={{ textAlign: 'left', padding: '4px 6px' }}>Student</th>
-                      <th style={{ textAlign: 'left', padding: '4px 6px' }}>Roll</th>
-                      <th style={{ textAlign: 'left', padding: '4px 6px' }}>Trade</th>
-                      <th style={{ textAlign: 'left', padding: '4px 6px' }}>Status</th>
-                      {isPrincipal && <th style={{ textAlign: 'left', padding: '4px 6px' }}>Action</th>}
+                      <th>Student</th>
+                      <th>Roll</th>
+                      <th>Trade</th>
+                      <th>Status</th>
+                      {isPrincipal && <th>Action</th>}
                     </tr>
                   </thead>
                   <tbody>
                     {sarList.map((r) => (
                       <tr key={r.requestId}>
-                        <td style={{ padding: '4px 6px' }}>
+                        <td data-label="Student">
                           {r.studentName}
                           {r.username ? ` (@${r.username})` : ''}
                         </td>
-                        <td style={{ padding: '4px 6px' }}>{r.studentRollNumber}</td>
-                        <td style={{ padding: '4px 6px' }}>
+                        <td data-label="Roll">{r.studentRollNumber}</td>
+                        <td data-label="Trade">
                           {r.tradeId}
                         </td>
-                        <td style={{ padding: '4px 6px' }}>
+                        <td data-label="Status">
                           <StatusPill status={r.status === 'PENDING' ? 'Pending' : r.status === 'APPROVED' ? 'Active' : 'Inactive'} />
                         </td>
                         {isPrincipal && (
-                          <td style={{ padding: '4px 6px' }}>
+                          <td data-label="Action">
                             {r.status === 'PENDING' ? (
                               <span className="row-actions">
                                 <Button size="sm" variant="primary" disabled={sarBusy} onClick={() => decideStudentRequest(r.requestId, 'APPROVED')}>
@@ -430,8 +443,9 @@ export const RequestsPage = () => {
                         )}
                       </tr>
                     ))}
-                  </tbody>
-                </table>
+                    </tbody>
+                  </table>
+                </div>
               )}
             </div>
           </>

@@ -106,12 +106,6 @@ service cloud.firestore {
       return status in ["ACTIVE", "INACTIVE", "SUSPENDED"];
     }
 
-    // Fields a student may change on their own documents. Everything else
-    // (trade, batch, roll number, status, role, identifiers) is admin-only.
-    function studentSelfEditableFields() {
-      return ['name', 'phone', 'address', 'dateOfBirth', 'parentGuardianPhone', 'updatedAt'];
-    }
-
     // NOTE: there is intentionally no global catch-all rule. Any collection
     // without an explicit match block below is denied by default.
 
@@ -134,14 +128,11 @@ service cloud.firestore {
                     && request.resource.data.createdAt != null
                     && request.resource.data.updatedAt != null;
 
-      // Owner may change non-sensitive profile fields. Role, status and
-      // identity fields always require the Admin SDK (Cloud Functions).
-      allow update: if (isActive() && isOwner(userId)
-                        && request.resource.data.diff(resource.data).affectedKeys()
-                             .hasOnly(['name', 'phone', 'photoURL', 'updatedAt'])
-                        && roleUnchanged())
-                    || (isAdmin() && roleUnchanged()
-                        && !('status' in request.resource.data.diff(resource.data).affectedKeys()));
+      // Profile self-service (display name / phone / address) is routed
+      // through the trusted backend callable `updateOwnProfile`, which
+      // enforces role rules and phone normalization/uniqueness. Direct
+      // client updates are denied so those invariants cannot be bypassed.
+      allow update: if false;
 
       allow delete: if false;
     }
@@ -212,17 +203,11 @@ service cloud.firestore {
                        || teacherHasBatch(resource.data.batchId)
                      ));
 
-      // Created only by Cloud Functions.
+      // Created and updated only by trusted backend functions. Students
+      // cannot edit their own contact details or name (Fix E/F); profile
+      // updates go through the role-checked updateOwnProfile callable.
       allow create: if false;
-
-      // Students may maintain a small set of personal profile fields. They may
-      // never change trade, batch, roll number, status or identifiers, and
-      // teachers cannot edit student records directly.
-      allow update: if isActive() && (isOwner(studentId)
-                    || (isStudent() && studentDocOwnerUidMatches(studentId)))
-                    && request.resource.data.diff(resource.data).affectedKeys()
-                         .hasOnly(studentSelfEditableFields())
-                    && roleUnchanged();
+      allow update: if false;
 
       allow delete: if false;
 
@@ -245,12 +230,24 @@ service cloud.firestore {
     // ------------------------------------------------------------------
     match /teachers/{teacherId} {
       allow read: if isPrincipal() || isAdmin() || (isActive() && request.auth.uid == teacherId);
+      // Teachers may edit only their own phone/address through the trusted
+      // updateOwnProfile callable (never their display name); direct client
+      // writes are denied so phone uniqueness stays server-enforced.
       allow create: if false;
-      allow update: if isActive() && isOwner(teacherId)
-                    && request.resource.data.diff(resource.data).affectedKeys()
-                         .hasOnly(['name', 'phone', 'address', 'updatedAt'])
-                    && roleUnchanged();
+      allow update: if false;
       allow delete: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // phone_index - global phone-uniqueness reservations.
+    // Document IDs are normalized phone numbers and each doc records the
+    // owning uid. Clients must NEVER read or write this collection: a read
+    // rule here would turn it into a phone-enumeration oracle. All access
+    // is via the trusted backend (Admin SDK bypass), which enforces
+    // normalization + uniqueness transactionally.
+    // ------------------------------------------------------------------
+    match /phone_index/{phoneId} {
+      allow read, write: if false;
     }
 
     // NOTE: there is intentionally no /subjects match block. The Subject

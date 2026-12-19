@@ -113,6 +113,348 @@ async function assertUsernameAvailable(username, excludeUid) {
   }
 }
 
+// Canonical phone-number policy (enforced for every user type):
+// trim, allow only digits plus common separators (spaces, hyphens, dots,
+// parentheses) and an optional leading "+", then store/compare the digits
+// only. A non-empty phone must contain 7-15 digits. This makes
+// "+91 98765-43210" and "919876543210" the same number for uniqueness while
+// leaving existing records untouched until they are explicitly edited.
+function normalizePhoneNumber(value) {
+  if (value === undefined || value === null) return "";
+  if (typeof value !== "string") {
+    throw new HttpError("invalid-argument", "Phone number must be a string.");
+  }
+  const raw = value.trim();
+  if (!raw) return "";
+  if (!/^\+?[0-9\s().-]+$/.test(raw)) {
+    throw new HttpError(
+      "invalid-argument",
+      "Phone number may contain only digits, spaces, hyphens, dots, parentheses and an optional leading +.",
+    );
+  }
+  const digits = raw.replace(/\D/g, "");
+  if (digits.length < 7 || digits.length > 15) {
+    throw new HttpError(
+      "invalid-argument",
+      "Phone number must contain between 7 and 15 digits.",
+    );
+  }
+  return digits;
+}
+
+// New registrations must carry a valid phone number (Phase 2 decision).
+// Existing accounts without one are never forced or backfilled with invented
+// numbers; they gain uniqueness enforcement the next time a phone is set.
+function requirePhoneNumber(value) {
+  const normalized = normalizePhoneNumber(value);
+  if (!normalized) {
+    throw new HttpError(
+      "invalid-argument",
+      "Phone number is required for new user registration. Enter a valid phone number (7-15 digits).",
+    );
+  }
+  return normalized;
+}
+
+const STUDENT_CONTACT_MESSAGE =
+  "Your contact details cannot be edited directly. Please contact your administrator for assistance.";
+
+function phoneIndexId(normalizedPhone) {
+  return normalizedPhone;
+}
+
+async function findPhoneConflict(normalizedPhone, excludeUid) {
+  if (!normalizedPhone) return null;
+  const collections = ["users", "students", "teachers"];
+  for (const collectionName of collections) {
+    let snap;
+    try {
+      snap = await adminDb
+        .collection(collectionName)
+        .where("phoneNormalized", "==", normalizedPhone)
+        .limit(5)
+        .get();
+    } catch {
+      // Legacy/mocked databases may not support the query; the unique index
+      // transaction below remains the authoritative concurrency guard.
+      continue;
+    }
+    if (snap && !snap.empty) {
+      const conflict = snap.docs.find((doc) => {
+        const data = doc.data() || {};
+        return doc.id !== excludeUid && data.uid !== excludeUid;
+      });
+      if (conflict) {
+        return { collection: collectionName, id: conflict.id, data: conflict.data() || {} };
+      }
+    }
+    // Backward compatibility: records created before phoneNormalized was
+    // introduced only have the raw `phone` field. Scan them best-effort and
+    // compare using the same canonical normalization so uniqueness is still
+    // enforced across legacy and new accounts (even when the owner already
+    // has a normalized match in the same collection).
+    try {
+      const legacySnap = await adminDb.collection(collectionName).limit(5000).get();
+      const legacyConflict = (legacySnap.docs || []).find((doc) => {
+        const data = doc.data() || {};
+        if (doc.id === excludeUid || data.uid === excludeUid) return false;
+        if (typeof data.phone !== "string" || !data.phone.trim()) return false;
+        try {
+          return normalizePhoneNumber(data.phone) === normalizedPhone;
+        } catch {
+          return false;
+        }
+      });
+      if (legacyConflict) {
+        return {
+          collection: collectionName,
+          id: legacyConflict.id,
+          data: legacyConflict.data() || {},
+        };
+      }
+    } catch {
+      // Ignore scan failures; newer records are covered by phoneNormalized.
+    }
+  }
+  return null;
+}
+
+function phoneConflictError() {
+  return new HttpError(
+    "already-exists",
+    "This phone number is already registered to another user. Please use a different phone number.",
+  );
+}
+
+async function releasePhoneNumber(phone, ownerUid) {
+  let normalized;
+  try {
+    normalized = normalizePhoneNumber(phone);
+  } catch {
+    return;
+  }
+  if (!normalized || !ownerUid) return;
+  const ref = adminDb.collection("phone_index").doc(phoneIndexId(normalized));
+  try {
+    await adminDb.runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      if (snap.exists && (snap.data() || {}).uid === ownerUid) {
+        tx.delete(ref);
+      }
+    });
+  } catch (err) {
+    console.error("Failed to release phone uniqueness index.", err);
+  }
+}
+
+// Reserves a normalized phone in a Firestore transaction against the
+// dedicated phone_index collection. Two concurrent requests for the same
+// number conflict on this single document, so only one can commit.
+async function reservePhoneNumber(phone, ownerUid, previousPhone = "") {
+  if (!ownerUid) throw new HttpError("invalid-argument", "A user id is required.");
+  const normalized = normalizePhoneNumber(phone);
+  let previousNormalized = "";
+  try {
+    previousNormalized = normalizePhoneNumber(previousPhone);
+  } catch {
+    previousNormalized = "";
+  }
+  if (!normalized) {
+    if (previousNormalized) await releasePhoneNumber(previousNormalized, ownerUid);
+    return "";
+  }
+  const conflict = await findPhoneConflict(normalized, ownerUid);
+  if (conflict) throw phoneConflictError();
+
+  const nextRef = adminDb.collection("phone_index").doc(phoneIndexId(normalized));
+  const prevRef =
+    previousNormalized && previousNormalized !== normalized
+      ? adminDb.collection("phone_index").doc(phoneIndexId(previousNormalized))
+      : null;
+  await adminDb.runTransaction(async (tx) => {
+    const nextSnap = await tx.get(nextRef);
+    if (nextSnap.exists && (nextSnap.data() || {}).uid !== ownerUid) {
+      throw phoneConflictError();
+    }
+    let prevSnap = null;
+    if (prevRef) prevSnap = await tx.get(prevRef);
+    tx.set(nextRef, {
+      phoneNormalized: normalized,
+      uid: ownerUid,
+      updatedAt: new Date(),
+    });
+    if (prevRef && prevSnap && prevSnap.exists && (prevSnap.data() || {}).uid === ownerUid) {
+      tx.delete(prevRef);
+    }
+  });
+  return normalized;
+}
+
+// Self-service profile edit policy (enforced server-side by
+// updateOwnProfile; direct client writes to users/students/teachers are
+// denied in Firestore rules):
+//   - ADMIN / PRINCIPAL: own display name, phone, home address
+//   - TEACHER: own phone, home address (display name is Administrator-managed)
+//   - STUDENT: nothing (contact details are Administrator-managed)
+const SELF_PROFILE_EDITABLE_FIELDS = {
+  ADMIN: ["name", "phone", "address"],
+  PRINCIPAL: ["name", "phone", "address"],
+  TEACHER: ["phone", "address"],
+  STUDENT: [],
+};
+
+function allowedSelfProfileFields(role) {
+  return [...(SELF_PROFILE_EDITABLE_FIELDS[role] || [])];
+}
+
+function assertSelfProfileFieldsAllowed(role, data) {
+  const allowed = allowedSelfProfileFields(role);
+  const payload = data && typeof data === "object" && !Array.isArray(data) ? data : {};
+  const keys = Object.keys(payload).filter((key) => payload[key] !== undefined);
+  for (const key of keys) {
+    if (!allowed.includes(key)) {
+      if (role === "STUDENT") {
+        throw new HttpError("permission-denied", STUDENT_CONTACT_MESSAGE);
+      }
+      throw new HttpError(
+        "permission-denied",
+        `You are not allowed to edit "${key}" on your own profile.`,
+      );
+    }
+  }
+  return keys;
+}
+
+async function updateOwnProfile(ctx) {
+  const caller = await ctx.requireAnyAuthenticated();
+  const rawData = ctx.data;
+  if (rawData !== undefined && rawData !== null && (typeof rawData !== "object" || Array.isArray(rawData))) {
+    throw new HttpError("invalid-argument", "Profile update payload must be an object.");
+  }
+  const data = rawData || {};
+  const keys = assertSelfProfileFieldsAllowed(caller.role, data);
+  const uid = caller.uid;
+
+  const userRef = adminDb.collection("users").doc(uid);
+  const userDoc = await userRef.get();
+  if (!userDoc.exists) {
+    throw new HttpError("not-found", "User profile not found.");
+  }
+  const currentUser = userDoc.data() || {};
+  if (currentUser.role && currentUser.role !== caller.role) {
+    throw new HttpError("permission-denied", "Insufficient permissions for this operation.");
+  }
+
+  const updateData = { updatedAt: new Date() };
+  const profileUpdates = {};
+  let roleDocRef = null;
+  let previousPhone = typeof currentUser.phone === "string" ? currentUser.phone : "";
+  let authDisplayName = null;
+
+  if (caller.role === "TEACHER") {
+    roleDocRef = adminDb.collection("teachers").doc(uid);
+    const teacherDoc = await roleDocRef.get();
+    if (!teacherDoc.exists) {
+      throw new HttpError("not-found", "Teacher record is missing.");
+    }
+    if (!previousPhone) previousPhone = (teacherDoc.data() || {}).phone || "";
+  }
+
+  if (keys.includes("name")) {
+    if (!isNonEmptyString(data.name)) {
+      throw new HttpError("invalid-argument", "Name must be a non-empty string.");
+    }
+    const trimmedName = String(data.name).trim();
+    if (trimmedName.length > 120) {
+      throw new HttpError("invalid-argument", "Name must be 120 characters or fewer.");
+    }
+    updateData.name = trimmedName;
+    authDisplayName = trimmedName;
+  }
+
+  if (keys.includes("address")) {
+    if (typeof data.address !== "string") {
+      throw new HttpError("invalid-argument", "Address must be a string.");
+    }
+    const trimmedAddress = data.address.trim();
+    if (trimmedAddress.length > 500) {
+      throw new HttpError("invalid-argument", "Address must be 500 characters or fewer.");
+    }
+    updateData.address = trimmedAddress;
+    if (roleDocRef) profileUpdates.address = trimmedAddress;
+  }
+
+  let nextPhone = null;
+  if (keys.includes("phone")) {
+    nextPhone = normalizePhoneNumber(data.phone);
+    updateData.phone = nextPhone;
+    updateData.phoneNormalized = nextPhone;
+    if (roleDocRef) {
+      profileUpdates.phone = nextPhone;
+      profileUpdates.phoneNormalized = nextPhone;
+    }
+  }
+
+  let reservedPhone = false;
+  if (nextPhone !== null) {
+    await reservePhoneNumber(nextPhone, uid, previousPhone);
+    reservedPhone = true;
+  }
+
+  const now = updateData.updatedAt;
+  try {
+    const batch = adminDb.batch();
+    batch.update(userRef, updateData);
+    if (roleDocRef && Object.keys(profileUpdates).length > 0) {
+      batch.update(roleDocRef, { ...profileUpdates, updatedAt: now });
+    }
+    await batch.commit();
+  } catch (err) {
+    if (reservedPhone) {
+      try {
+        await reservePhoneNumber(previousPhone, uid, nextPhone || "");
+      } catch {
+        // Best-effort index rollback; the original failure is returned.
+      }
+    }
+    if (err instanceof HttpError) throw err;
+    throw new HttpError("internal", "Could not update your profile. Please try again.");
+  }
+
+  if (authDisplayName) {
+    try {
+      await adminAuth.updateUser(uid, { displayName: authDisplayName });
+    } catch (err) {
+      console.error("Failed to sync Auth displayName after profile update.", err);
+    }
+  }
+
+  try {
+    await logAudit({
+      actorUid: uid,
+      targetUid: uid,
+      action: AuditAction.USER_UPDATED,
+      details: {
+        selfService: true,
+        updatedFields: keys,
+        updatedBy: uid,
+      },
+    });
+  } catch (err) {
+    console.error("Failed to write audit log for updateOwnProfile.", err);
+  }
+
+  const updated = (await userRef.get()).data() || {};
+  return {
+    uid,
+    name: updated.name || "",
+    phone: updated.phone || "",
+    address: updated.address || "",
+    updatedFields: keys,
+    notice: "Profile updated successfully.",
+  };
+}
+
 function optionalProfileFields(row, dateFields) {
   const out = {};
   const stringFields = ["phone", "address", "parentGuardianName", "parentGuardianPhone", "joiningDate", "designation"];
@@ -227,7 +569,7 @@ function generateTempPassword(length = DEFAULT_TEMP_PASSWORD_LENGTH) {
 // Direct creation (createStudent) uses the Principal-entered email and
 // manually entered password so the confirmation dialog hands out working
 // credentials. Bulk import has no credential contract and keeps the
-// generated email plus the fixed initial-password policy ("students"),
+// generated email plus the fixed initial-password policy ("student"),
 // so imported accounts can sign in with their Login ID immediately.
 function resolveStudentCredentials({
   email,
@@ -250,7 +592,7 @@ function resolveStudentCredentials({
       // Fixed initial-password policy (same value the UI synthetic flow and
       // credential sheets use) so bulk-imported accounts can actually sign
       // in with their Login ID. Never a random, undisclosed password.
-      passwordForAuth: "students",
+      passwordForAuth: "student",
       credentialNotice:
         "Account created with initial credentials (Login ID + initial password policy); distribute via the credential sheet.",
     };
@@ -584,7 +926,25 @@ async function provisionStudent(caller, row, options = {}) {
     dateOfBirth: "Date of birth",
     admissionDate: "Admission date",
   });
+  // Normalize once; reserved atomically against phone_index after Auth
+  // creation so rollback can clean up both the Auth user and the index.
+  // Direct/bulk/sync registrations pass requirePhone (Phase 2: every new
+  // registration must have a valid, unique phone number).
+  const studentPhone =
+    options && options.requirePhone
+      ? requirePhoneNumber(row && row.phone)
+      : normalizePhoneNumber(row && row.phone);
+  if (studentPhone) {
+    studentOptionalFields.phone = studentPhone;
+    studentOptionalFields.phoneNormalized = studentPhone;
+  } else {
+    delete studentOptionalFields.phone;
+  }
 
+  // Phase 2.2 (B2): trade document IDs are canonical (upper-case codes).
+  // Always store the actual trade document ID, never caller-case input, so
+  // student trade visibility/count queries match exactly.
+  let canonicalTradeId = hasTrade ? tradeId.trim().toUpperCase() : "";
   if (checkTradeBatchExists && (hasTrade || hasBatch)) {
     if (hasTrade) {
       const tradeDoc = await adminDb
@@ -594,6 +954,7 @@ async function provisionStudent(caller, row, options = {}) {
       if (!tradeDoc.exists) {
         throw new HttpError("not-found", "Specified trade does not exist.");
       }
+      canonicalTradeId = tradeDoc.id;
     }
     if (hasBatch) {
       const batchDoc = await adminDb.collection("batches").doc(batchId.trim()).get();
@@ -644,8 +1005,13 @@ async function provisionStudent(caller, row, options = {}) {
   }
 
   let studentDocId = userRecord.uid;
+  let reservedStudentPhone = "";
   try {
     await adminAuth.setCustomUserClaims(userRecord.uid, { role: "STUDENT" });
+    if (studentPhone) {
+      await reservePhoneNumber(studentPhone, userRecord.uid);
+      reservedStudentPhone = studentPhone;
+    }
 
     const now = new Date();
     const batch = adminDb.batch();
@@ -654,7 +1020,7 @@ async function provisionStudent(caller, row, options = {}) {
     // Unassigned students have no Login ID until a trade is assigned
     // (sign-in then works via username/email; see assignStudentToTrade).
     const loginId = hasTrade
-      ? `${normalizedRollNumber}${String(tradeId).trim().toUpperCase()}@LMIT`
+      ? `${normalizedRollNumber}${canonicalTradeId}@LMIT`
       : null;
     studentDocId =
       studentKeyFromNameRoll(normalizedName, normalizedRollNumber) || userRecord.uid;
@@ -666,7 +1032,7 @@ async function provisionStudent(caller, row, options = {}) {
       loginId,
       email: normalizedEmail,
       rollNumber: normalizedRollNumber,
-      tradeId: hasTrade ? tradeId.trim() : "",
+      tradeId: canonicalTradeId,
       batchId: hasBatch ? batchId.trim() : "",
       status: userStatus,
       deviceUserId: deviceUserId || null,
@@ -684,6 +1050,7 @@ async function provisionStudent(caller, row, options = {}) {
       role: "STUDENT",
       status: userStatus,
       ...(studentOptionalFields.phone ? { phone: studentOptionalFields.phone } : {}),
+      ...(studentOptionalFields.phoneNormalized ? { phoneNormalized: studentOptionalFields.phoneNormalized } : {}),
       ...(studentOptionalFields.address ? { address: studentOptionalFields.address } : {}),
       createdAt: now,
       updatedAt: now,
@@ -695,6 +1062,9 @@ async function provisionStudent(caller, row, options = {}) {
       await adminAuth.deleteUser(userRecord.uid);
     } catch {
       // Best-effort rollback; original error is re-thrown below.
+    }
+    if (reservedStudentPhone) {
+      await releasePhoneNumber(reservedStudentPhone, userRecord.uid);
     }
     if (err instanceof HttpError) {
       throw err;
@@ -713,7 +1083,7 @@ async function provisionStudent(caller, row, options = {}) {
       details: {
         email: normalizedEmail,
         rollNumber: normalizedRollNumber,
-        tradeId: hasTrade ? tradeId.trim() : "",
+        tradeId: canonicalTradeId,
         batchId: hasBatch ? batchId.trim() : "",
         createdBy: caller.uid,
       },
@@ -729,11 +1099,11 @@ async function provisionStudent(caller, row, options = {}) {
     email: normalizedEmail,
     username: normalizedUsername,
     loginId: hasTrade
-      ? `${normalizedRollNumber}${String(tradeId).trim().toUpperCase()}@LMIT`
+      ? `${normalizedRollNumber}${canonicalTradeId}@LMIT`
       : null,
     name: normalizedName,
     rollNumber: normalizedRollNumber,
-    tradeId: hasTrade ? tradeId.trim() : "",
+    tradeId: canonicalTradeId,
     batchId: hasBatch ? batchId.trim() : "",
     status: userStatus,
     notice: credentialNotice || "Account created.",
@@ -779,7 +1149,7 @@ function resolveTeacherLoginId(row) {
   return { canonicalTradeId, joiningYear, loginId };
 }
 
-async function provisionTeacher(caller, row) {
+async function provisionTeacher(caller, row, options = {}) {
   const {
     name, tradeId, batchId, status, username, phone, address, joiningDate, designation,
     email, password, confirmPassword, teacherId: teacherIdInput,
@@ -871,6 +1241,17 @@ async function provisionTeacher(caller, row) {
   validateUsernameFormat(normalizedUsername);
   await assertUsernameAvailable(normalizedUsername, null);
   const teacherOptionalFields = optionalProfileFields(row, { joiningDate: "Joining date" });
+  // Phase 2: new teacher registrations must carry a valid phone number.
+  const teacherPhone =
+    options && options.requirePhone
+      ? requirePhoneNumber(row && row.phone)
+      : normalizePhoneNumber(row && row.phone);
+  if (teacherPhone) {
+    teacherOptionalFields.phone = teacherPhone;
+    teacherOptionalFields.phoneNormalized = teacherPhone;
+  } else {
+    delete teacherOptionalFields.phone;
+  }
 
   let userRecord;
   try {
@@ -892,9 +1273,14 @@ async function provisionTeacher(caller, row) {
   }
 
   const teacherId = userRecord.uid;
+  let reservedTeacherPhone = "";
 
   try {
     await adminAuth.setCustomUserClaims(teacherId, { role: "TEACHER" });
+    if (teacherPhone) {
+      await reservePhoneNumber(teacherPhone, teacherId);
+      reservedTeacherPhone = teacherPhone;
+    }
 
     const now = new Date();
     const batch = adminDb.batch();
@@ -924,6 +1310,7 @@ async function provisionTeacher(caller, row) {
       role: "TEACHER",
       status: userStatus,
       ...(teacherOptionalFields.phone ? { phone: teacherOptionalFields.phone } : {}),
+      ...(teacherOptionalFields.phoneNormalized ? { phoneNormalized: teacherOptionalFields.phoneNormalized } : {}),
       ...(teacherOptionalFields.address ? { address: teacherOptionalFields.address } : {}),
       createdAt: now,
       updatedAt: now,
@@ -935,6 +1322,9 @@ async function provisionTeacher(caller, row) {
       await adminAuth.deleteUser(teacherId);
     } catch {
       // Best-effort rollback; original error is re-thrown below.
+    }
+    if (reservedTeacherPhone) {
+      await releasePhoneNumber(reservedTeacherPhone, teacherId);
     }
     if (err instanceof HttpError) {
       throw err;
@@ -1760,7 +2150,7 @@ async function removeTeacherAssignment(ctx) {
 // ---------------------------------------------------------------------------
 
 async function provisionPrincipal(caller, row) {
-  const { name, email, password, confirmPassword, status } = row || {};
+  const { name, email, password, confirmPassword, status, phone } = row || {};
   if (!name || typeof name !== "string" || name.trim().length === 0) {
     throw new HttpError("invalid-argument", "Name is required.");
   }
@@ -1780,6 +2170,9 @@ async function provisionPrincipal(caller, row) {
     if (!isValidStatus(status)) throw invalidStatusError();
     userStatus = status;
   }
+  // Phase 2: every new registration (including PRINCIPAL) requires a valid,
+  // globally unique phone number.
+  const principalPhone = requirePhoneNumber(phone);
 
   let userRecord;
   try {
@@ -1797,14 +2190,19 @@ async function provisionPrincipal(caller, row) {
     throw new HttpError("internal", "Failed to create the Authentication account.");
   }
 
+  let reservedPrincipalPhone = "";
   try {
     await adminAuth.setCustomUserClaims(userRecord.uid, { role: "PRINCIPAL" });
+    await reservePhoneNumber(principalPhone, userRecord.uid);
+    reservedPrincipalPhone = principalPhone;
     const now = new Date();
     await adminDb.collection("users").doc(userRecord.uid).create({
       uid: userRecord.uid,
       name: normalizedName,
       email: normalizedEmail,
       loginId: normalizedEmail,
+      phone: principalPhone,
+      phoneNormalized: principalPhone,
       role: "PRINCIPAL",
       status: userStatus,
       createdAt: now,
@@ -1815,6 +2213,9 @@ async function provisionPrincipal(caller, row) {
       await adminAuth.deleteUser(userRecord.uid);
     } catch {
       // Best-effort rollback; original error is re-thrown below.
+    }
+    if (reservedPrincipalPhone) {
+      await releasePhoneNumber(reservedPrincipalPhone, userRecord.uid);
     }
     if (err instanceof HttpError) throw err;
     throw new HttpError("internal", "Failed to complete principal provisioning. The Authentication user was rolled back.");
@@ -1831,7 +2232,7 @@ async function provisionPrincipal(caller, row) {
     console.error("Failed to write audit log for createPrincipal.", err);
   }
 
-  return { uid: userRecord.uid, email: normalizedEmail, name: normalizedName, loginId: normalizedEmail, status: userStatus };
+  return { uid: userRecord.uid, email: normalizedEmail, name: normalizedName, loginId: normalizedEmail, phone: principalPhone, status: userStatus };
 }
 
 const createPrincipal = async (ctx) => {
@@ -1877,6 +2278,7 @@ async function listPrincipals(ctx) {
         name: d.name || "",
         email: d.email || "",
         loginId: d.loginId || d.email || "",
+        phone: d.phone || "",
         status: d.status || "",
       };
     })
@@ -1886,7 +2288,7 @@ async function listPrincipals(ctx) {
 
 async function updatePrincipal(ctx) {
   const caller = await ctx.requireAdmin();
-  const { principalUid, name, status } = ctx.data || {};
+  const { principalUid, name, status, phone } = ctx.data || {};
   if (!isNonEmptyString(principalUid)) {
     throw new HttpError("invalid-argument", "Principal UID is required.");
   }
@@ -1910,7 +2312,28 @@ async function updatePrincipal(ctx) {
     if (!isValidStatus(status)) throw invalidStatusError();
     updateData.status = status;
   }
-  await userRef.update(updateData);
+  // Optional on update (existing principals may have no phone on file);
+  // when supplied it must be valid and globally unique. Empty clears it.
+  let reservedPrincipalPhone = null;
+  if (phone !== undefined) {
+    const normalizedPhone = normalizePhoneNumber(phone);
+    await reservePhoneNumber(normalizedPhone, uid, (userDoc.data() || {}).phone || "");
+    reservedPrincipalPhone = normalizedPhone;
+    updateData.phone = normalizedPhone;
+    updateData.phoneNormalized = normalizedPhone;
+  }
+  try {
+    await userRef.update(updateData);
+  } catch (err) {
+    if (reservedPrincipalPhone !== null) {
+      try {
+        await reservePhoneNumber((userDoc.data() || {}).phone || "", uid, reservedPrincipalPhone || "");
+      } catch {
+        // Best-effort index rollback; original failure is returned.
+      }
+    }
+    throw err instanceof HttpError ? err : new HttpError("internal", "Failed to update principal.");
+  }
   if (status !== undefined) {
     try {
       await adminAuth.updateUser(uid, { disabled: status !== "ACTIVE" });
@@ -1929,7 +2352,7 @@ async function updatePrincipal(ctx) {
     console.error("Failed to write audit log for updatePrincipal.", err);
   }
   const updated = (await userRef.get()).data() || {};
-  return { uid, name: updated.name || "", email: updated.email || "", status: updated.status || "" };
+  return { uid, name: updated.name || "", email: updated.email || "", phone: updated.phone || "", status: updated.status || "" };
 }
 
 // Password reset via this endpoint is only for ADMIN/PRINCIPAL accounts.
@@ -1951,8 +2374,8 @@ async function adminResetPassword(ctx) {
   if (!isNonEmptyString(targetUid)) {
     throw new HttpError("invalid-argument", "Target UID is required.");
   }
-  if (!newPassword || typeof newPassword !== "string" || newPassword.length < 8) {
-    throw new HttpError("invalid-argument", "New password must be at least 8 characters.");
+  if (!newPassword || typeof newPassword !== "string" || newPassword.length < 12) {
+    throw new HttpError("invalid-argument", "New password must be at least 12 characters.");
   }
   const uid = String(targetUid).trim();
   const userDoc = await adminDb.collection("users").doc(uid).get();
@@ -2346,7 +2769,7 @@ async function exportTradeCredentials(ctx) {
         trade: tradeId,
         batch: d.batchId || "",
         loginId: d.loginId || `${roll}${tradeId}@LMIT`,
-        passwordPolicy: "students",
+        passwordPolicy: "student",
       };
     })
     .sort((a, b) => String(a.rollNumber).localeCompare(String(b.rollNumber), undefined, { numeric: true }));
@@ -2368,13 +2791,14 @@ const createStudent = async (ctx) => {
   const data = ctx.data || {};
   return provisionStudent(caller, data, {
     checkTradeBatchExists: true,
+    requirePhone: true,
     useProvidedCredentials: studentUsesProvidedCredentials(data),
   });
 };
 
 const createTeacher = async (ctx) => {
   const caller = await ctx.requireAdmin();
-  return provisionTeacher(caller, ctx.data || {});
+  return provisionTeacher(caller, ctx.data || {}, { requirePhone: true });
 };
 
 // ---------------------------------------------------------------------------
@@ -2425,6 +2849,7 @@ async function updateExistingStudent(caller, existingDoc, row, normalizedRollNum
     dateOfBirth: "Date of birth",
     admissionDate: "Admission date",
   });
+  delete profileFields.phone;
   Object.assign(updates, profileFields);
 
   if (updates.tradeId) {
@@ -2432,13 +2857,26 @@ async function updateExistingStudent(caller, existingDoc, row, normalizedRollNum
     if (!tradeDoc.exists) {
       throw new HttpError("not-found", "Specified trade does not exist.");
     }
-    updates.loginId = `${normalizedRollNumber}${updates.tradeId.toUpperCase()}@LMIT`;
+    // Phase 2.2 (B2): store the canonical trade document ID.
+    updates.tradeId = tradeDoc.id;
+    updates.loginId = `${normalizedRollNumber}${tradeDoc.id}@LMIT`;
   }
   if (updates.batchId) {
     const batchDoc = await adminDb.collection("batches").doc(updates.batchId).get();
     if (!batchDoc.exists) {
       throw new HttpError("not-found", "Specified batch does not exist.");
     }
+  }
+
+  // Reserve the normalized phone only after all synchronous validations
+  // above so a later validation error cannot leak a reservation.
+  let reservedUpsertPhone = null;
+  if (row.phone !== undefined && row.phone !== null) {
+    const normalizedPhone = normalizePhoneNumber(row.phone);
+    await reservePhoneNumber(normalizedPhone, uid, existing.phone || "");
+    reservedUpsertPhone = normalizedPhone;
+    updates.phone = normalizedPhone;
+    updates.phoneNormalized = normalizedPhone;
   }
 
   const now = new Date();
@@ -2449,13 +2887,25 @@ async function updateExistingStudent(caller, existingDoc, row, normalizedRollNum
   if (updates.name) userUpdates.name = updates.name;
   if (updates.username) userUpdates.username = updates.username;
   if (updates.status) userUpdates.status = updates.status;
-  if (updates.phone) userUpdates.phone = updates.phone;
+  if (updates.phone !== undefined) userUpdates.phone = updates.phone;
+  if (updates.phoneNormalized !== undefined) userUpdates.phoneNormalized = updates.phoneNormalized;
   if (updates.address) userUpdates.address = updates.address;
   if (updates.loginId) userUpdates.loginId = updates.loginId;
   if (Object.keys(userUpdates).length > 0) {
     batch.update(adminDb.collection("users").doc(uid), { ...userUpdates, updatedAt: now });
   }
-  await batch.commit();
+  try {
+    await batch.commit();
+  } catch (err) {
+    if (reservedUpsertPhone !== null) {
+      try {
+        await reservePhoneNumber(existing.phone || "", uid, reservedUpsertPhone || "");
+      } catch {
+        // Best-effort rollback; original error is re-thrown below.
+      }
+    }
+    throw err instanceof HttpError ? err : new HttpError("internal", "Failed to update student.");
+  }
 
   if (updates.status) {
     try {
@@ -2638,7 +3088,10 @@ const bulkImportStudents = async (ctx) => {
           continue;
         }
       }
-      const created = await provisionStudent(caller, row, { checkTradeBatchExists: true });
+      const created = await provisionStudent(caller, row, {
+        checkTradeBatchExists: true,
+        requirePhone: true,
+      });
       push({
         index,
         rollNumber: created.rollNumber,
@@ -2954,6 +3407,13 @@ async function permanentDeleteStudent(ctx) {
     );
   }
 
+  // Phase 2: release the phone reservation only after the account is gone,
+  // so the number becomes reusable. Never touches another user's entry
+  // (releasePhoneNumber deletes only when the index owner matches).
+  if (snapshot.phone) {
+    await releasePhoneNumber(snapshot.phone, authUid);
+  }
+
   await logAudit({
     actorUid: caller.uid,
     targetUid: trimmedUid,
@@ -3172,6 +3632,12 @@ async function permanentDeleteTeacher(ctx) {
       "internal",
       `Teacher records were deleted but the login account could not be removed (uid ${trimmedUid}). Retry the deletion to reconcile.`,
     );
+  }
+
+  // Phase 2: release the phone reservation only after the account is gone
+  // (owner-checked, so another user's index entry is never overwritten).
+  if (snapshot.phone) {
+    await releasePhoneNumber(snapshot.phone, trimmedUid);
   }
 
   await logAudit({
@@ -4129,6 +4595,9 @@ async function studentAdditionRequest(ctx) {
     dateOfBirth: "Date of birth",
     admissionDate: "Admission date",
   });
+  // Phase 2: approval provisions a new student registration, so a valid
+  // phone number is required at submission time (stored normalized).
+  additionOptionals.phone = requirePhoneNumber(phone);
 
   const now = new Date();
   const requestId = `req-add-student-${Date.now()}-${Math.random()
@@ -4301,7 +4770,7 @@ async function approveStudentAdditionRequest(ctx) {
       parentGuardianName: req.parentGuardianName || undefined,
       parentGuardianPhone: req.parentGuardianPhone || undefined,
     },
-    { checkTradeBatchExists: true },
+    { checkTradeBatchExists: true, requirePhone: true },
   );
   const now = new Date();
   await ref.update({
@@ -5177,13 +5646,15 @@ async function updateStudent(ctx) {
     throw new HttpError("not-found", "Student not found.");
   }
   const authUid = studentAuthUidFromDoc(studentDoc, uid);
+  const existingStudent = studentDoc.data() || {};
 
   const updateData = { updatedAt: new Date() };
   const usersSync = {};
   if (tradeId !== undefined && isNonEmptyString(tradeId)) {
     const tradeCheck = await adminDb.collection("trades").doc(String(tradeId).trim().toUpperCase()).get();
     if (!tradeCheck.exists) throw new HttpError("not-found", "Trade not found.");
-    updateData.tradeId = String(tradeId).trim();
+    // Phase 2.2 (B2): store the canonical trade document ID, not caller case.
+    updateData.tradeId = tradeCheck.id;
     // Batch is no longer part of the student UI: changing the trade
     // drops any legacy batch association.
     if (batchId === undefined) updateData.batchId = "";
@@ -5253,15 +5724,25 @@ async function updateStudent(ctx) {
     dateOfBirth: "Date of birth",
     admissionDate: "Admission date",
   });
+  delete studentOptionals.phone;
   for (const [field, value] of Object.entries(studentOptionals)) {
     updateData[field] = value;
-    if (field === "phone" || field === "address") usersSync[field] = value;
+    if (field === "address") usersSync[field] = value;
+  }
+  let reservedStudentPhone = null;
+  if (phone !== undefined) {
+    const normalizedPhone = normalizePhoneNumber(phone);
+    await reservePhoneNumber(normalizedPhone, authUid, existingStudent.phone || "");
+    reservedStudentPhone = normalizedPhone;
+    updateData.phone = normalizedPhone;
+    updateData.phoneNormalized = normalizedPhone;
+    usersSync.phone = normalizedPhone;
+    usersSync.phoneNormalized = normalizedPhone;
   }
 
   // Keep the Login ID (ROLL+TRADE@LMIT) in sync when roll/trade changes for
   // an assigned student. Editing never unassigns (empty trade is ignored
   // above), so an assigned student stays assigned.
-  const existingStudent = studentDoc.data() || {};
   const finalRoll = updateData.rollNumber || existingStudent.rollNumber || "";
   const finalTrade = updateData.tradeId || existingStudent.tradeId || "";
   if ((updateData.rollNumber || updateData.tradeId) && finalTrade && finalRoll) {
@@ -5286,16 +5767,28 @@ async function updateStudent(ctx) {
     }
   }
 
-  if (Object.keys(usersSync).length > 0) {
-    const batch = adminDb.batch();
-    batch.update(studentRef, updateData);
-    batch.update(adminDb.collection("users").doc(authUid), {
-      ...usersSync,
-      updatedAt: updateData.updatedAt,
-    });
-    await batch.commit();
-  } else {
-    await studentRef.update(updateData);
+  try {
+    if (Object.keys(usersSync).length > 0) {
+      const batch = adminDb.batch();
+      batch.update(studentRef, updateData);
+      batch.update(adminDb.collection("users").doc(authUid), {
+        ...usersSync,
+        updatedAt: updateData.updatedAt,
+      });
+      await batch.commit();
+    } else {
+      await studentRef.update(updateData);
+    }
+  } catch (err) {
+    if (reservedStudentPhone !== null) {
+      try {
+        await reservePhoneNumber(existingStudent.phone || "", authUid, reservedStudentPhone || "");
+      } catch {
+        // Best-effort rollback; original error is re-thrown below.
+      }
+    }
+    if (err instanceof HttpError) throw err;
+    throw new HttpError("internal", "Failed to update student.");
   }
   if (status !== undefined) {
     try {
@@ -5653,7 +6146,8 @@ async function updateTeacher(ctx) {
   if (tradeId !== undefined && isNonEmptyString(tradeId)) {
     const tradeCheck = await adminDb.collection("trades").doc(String(tradeId).trim().toUpperCase()).get();
     if (!tradeCheck.exists) throw new HttpError("not-found", "Trade not found.");
-    updateData.tradeId = String(tradeId).trim();
+    // Phase 2.2 (B2): store the canonical trade document ID, not caller case.
+    updateData.tradeId = tradeCheck.id;
   }
   if (batchId !== undefined && isNonEmptyString(batchId)) {
     const batchCheck = await adminDb.collection("batches").doc(String(batchId).trim()).get();
@@ -5727,21 +6221,44 @@ async function updateTeacher(ctx) {
     usersSync.username = normalizedUsername;
   }
   const teacherOptionals = optionalProfileFields(ctx.data, { joiningDate: "Joining date" });
+  delete teacherOptionals.phone;
   for (const [field, value] of Object.entries(teacherOptionals)) {
     updateData[field] = value;
-    if (field === "phone" || field === "address") usersSync[field] = value;
+    if (field === "address") usersSync[field] = value;
+  }
+  let reservedTeacherPhone = null;
+  if (phone !== undefined) {
+    const normalizedPhone = normalizePhoneNumber(phone);
+    await reservePhoneNumber(normalizedPhone, uid, currentTeacher.phone || "");
+    reservedTeacherPhone = normalizedPhone;
+    updateData.phone = normalizedPhone;
+    updateData.phoneNormalized = normalizedPhone;
+    usersSync.phone = normalizedPhone;
+    usersSync.phoneNormalized = normalizedPhone;
   }
 
-  if (Object.keys(usersSync).length > 0) {
-    const batch = adminDb.batch();
-    batch.update(teacherRef, updateData);
-    batch.update(adminDb.collection("users").doc(uid), {
-      ...usersSync,
-      updatedAt: updateData.updatedAt,
-    });
-    await batch.commit();
-  } else {
-    await teacherRef.update(updateData);
+  try {
+    if (Object.keys(usersSync).length > 0) {
+      const batch = adminDb.batch();
+      batch.update(teacherRef, updateData);
+      batch.update(adminDb.collection("users").doc(uid), {
+        ...usersSync,
+        updatedAt: updateData.updatedAt,
+      });
+      await batch.commit();
+    } else {
+      await teacherRef.update(updateData);
+    }
+  } catch (err) {
+    if (reservedTeacherPhone !== null) {
+      try {
+        await reservePhoneNumber(currentTeacher.phone || "", uid, reservedTeacherPhone || "");
+      } catch {
+        // Best-effort rollback; original error is re-thrown below.
+      }
+    }
+    if (err instanceof HttpError) throw err;
+    throw new HttpError("internal", "Failed to update teacher.");
   }
   const updated = (await teacherRef.get()).data() || {};
   await logAudit({
@@ -5793,6 +6310,8 @@ const syncStudentMaster = createStudentMasterSyncHandler({
   audit: logAudit,
   HttpError,
   provisionStudent,
+  normalizePhoneNumber,
+  reservePhoneNumber,
 });
 const previewStudentMasterSync = createPreviewStudentMasterSyncHandler({
   db: adminDb,
@@ -5810,6 +6329,14 @@ module.exports = {
   resolveStudentCredentials,
   studentUsesProvidedCredentials,
   deriveStudentUsername,
+  normalizePhoneNumber,
+  requirePhoneNumber,
+  reservePhoneNumber,
+  releasePhoneNumber,
+  STUDENT_CONTACT_MESSAGE,
+  allowedSelfProfileFields,
+  assertSelfProfileFieldsAllowed,
+  updateOwnProfile,
   parseRollRange,
   rollInRange,
   assertNumericRollNumber,
@@ -5947,6 +6474,7 @@ module.exports.handlers = {
   listPrincipals,
   listAuditLogs,
   updatePrincipal,
+  updateOwnProfile,
   adminResetPassword,
   assertAdminPasswordResetAllowed,
   exportTradeCredentials,

@@ -1,6 +1,6 @@
-import { collection, doc, getDoc, getDocs, query, where } from 'firebase/firestore';
+import { collection, getDocs, query, where } from 'firebase/firestore';
 import { db } from '../firebase/client';
-import { getSessionRole, getSessionUid } from '../firebase/session';
+import { getSessionRole, getSessionUid, getCachedProfile } from '../firebase/session';
 import { getTeacherScopeIds } from '../utils/teacherScope';
 import { callFunction, fromBackendStatus, normalizeError } from './api';
 
@@ -80,13 +80,29 @@ export const tradeService = {
         const scope = await getTeacherScopeIds(getSessionUid());
         await countForTrades(listedTradeIds.filter((id) => scope.tradeIds.includes(id)));
       } else if (role === 'student') {
-        const uid = getSessionUid();
-        if (uid) {
-          const ownSnap = await getDoc(doc(db, 'students', uid));
-          const ownTradeId = ownSnap.exists() ? ownSnap.data()?.tradeId : null;
-          if (ownTradeId && listedTradeIds.includes(ownTradeId)) {
-            countMap[ownTradeId] = 1;
+        // Student docs are keyed by studentKey (not the Auth UID), so a
+        // direct students/{uid} read misses current-format students. Use
+        // the cached profile tradeId first, then the backend getStudent
+        // lookup (which resolves by UID server-side) as fallback.
+        let ownTradeId = getCachedProfile()?.tradeId || null;
+        if (!ownTradeId) {
+          const uid = getSessionUid();
+          if (uid) {
+            try {
+              const own = await callFunction('getStudent', { studentUid: uid });
+              ownTradeId = own?.tradeId || null;
+            } catch {
+              ownTradeId = null;
+            }
           }
+        }
+        // Phase 2.2 (B2): match case-insensitively against canonical IDs.
+        const ownTradeCode = ownTradeId ? String(ownTradeId).trim().toUpperCase() : '';
+        const listedMatch = listedTradeIds.find(
+          (id) => String(id).trim().toUpperCase() === ownTradeCode
+        );
+        if (listedMatch) {
+          countMap[listedMatch] = 1;
         }
       }
 

@@ -73,13 +73,15 @@ export const studentService = {
       rollNumber: rollUpper,
       email: useSynthetic ? `${rollUpper}${tradeUpper}@lmit.edu` : clean(data.email),
       username: clean(data.username).toLowerCase(),
-      password: useSynthetic ? 'students' : clean(data.password),
-      confirmPassword: useSynthetic ? 'students' : clean(data.confirmPassword),
+      password: useSynthetic ? 'student' : clean(data.password),
+      confirmPassword: useSynthetic ? 'student' : clean(data.confirmPassword),
       status: toBackendStatus(data.status || 'Active')
     };
     if (data.deviceUserId) payload.deviceUserId = clean(data.deviceUserId);
-    // Simplified creation: personal optionals (username/phone/address/DOB/
-    // admission/parent-guardian) are no longer collected or sent.
+    // Phone is required for new registrations (server enforces validity +
+    // global uniqueness). Other personal optionals (username/address/DOB/
+    // admission/parent-guardian) are not collected on this form.
+    if (clean(data.phone)) payload.phone = clean(data.phone);
 
     const result = await callFunction('createStudent', payload);
 
@@ -110,6 +112,7 @@ export const studentService = {
     if (data.tradeId) payload.tradeId = clean(data.tradeId);
     if (data.rollNumber) payload.rollNumber = clean(data.rollNumber).toUpperCase();
     if (data.status) payload.status = toBackendStatus(data.status);
+    if (data.phone !== undefined) payload.phone = clean(data.phone);
     if (data.deviceUserId !== undefined) payload.deviceUserId = clean(data.deviceUserId);
 
     const result = await callFunction('updateStudent', payload);

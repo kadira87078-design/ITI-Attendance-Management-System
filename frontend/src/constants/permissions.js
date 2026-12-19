@@ -67,7 +67,10 @@ export const PERMISSIONS = {
     'request.view',
     'profile.edit'
   ],
-  student: ['dashboard.view', 'student.viewOwn', 'trade.view', 'holiday.view', 'request.create', 'request.view', 'profile.edit']
+  // Fixes E/F: STUDENT accounts are read-only for their own profile and
+  // contact details (backend updateOwnProfile rejects every field), so they
+  // no longer hold profile.edit.
+  student: ['dashboard.view', 'student.viewOwn', 'trade.view', 'holiday.view', 'request.create', 'request.view']
 };
 
 export const canDo = (role, permission) =>
