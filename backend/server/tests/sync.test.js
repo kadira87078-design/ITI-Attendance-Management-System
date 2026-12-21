@@ -1369,6 +1369,12 @@ describe("Student Master sync", () => {
       const digits = String(overrides.rollNumber).replace(/\D/g, "") || "1001";
       row.phone = `91${digits.padStart(10, "0").slice(-10)}`;
     }
+    // Phase 7 Correction: new sync-created students require a manually
+    // supplied email in the row (never generated).
+    if (overrides.rollNumber && !("email" in overrides)) {
+      const digits = String(overrides.rollNumber).replace(/\D/g, "") || "1001";
+      row.email = `sync.student${digits}@test.local`;
+    }
     return row;
   };
 
@@ -1565,6 +1571,15 @@ describe("Student Master sync", () => {
     );
     assert.equal(malformed.results[0].status, "invalid");
     assert.match(malformed.results[0].reason, /Invalid phone number/);
+    assert.equal(provisionCalls.length, 0);
+  });
+
+  it("requires a manually entered email for new sync creations (Phase 7 Correction)", async () => {
+    const missing = await previewMaster(
+      deviceCtx([masterRow({ rollNumber: "3012", email: "" })]),
+    );
+    assert.equal(missing.results[0].status, "invalid");
+    assert.match(missing.results[0].reason, /Email is required/);
     assert.equal(provisionCalls.length, 0);
   });
 

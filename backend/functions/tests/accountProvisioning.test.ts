@@ -521,6 +521,7 @@ describe("createTeacher provisioning", () => {
         tradeId: "TRADE1",
         batchId: "BATCH1",
         joiningYear: "2020",
+        email: "alice.manual@example.edu",
       })
     );
 
@@ -529,7 +530,7 @@ describe("createTeacher provisioning", () => {
     );
     expect(result).toMatchObject({
       uid: "teacher-uid-1",
-      email: "trade12020@lmit.edu",
+      email: "alice.manual@example.edu",
       name: "Alice Teacher",
       status: "ACTIVE",
       loginId: "TRADE1@2020",
@@ -542,7 +543,7 @@ describe("createTeacher provisioning", () => {
     expect(stores.users.get("teacher-uid-1")).toMatchObject({
       uid: "teacher-uid-1",
       name: "Alice Teacher",
-      email: "trade12020@lmit.edu",
+      email: "alice.manual@example.edu",
       role: "TEACHER",
       status: "ACTIVE",
       loginId: "TRADE1@2020",
@@ -575,7 +576,7 @@ describe("createTeacher provisioning", () => {
     batchFailure = new Error("Firestore unavailable");
 
     await expect(
-      createTeacher.run(requestWith({ name: "Bob Teacher", tradeId: "TRADE1", joiningYear: "2021" }))
+      createTeacher.run(requestWith({ name: "Bob Teacher", tradeId: "TRADE1", joiningYear: "2021", email: "bob.manual@example.edu" }))
     ).rejects.toThrow("Failed to complete teacher provisioning");
 
     expect(mockedAuth.deleteUser).toHaveBeenCalledTimes(1);
@@ -592,7 +593,7 @@ describe("createTeacher provisioning", () => {
     );
 
     await expect(
-      createTeacher.run(requestWith({ name: "Alice Teacher", tradeId: "TRADE1", joiningYear: "2022" }))
+      createTeacher.run(requestWith({ name: "Alice Teacher", tradeId: "TRADE1", joiningYear: "2022", email: "alice.manual@example.edu" }))
     ).rejects.toThrow("already exists");
 
     expect(mockedAuth.deleteUser).not.toHaveBeenCalled();

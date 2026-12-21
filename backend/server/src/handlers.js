@@ -113,6 +113,86 @@ async function assertUsernameAvailable(username, excludeUid) {
   }
 }
 
+// Phase 7: ADMIN-only email management. Emails are normalized to lowercase,
+// must be unique across Firebase Auth and the Firestore mirrors, and are
+// synchronized Auth <-> Firestore by the update handlers (Firestore commit
+// first, then Auth; Auth failure rolls the Firestore email back so an
+// existing address is never lost by a failed update).
+function normalizeEmailInput(value) {
+  if (!isNonEmptyString(value)) {
+    throw new HttpError("invalid-argument", "Email must be a non-empty string.");
+  }
+  const normalizedEmail = String(value).trim().toLowerCase();
+  if (!EMAIL_REGEX.test(normalizedEmail)) {
+    throw new HttpError("invalid-argument", "Invalid email address.");
+  }
+  return normalizedEmail;
+}
+
+async function assertEmailAvailable(normalizedEmail, excludeUid) {
+  if (typeof adminAuth.getUserByEmail === "function") {
+    try {
+      const existing = await adminAuth.getUserByEmail(normalizedEmail);
+      if (existing && existing.uid !== excludeUid) {
+        throw new HttpError("already-exists", `An account with email ${normalizedEmail} already exists.`);
+      }
+    } catch (err) {
+      if (err instanceof HttpError) throw err;
+      if (!err || err.code !== "auth/user-not-found") {
+        throw new HttpError("internal", "Failed to verify email availability. Please try again.");
+      }
+    }
+  }
+  for (const collectionName of ["users", "students", "teachers"]) {
+    const snap = await adminDb.collection(collectionName).where("email", "==", normalizedEmail).limit(5).get();
+    const conflict = snap.docs.some((doc) => {
+      const data = doc.data() || {};
+      return doc.id !== excludeUid && data.uid !== excludeUid;
+    });
+    if (conflict) {
+      throw new HttpError("already-exists", `An account with email ${normalizedEmail} already exists.`);
+    }
+  }
+}
+
+// Phase 7: student Login IDs (ROLL+TRADE@LMIT) are unique because rolls
+// are unique, but verify explicitly before any write that (re)assigns one
+// so a collision can never silently alias two students at sign-in.
+async function assertLoginIdAvailable(loginId, excludeDocId, excludeUid) {
+  if (!loginId) return;
+  for (const collectionName of ["students", "users"]) {
+    const snap = await adminDb.collection(collectionName).where("loginId", "==", loginId).limit(5).get();
+    const conflict = snap.docs.some((doc) => {
+      const data = doc.data() || {};
+      return doc.id !== excludeDocId && doc.id !== excludeUid && data.uid !== excludeUid;
+    });
+    if (conflict) {
+      throw new HttpError("already-exists", `Login ID ${loginId} already exists.`);
+    }
+  }
+}
+
+async function changeAuthEmail(authUid, newEmail) {
+  try {
+    await adminAuth.updateUser(authUid, { email: newEmail });
+  } catch (err) {
+    if (err && err.code === "auth/email-already-exists") {
+      throw new HttpError("already-exists", `An account with email ${newEmail} already exists.`);
+    }
+    throw new HttpError("internal", "Failed to update the authentication email.");
+  }
+}
+
+async function rollbackAuthEmail(authUid, oldEmail) {
+  if (oldEmail && EMAIL_REGEX.test(oldEmail)) {
+    try {
+      await adminAuth.updateUser(authUid, { email: oldEmail });
+    } catch (err) {
+      console.error("Failed to roll back Auth email after Firestore rollback.", err);
+    }
+  }
+}
+
 // Canonical phone-number policy (enforced for every user type):
 // trim, allow only digits plus common separators (spaces, hyphens, dots,
 // parentheses) and an optional leading "+", then store/compare the digits
@@ -566,11 +646,17 @@ function generateTempPassword(length = DEFAULT_TEMP_PASSWORD_LENGTH) {
 
 // Resolves the Firebase Auth credentials for a student account.
 //
-// Direct creation (createStudent) uses the Principal-entered email and
-// manually entered password so the confirmation dialog hands out working
-// credentials. Bulk import has no credential contract and keeps the
-// generated email plus the fixed initial-password policy ("student"),
-// so imported accounts can sign in with their Login ID immediately.
+// The email is always entered manually by ADMIN (Phase 7 Correction) for
+// direct creation, bulk import, and sync alike — never generated. Bulk/
+// sync rows carry the manual email but no credential contract, so the
+// fixed initial-password policy ("student") applies when no password is
+// supplied; imported accounts can sign in with Login ID + "student".
+// Phase 7 Correction: emails are entered manually by ADMIN and are NEVER
+// generated. Login ID (ROLL+TRADE@LMIT) and email are separate identifiers;
+// the email below is only ever the ADMIN-entered address (normalized).
+// Passwords keep the fixed initial policy "student" when the caller does
+// not supply one (bulk/sync rows carry a manual email but no credential
+// contract); a supplied password is validated as before.
 function resolveStudentCredentials({
   email,
   password,
@@ -578,36 +664,32 @@ function resolveStudentCredentials({
   normalizedRollNumber,
   useProvidedCredentials,
 }) {
-  if (!useProvidedCredentials) {
-    // Sanitize the derived email local part: real Firebase Auth rejects
-    // rolls containing characters such as "/" or spaces, which would fail
-    // every such row at createUser. Normal rolls are unaffected.
-    const emailRoll =
-      normalizedRollNumber
-        .toLowerCase()
-        .replace(/[^a-z0-9._-]+/g, "-")
-        .replace(/^-+|-+$/g, "") || "student";
+  void normalizedRollNumber;
+  void useProvidedCredentials;
+  if (!email || typeof email !== "string" || !EMAIL_REGEX.test(email.trim())) {
+    throw new HttpError(
+      "invalid-argument",
+      "A valid email address is required. Enter the student's email address.",
+    );
+  }
+  const normalizedEmail = email.trim().toLowerCase();
+  const hasSuppliedPassword =
+    password !== undefined && password !== null && password !== "";
+  if (!hasSuppliedPassword) {
     return {
-      normalizedEmail: `student-${emailRoll}@iti.edu`,
-      // Fixed initial-password policy (same value the UI synthetic flow and
-      // credential sheets use) so bulk-imported accounts can actually sign
-      // in with their Login ID. Never a random, undisclosed password.
+      normalizedEmail,
       passwordForAuth: "student",
       credentialNotice:
         "Account created with initial credentials (Login ID + initial password policy); distribute via the credential sheet.",
     };
   }
-
-  if (!email || typeof email !== "string" || !EMAIL_REGEX.test(email.trim())) {
-    throw new HttpError("invalid-argument", "A valid email is required.");
-  }
-  if (!password || typeof password !== "string") {
+  if (typeof password !== "string") {
     throw new HttpError("invalid-argument", "Password is required.");
   }
   if (password.length < 6) {
     throw new HttpError("invalid-argument", "Password must be at least 6 characters.");
   }
-  if (confirmPassword !== password) {
+  if (confirmPassword !== undefined && confirmPassword !== password) {
     throw new HttpError(
       "invalid-argument",
       "Password and confirm password must match.",
@@ -621,10 +703,9 @@ function resolveStudentCredentials({
 }
 
 // Detects whether a createStudent request carries manually entered
-// credentials. The hosted frontend can briefly lag behind the backend after a
-// deploy, so requests from the previous form (which sends no credential
-// fields) fall back to the generated email/temporary password instead of
-// failing. The current form always sends email, password and confirmation.
+// credentials. The email is always required (manual entry, Phase 7
+// Correction); the password may be omitted by bulk/sync callers, in which
+// case the fixed initial policy "student" applies in the resolver.
 function studentUsesProvidedCredentials(row) {
   if (!row || typeof row !== "object") return false;
   return Boolean(row.email || row.password || row.confirmPassword);
@@ -861,9 +942,9 @@ function deriveStudentUsername(normalizedRollNumber) {
 
 async function provisionStudent(caller, row, options = {}) {
   const checkTradeBatchExists = Boolean(options && options.checkTradeBatchExists);
-  // Direct account creation (createStudent) uses the email and manually
-  // entered password from the Principal. Bulk import omits credentials and
-  // keeps the generated email/temporary-password behaviour.
+  // Direct account creation (createStudent) uses the ADMIN-entered email
+  // and password. Bulk import/sync rows must carry a manually entered
+  // email; the initial password defaults to the "student" policy.
   const useProvidedCredentials = Boolean(options && options.useProvidedCredentials);
   const {
     name,
@@ -975,6 +1056,9 @@ async function provisionStudent(caller, row, options = {}) {
       `A student with roll number ${normalizedRollNumber} already exists.`,
     );
   }
+  if (canonicalTradeId) {
+    await assertLoginIdAvailable(`${normalizedRollNumber}${canonicalTradeId}@LMIT`, null, null);
+  }
 
   const { normalizedEmail, passwordForAuth, credentialNotice } =
     resolveStudentCredentials({
@@ -984,6 +1068,10 @@ async function provisionStudent(caller, row, options = {}) {
       normalizedRollNumber,
       useProvidedCredentials,
     });
+
+  // Phase 7: fail fast on generated/provided email collisions before any
+  // Auth user is created (Auth still authoritative via createUser below).
+  await assertEmailAvailable(normalizedEmail, null);
 
   let userRecord;
   try {
@@ -1113,10 +1201,9 @@ async function provisionStudent(caller, row, options = {}) {
 // Pure: derives the teacher Login ID TRADE@JOINING_YEAR (e.g.
 // ELECTRICAL@2022) from a provisioning row. The joining year comes from
 // the explicit joiningYear field, or is derived from joiningDate when
-// supplied. Credentials supplied by the ADMIN UI (synthetic Auth email +
-// fixed initial password) require a Login ID, so trade + joining year are
-// mandatory for that flow; the legacy no-credentials flow (no trade) is
-// untouched and yields a null Login ID.
+// supplied. A manually entered email (Phase 7 Correction) plus trade +
+// joining year are mandatory for teacher creation so a Login ID can be
+// derived; the legacy no-trade flow is untouched and yields a null Login ID.
 function resolveTeacherLoginId(row) {
   const input = row || {};
   const canonicalTradeId = input.tradeId ? String(input.tradeId).trim().toUpperCase() : "";
@@ -1209,26 +1296,25 @@ async function provisionTeacher(caller, row, options = {}) {
     }
   }
 
-  let normalizedEmail;
+  // Phase 7 Correction: the email is entered manually by ADMIN and is
+  // NEVER generated. It is required and validated before any Auth user is
+  // created; the identical normalized value is stored in Auth + Firestore.
+  // Password keeps the existing teacher policy: a supplied password is
+  // validated, otherwise the fixed initial policy "teacher" applies.
+  const normalizedEmail = normalizeEmailInput(email);
   let passwordForAuth;
-  if (email && password) {
-    normalizedEmail = String(email).trim().toLowerCase();
-    if (!EMAIL_REGEX.test(normalizedEmail)) {
-      throw new HttpError("invalid-argument", "A valid email is required.");
+  if (password !== undefined && password !== null && password !== "") {
+    if (typeof password !== "string") {
+      throw new HttpError("invalid-argument", "Password must be a string.");
     }
     if (confirmPassword !== undefined && confirmPassword !== password) {
       throw new HttpError("invalid-argument", "Passwords do not match.");
     }
-    if (String(password).length < 6) {
+    if (password.length < 6) {
       throw new HttpError("invalid-argument", "Password must be at least 6 characters.");
     }
-    passwordForAuth = String(password);
+    passwordForAuth = password;
   } else {
-    // No explicit credentials supplied: derive the same synthetic email +
-    // fixed initial-password policy the UI flow uses, so the account can
-    // sign in immediately with its Login ID. (Random undisclosed temp
-    // passwords, the previous behaviour, produced unusable accounts.)
-    normalizedEmail = `${canonicalTradeId.toLowerCase()}${joiningYear}@lmit.edu`;
     passwordForAuth = "teacher";
   }
 
@@ -1240,6 +1326,8 @@ async function provisionTeacher(caller, row, options = {}) {
       : normalizedEmail.split("@")[0];
   validateUsernameFormat(normalizedUsername);
   await assertUsernameAvailable(normalizedUsername, null);
+  // Phase 7: generated-email collision pre-check before Auth creation.
+  await assertEmailAvailable(normalizedEmail, null);
   const teacherOptionalFields = optionalProfileFields(row, { joiningDate: "Joining date" });
   // Phase 2: new teacher registrations must carry a valid phone number.
   const teacherPhone =
@@ -2288,7 +2376,7 @@ async function listPrincipals(ctx) {
 
 async function updatePrincipal(ctx) {
   const caller = await ctx.requireAdmin();
-  const { principalUid, name, status, phone } = ctx.data || {};
+  const { principalUid, name, status, phone, email } = ctx.data || {};
   if (!isNonEmptyString(principalUid)) {
     throw new HttpError("invalid-argument", "Principal UID is required.");
   }
@@ -2312,6 +2400,18 @@ async function updatePrincipal(ctx) {
     if (!isValidStatus(status)) throw invalidStatusError();
     updateData.status = status;
   }
+  // Phase 7: ADMIN-only principal email change, synchronized Auth <->
+  // Firestore with rollback on Auth failure (see updateStudent).
+  let pendingPrincipalEmailChange = null;
+  if (email !== undefined) {
+    const normalizedEmail = normalizeEmailInput(email);
+    const oldEmail = String((userDoc.data() || {}).email || "").trim();
+    if (normalizedEmail !== oldEmail.toLowerCase()) {
+      await assertEmailAvailable(normalizedEmail, uid);
+      pendingPrincipalEmailChange = { oldEmail, newEmail: normalizedEmail };
+      updateData.email = normalizedEmail;
+    }
+  }
   // Optional on update (existing principals may have no phone on file);
   // when supplied it must be valid and globally unique. Empty clears it.
   let reservedPrincipalPhone = null;
@@ -2324,6 +2424,18 @@ async function updatePrincipal(ctx) {
   }
   try {
     await userRef.update(updateData);
+    if (pendingPrincipalEmailChange) {
+      try {
+        await changeAuthEmail(uid, pendingPrincipalEmailChange.newEmail);
+      } catch (emailErr) {
+        try {
+          await userRef.update({ email: pendingPrincipalEmailChange.oldEmail, updatedAt: new Date() });
+        } catch (rollbackErr) {
+          console.error("Failed to roll back principal email in Firestore after Auth email failure.", rollbackErr);
+        }
+        throw emailErr;
+      }
+    }
   } catch (err) {
     if (reservedPrincipalPhone !== null) {
       try {
@@ -2353,6 +2465,156 @@ async function updatePrincipal(ctx) {
   }
   const updated = (await userRef.get()).data() || {};
   return { uid, name: updated.name || "", email: updated.email || "", phone: updated.phone || "", status: updated.status || "" };
+}
+
+// Phase 7: permanent Principal deletion (ADMIN only). Pure plan decides
+// what may be deleted; the handler verifies role/self/last-principal and
+// confirmation. Historical records that merely reference a principal as
+// decider/creator (holiday/student-addition decisions, audit_logs) are
+// preserved untouched and counted only for the audit trail — they never
+// block deletion. The sole hard blockers are: deleting yourself, deleting
+// the last remaining Principal (pending approvals would have no decider),
+// and a mismatched confirmation identifier.
+function planPrincipalPermanentDeletion(input) {
+  const expected = String(input.expectedLoginId || "").trim();
+  if (!expected) {
+    throw new HttpError("invalid-argument", "Login ID confirmation is required; deletion refused.");
+  }
+  if (input.isSelf) {
+    throw new HttpError("permission-denied", "You cannot delete your own account.");
+  }
+  if (!input.principalExists) {
+    throw new HttpError("not-found", "Principal not found.");
+  }
+  if (input.isLastPrincipal) {
+    throw new HttpError(
+      "failed-precondition",
+      "Cannot delete the last Principal account. Create another Principal first.",
+    );
+  }
+  const snapshotLogin = input.loginId ? String(input.loginId).trim() : null;
+  const fallbacks = (input.fallbackIdentifiers || [])
+    .map((v) => String(v || "").trim())
+    .filter(Boolean);
+  const expectedLower = expected.toLowerCase();
+  const matches = (v) => String(v || "").trim().toLowerCase() === expectedLower;
+  if (snapshotLogin) {
+    if (!matches(snapshotLogin) && !fallbacks.some(matches)) {
+      throw new HttpError(
+        "invalid-argument",
+        "Login ID does not match the principal record; deletion refused.",
+      );
+    }
+  } else if (!fallbacks.some(matches)) {
+    throw new HttpError(
+      "invalid-argument",
+      "Principal Login ID is missing on the record and confirmation does not match another identifier; deletion refused.",
+    );
+  }
+  return { collectionsToDelete: ["users"], loginId: snapshotLogin, blockers: [] };
+}
+
+const PRINCIPAL_REFERENCE_LABELS = [
+  ["holiday_requests", "decidedBy", "holiday request decision(s)"],
+  ["student_addition_requests", "decidedBy", "student addition decision(s)"],
+  ["student_addition_requests", "createdBy", "student addition request(s)"],
+];
+
+async function permanentDeletePrincipal(ctx) {
+  const caller = await ctx.requireAdmin();
+  const { principalUid, loginId: expectedLoginId } = ctx.data || {};
+  if (!isNonEmptyString(principalUid)) {
+    throw new HttpError("invalid-argument", "Principal UID is required.");
+  }
+  const uid = String(principalUid).trim();
+  if (uid === caller.uid) {
+    throw new HttpError("permission-denied", "You cannot delete your own account.");
+  }
+  const userRef = adminDb.collection("users").doc(uid);
+  const userDoc = await userRef.get();
+  const snapshot = (userDoc.exists && userDoc.data()) || {};
+  const principalExists = Boolean(userDoc.exists && snapshot.role === "PRINCIPAL");
+  if (userDoc.exists && !principalExists) {
+    throw new HttpError("not-found", "Principal not found.");
+  }
+
+  let isLastPrincipal = false;
+  if (principalExists) {
+    const principalsSnap = await adminDb.collection("users").where("role", "==", "PRINCIPAL").limit(5).get();
+    isLastPrincipal = principalsSnap.size <= 1;
+  }
+
+  const referenceCounts = {};
+  if (principalExists) {
+    for (const [collection, field, label] of PRINCIPAL_REFERENCE_LABELS) {
+      referenceCounts[label] = await countReferences(collection, field, uid);
+    }
+  }
+
+  const plan = planPrincipalPermanentDeletion({
+    principalExists,
+    isSelf: uid === caller.uid,
+    isLastPrincipal,
+    loginId: snapshot.loginId || null,
+    expectedLoginId,
+    fallbackIdentifiers: [snapshot.email],
+  });
+
+  const batch = adminDb.batch();
+  if (plan.collectionsToDelete.includes("users")) batch.delete(userRef);
+  if (plan.collectionsToDelete.length > 0) await batch.commit();
+
+  let authAlreadyGone = false;
+  try {
+    const removed = await removeStudentAuthUser(adminAuth, uid);
+    authAlreadyGone = removed.alreadyGone;
+  } catch (err) {
+    await logAudit({
+      actorUid: caller.uid,
+      targetUid: uid,
+      action: AuditAction.USER_DELETED,
+      details: {
+        principalUid: uid,
+        role: "PRINCIPAL",
+        loginId: plan.loginId,
+        partialFailure: "AUTH_DELETE_FAILED",
+        deletedBy: caller.uid,
+      },
+    });
+    throw new HttpError(
+      "internal",
+      `Principal record was deleted but the login account could not be removed (uid ${uid}). Retry the deletion to reconcile.`,
+    );
+  }
+
+  // Release the phone reservation only after the account is gone
+  // (owner-checked; never touches another user's entry).
+  if (snapshot.phone) {
+    await releasePhoneNumber(snapshot.phone, uid);
+  }
+
+  await logAudit({
+    actorUid: caller.uid,
+    targetUid: uid,
+    action: AuditAction.USER_DELETED,
+    details: {
+      principalUid: uid,
+      role: "PRINCIPAL",
+      loginId: plan.loginId,
+      name: snapshot.name || null,
+      referenceCounts,
+      authAlreadyGone,
+      deletedBy: caller.uid,
+    },
+  });
+
+  return {
+    uid,
+    loginId: plan.loginId,
+    deleted: true,
+    authAlreadyGone,
+    notice: "Principal permanently deleted. Historical approval and audit records were preserved.",
+  };
 }
 
 // Password reset via this endpoint is only for ADMIN/PRINCIPAL accounts.
@@ -4604,13 +4866,9 @@ async function studentAdditionRequest(ctx) {
     .toString(36)
     .slice(2, 9)}`;
 
-  const normalizedEmail =
-    email && email.trim().length > 0
-      ? email.trim().toLowerCase()
-      : `student-${
-          normalizedRollNumber.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") ||
-          "student"
-        }@iti.edu`;
+  // Phase 7 Correction: approval provisions a new student, so the email
+  // must be entered manually at submission — never generated here.
+  const normalizedEmail = normalizeEmailInput(email);
 
   try {
     // FIX: write a PENDING request document only. The original immediately
@@ -4675,22 +4933,43 @@ async function resolveUsername(ctx) {
   const rawInput = String(
     (ctx.data && (ctx.data.username ?? ctx.data.identifier)) || "",
   ).trim();
-  // Login ID forms (teacher TRADE@JOINING_YEAR e.g. ELECTRICAL@2022;
-  // student ROLL+TRADE@LMIT e.g. 001ELEC@LMIT): resolve via the stored
-  // loginId field before any email/username interpretation.
+  // Phase 7 Correction — identifier resolution by role:
+  //  - Genuine email-shaped input (contains a dot-TLD, e.g. name@lmit.edu):
+  //    returned as-is for Firebase sign-in (all roles; ADMIN/PRINCIPAL
+  //    email login is unchanged and needs no lookup).
+  //  - Login ID forms (STUDENT ROLL+TRADE@LMIT e.g. 9601ELEC@LMIT; TEACHER
+  //    TRADE@JOINING_YEAR e.g. ELECTRICAL@2022): resolved through the
+  //    stored loginId field to the account's real Auth email — the Login
+  //    ID itself is never treated as an email or passed to Firebase Auth.
+  //    PRINCIPAL is refused here (generic error): principals sign in by
+  //    email only, so a stale principal loginId (= former email) can
+  //    never be used as a back-door identifier. ADMIN resolution via
+  //    loginId is retained exactly as before.
+  //  - Only {email} is returned — no uid, role, or other account data.
   if (rawInput.includes("@")) {
-    const loginSnap = await adminDb
-      .collection("users")
-      .where("loginId", "==", rawInput.toUpperCase())
-      .limit(1)
-      .get();
-    if (!loginSnap.empty) {
-      const loginEmail = loginSnap.docs[0].data()?.email;
-      if (loginEmail && typeof loginEmail === "string" && loginEmail.trim() !== "") {
-        return { email: loginEmail.trim().toLowerCase() };
+    const lowerInput = rawInput.trim().toLowerCase();
+    const isEmailShaped = EMAIL_REGEX.test(lowerInput);
+    if (!isEmailShaped) {
+      const loginSnap = await adminDb
+        .collection("users")
+        .where("loginId", "==", rawInput.trim().toUpperCase())
+        .limit(1)
+        .get();
+      if (!loginSnap.empty) {
+        const found = loginSnap.docs[0].data() || {};
+        const loginEmail = found.email;
+        const role = typeof found.role === "string" ? found.role.trim().toUpperCase() : "";
+        const statusOk = !found.status || String(found.status).toUpperCase() === "ACTIVE";
+        if (
+          loginEmail && typeof loginEmail === "string" && loginEmail.trim() !== "" &&
+          statusOk && (role === "STUDENT" || role === "TEACHER" || role === "ADMIN")
+        ) {
+          return { email: loginEmail.trim().toLowerCase() };
+        }
       }
       generic();
     }
+    // Email-shaped: fall through to the normalized-email return below.
   }
   const raw = normalizeUsername(rawInput);
   if (!raw) generic();
@@ -4763,6 +5042,7 @@ async function approveStudentAdditionRequest(ctx) {
       batchId: req.batchId,
       deviceUserId: req.deviceUserId || undefined,
       username: req.username || undefined,
+      email: req.email || undefined,
       phone: req.phone || undefined,
       address: req.address || undefined,
       dateOfBirth: req.dateOfBirth || undefined,
@@ -5626,6 +5906,7 @@ async function updateStudent(ctx) {
     status,
     deviceUserId,
     username,
+    email,
     phone,
     address,
     dateOfBirth,
@@ -5720,6 +6001,21 @@ async function updateStudent(ctx) {
     updateData.username = normalizedUsername;
     usersSync.username = normalizedUsername;
   }
+  // Phase 7: ADMIN-only email change (this handler is requireAdmin).
+  // Validated + uniqueness-checked BEFORE any phone reservation/write;
+  // applied to Auth after the Firestore commit, with Firestore rollback
+  // if the Auth update fails (existing email is never lost by a failure).
+  let pendingStudentEmailChange = null;
+  if (email !== undefined) {
+    const normalizedEmail = normalizeEmailInput(email);
+    const oldEmail = String(existingStudent.email || "").trim();
+    if (normalizedEmail !== oldEmail.toLowerCase()) {
+      await assertEmailAvailable(normalizedEmail, authUid);
+      pendingStudentEmailChange = { oldEmail, newEmail: normalizedEmail };
+      updateData.email = normalizedEmail;
+      usersSync.email = normalizedEmail;
+    }
+  }
   const studentOptionals = optionalProfileFields(ctx.data, {
     dateOfBirth: "Date of birth",
     admissionDate: "Admission date",
@@ -5747,6 +6043,7 @@ async function updateStudent(ctx) {
   const finalTrade = updateData.tradeId || existingStudent.tradeId || "";
   if ((updateData.rollNumber || updateData.tradeId) && finalTrade && finalRoll) {
     const syncedLoginId = `${String(finalRoll).toUpperCase()}${String(finalTrade).trim().toUpperCase()}@LMIT`;
+    await assertLoginIdAvailable(syncedLoginId, studentDoc.id, authUid);
     updateData.loginId = syncedLoginId;
     usersSync.loginId = syncedLoginId;
   }
@@ -5778,6 +6075,26 @@ async function updateStudent(ctx) {
       await batch.commit();
     } else {
       await studentRef.update(updateData);
+    }
+    if (pendingStudentEmailChange) {
+      try {
+        await changeAuthEmail(authUid, pendingStudentEmailChange.newEmail);
+      } catch (emailErr) {
+        // Roll Firestore mirrors back to the previous email (best-effort)
+        // so Auth and Firestore never diverge on a failed email change.
+        try {
+          const rollbackBatch = adminDb.batch();
+          rollbackBatch.update(studentRef, { email: pendingStudentEmailChange.oldEmail, updatedAt: new Date() });
+          rollbackBatch.update(adminDb.collection("users").doc(authUid), {
+            email: pendingStudentEmailChange.oldEmail,
+            updatedAt: new Date(),
+          });
+          await rollbackBatch.commit();
+        } catch (rollbackErr) {
+          console.error("Failed to roll back student email in Firestore after Auth email failure.", rollbackErr);
+        }
+        throw emailErr;
+      }
     }
   } catch (err) {
     if (reservedStudentPhone !== null) {
@@ -5820,6 +6137,8 @@ async function updateStudent(ctx) {
     rollNumber: updated.rollNumber,
     tradeId: updated.tradeId ?? studentDoc.data()?.tradeId ?? "",
     batchId: updated.batchId ?? studentDoc.data()?.batchId ?? "",
+    email: updated.email || "",
+    loginId: updated.loginId || "",
     status: updated.status,
     notice: "Student updated successfully.",
   };
@@ -5871,6 +6190,18 @@ async function assignStudentToTrade(ctx) {
   const userRef = adminDb
     .collection("users")
     .doc(resolvedStudentDoc ? studentAuthUidFromDoc(resolvedStudentDoc, uid) : uid);
+  // Phase 7: refuse assignment if the resulting Login ID is already taken.
+  const preSnap = resolvedStudentDoc || (await studentRef.get());
+  if (preSnap && preSnap.exists) {
+    const preRoll = (preSnap.data() || {}).rollNumber || "";
+    if (preRoll) {
+      await assertLoginIdAvailable(
+        loginIdForAssignment(preRoll, target.tradeId),
+        studentRef.id,
+        studentAuthUidFromDoc(preSnap, uid),
+      );
+    }
+  }
   let assignedRoll = "";
   let loginId = null;
   await adminDb.runTransaction(async (tx) => {
@@ -6129,7 +6460,7 @@ async function assignStudentsByRollRange(ctx) {
 async function updateTeacher(ctx) {
   const caller = await ctx.requireAdmin();
   const {
-    teacherUid, tradeId, batchId, status, username, phone, address, joiningDate, designation,
+    teacherUid, tradeId, batchId, status, username, email, phone, address, joiningDate, designation,
     joiningYear: joiningYearInput, teacherId: teacherIdInput,
   } = ctx.data;
   if (!isNonEmptyString(teacherUid)) {
@@ -6220,6 +6551,19 @@ async function updateTeacher(ctx) {
     updateData.username = normalizedUsername;
     usersSync.username = normalizedUsername;
   }
+  // Phase 7: ADMIN-only email change (requireAdmin above), synchronized
+  // Auth <-> Firestore with rollback on Auth failure (see updateStudent).
+  let pendingTeacherEmailChange = null;
+  if (email !== undefined) {
+    const normalizedEmail = normalizeEmailInput(email);
+    const oldEmail = String(currentTeacher.email || "").trim();
+    if (normalizedEmail !== oldEmail.toLowerCase()) {
+      await assertEmailAvailable(normalizedEmail, uid);
+      pendingTeacherEmailChange = { oldEmail, newEmail: normalizedEmail };
+      updateData.email = normalizedEmail;
+      usersSync.email = normalizedEmail;
+    }
+  }
   const teacherOptionals = optionalProfileFields(ctx.data, { joiningDate: "Joining date" });
   delete teacherOptionals.phone;
   for (const [field, value] of Object.entries(teacherOptionals)) {
@@ -6248,6 +6592,24 @@ async function updateTeacher(ctx) {
       await batch.commit();
     } else {
       await teacherRef.update(updateData);
+    }
+    if (pendingTeacherEmailChange) {
+      try {
+        await changeAuthEmail(uid, pendingTeacherEmailChange.newEmail);
+      } catch (emailErr) {
+        try {
+          const rollbackBatch = adminDb.batch();
+          rollbackBatch.update(teacherRef, { email: pendingTeacherEmailChange.oldEmail, updatedAt: new Date() });
+          rollbackBatch.update(adminDb.collection("users").doc(uid), {
+            email: pendingTeacherEmailChange.oldEmail,
+            updatedAt: new Date(),
+          });
+          await rollbackBatch.commit();
+        } catch (rollbackErr) {
+          console.error("Failed to roll back teacher email in Firestore after Auth email failure.", rollbackErr);
+        }
+        throw emailErr;
+      }
     }
   } catch (err) {
     if (reservedTeacherPhone !== null) {
@@ -6280,6 +6642,7 @@ async function updateTeacher(ctx) {
     teacherId: updated.teacherId || null,
     joiningYear: updated.joiningYear || null,
     loginId: updated.loginId || null,
+    email: updated.email || "",
     tradeId: updated.tradeId,
     batchId: updated.batchId,
     status: updated.status,
@@ -6324,6 +6687,7 @@ module.exports = {
   handlers: null, // populated below
   provisionStudent,
   provisionTeacher,
+  provisionPrincipal,
   resolveTeacherLoginId,
   applyAccountStatus,
   resolveStudentCredentials,
@@ -6399,6 +6763,10 @@ module.exports = {
   listPrincipals,
   listAuditLogs,
   updatePrincipal,
+  permanentDeletePrincipal,
+  planPrincipalPermanentDeletion,
+  normalizeEmailInput,
+  assertEmailAvailable,
   adminResetPassword,
   assertAdminPasswordResetAllowed,
   exportTradeCredentials,
@@ -6474,6 +6842,8 @@ module.exports.handlers = {
   listPrincipals,
   listAuditLogs,
   updatePrincipal,
+  permanentDeletePrincipal,
+  planPrincipalPermanentDeletion,
   updateOwnProfile,
   adminResetPassword,
   assertAdminPasswordResetAllowed,

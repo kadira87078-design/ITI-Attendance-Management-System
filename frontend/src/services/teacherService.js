@@ -78,14 +78,15 @@ export const teacherService = {
     const joiningYear = derivedYear || clean(data.joiningYear);
     if (joiningDate) payload.joiningDate = joiningDate;
     if (joiningYear) payload.joiningYear = joiningYear;
-    // Login ID is TRADE@JOINING_YEAR; the Auth email is a synthetic unique
-    // address derived from both (never shown as the Login ID).
-    const tradeCode = clean(data.tradeId).toUpperCase();
-    if (tradeCode && joiningYear) {
-      payload.email = `${tradeCode.toLowerCase()}${joiningYear}@lmit.edu`;
-      payload.password = 'teacher';
-      payload.confirmPassword = 'teacher';
+    // Phase 7 Correction: email is entered manually by ADMIN and is NEVER
+    // generated (Login ID TRADE@JOINING_YEAR is a separate identifier).
+    // The backend also enforces a valid, unique manual email.
+    if (!clean(data.email)) {
+      throw new Error('Email is required. Enter the teacher\u2019s email address.');
     }
+    payload.email = clean(data.email);
+    payload.password = clean(data.password) || 'teacher';
+    payload.confirmPassword = clean(data.confirmPassword) || payload.password;
     const result = await callFunction('createTeacher', payload);
 
     let profileWarning = '';
@@ -123,6 +124,7 @@ export const teacherService = {
     if (data.joiningDate !== undefined) payload.joiningDate = clean(data.joiningDate);
     if (data.joiningYear) payload.joiningYear = clean(data.joiningYear);
     if (data.phone !== undefined) payload.phone = clean(data.phone);
+    if (data.email !== undefined) payload.email = clean(data.email);
     if (data.status) payload.status = toBackendStatus(data.status);
 
     const result = await callFunction('updateTeacher', payload);

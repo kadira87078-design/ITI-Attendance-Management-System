@@ -52,6 +52,7 @@ export const RequestsPage = () => {
     tradeId: '',
     username: '',
     phone: '',
+    email: '',
     teacherUid: ''
   });
 
@@ -89,6 +90,10 @@ export const RequestsPage = () => {
     if (!sarForm.studentName.trim()) return setSarError('Student name is required.');
     if (!sarForm.studentRollNumber.trim()) return setSarError('Roll number is required.');
     if (!sarForm.tradeId) return setSarError('Select a trade.');
+    // Phase 7 Correction: approval provisions a new student, so the email
+    // must be entered manually at submission — never generated.
+    if (!sarForm.email?.trim()) return setSarError('Email is required. Enter the student\u2019s email address.');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(sarForm.email.trim())) return setSarError('Enter a valid email address.');
     // Approval provisions a new registration, which requires a valid phone.
     if (!sarForm.phone?.trim()) return setSarError(PHONE_REQUIRED_MESSAGE);
     if (!isValidPhoneInput(sarForm.phone)) return setSarError(PHONE_INVALID_MESSAGE);
@@ -96,7 +101,7 @@ export const RequestsPage = () => {
     try {
       const result = await studentService.submitStudentAdditionRequest(sarForm);
       setSarSuccess(`Student addition request submitted (${result.requestId}). Awaiting Principal approval.`);
-      setSarForm({ studentName: '', studentRollNumber: '', tradeId: '', username: '', phone: '', teacherUid: '' });
+      setSarForm({ studentName: '', studentRollNumber: '', tradeId: '', username: '', phone: '', email: '', teacherUid: '' });
       await loadStudentRequests();
     } catch (err) {
       setSarError(err.message || 'Could not submit the student addition request.');
@@ -374,6 +379,13 @@ export const RequestsPage = () => {
                     value={sarForm.phone}
                     onChange={(e) => setSarForm({ ...sarForm, phone: e.target.value })}
                     placeholder="Student phone number"
+                  />
+                  <Input
+                    label="Email *"
+                    name="sarEmail"
+                    value={sarForm.email}
+                    onChange={(e) => setSarForm({ ...sarForm, email: e.target.value })}
+                    placeholder="Student email address"
                   />
                   <Select
                     label="Trade *"

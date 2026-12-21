@@ -37,8 +37,11 @@ export const PrincipalFormModal = ({ open, mode = 'create', principal = null, on
   const submit = async () => {
     setError('');
     if (!form.name.trim()) return setError('Full name is required.');
+    if (!form.email.trim()) return setError('Email (Login ID) is required.');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) {
+      return setError('Enter a valid email address.');
+    }
     if (!editing) {
-      if (!form.email.trim()) return setError('Email (Login ID) is required.');
       if (!form.password || form.password.length < 12) {
         return setError('Password must be at least 12 characters.');
       }
@@ -85,9 +88,9 @@ export const PrincipalFormModal = ({ open, mode = 'create', principal = null, on
       {error && <div className="error-banner" role="alert">{error}</div>}
       <Input label="Full name" name="name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Principal name" />
       <Input label={editing ? 'Phone' : 'Phone *'} name="phone" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} placeholder="Phone number" />
+      <Input label={editing ? 'Email (ADMIN only)' : 'Email (Login ID)'} name="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} placeholder="principal@institute.edu" />
       {!editing && (
         <>
-          <Input label="Email (Login ID)" name="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} placeholder="principal@institute.edu" />
           <div className="form-row">
             <Input label="Password (min. 12 characters)" name="password" type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
             <Input label="Confirm password" name="confirmPassword" type="password" value={form.confirmPassword} onChange={(e) => setForm({ ...form, confirmPassword: e.target.value })} />

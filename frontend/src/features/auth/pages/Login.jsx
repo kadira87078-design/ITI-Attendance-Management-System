@@ -42,9 +42,15 @@ export const Login = () => {
     try {
       const identifier = email.trim();
       let loginEmail = identifier;
-      // Login IDs (ROLL+TRADE@LMIT, TRADE@JOINING_YEAR) are not email
-      // addresses: resolve them through the trusted backend first.
-      if (!identifier.includes('@') || /@(lmit|\d{4})$/i.test(identifier)) {
+      // Phase 7 Correction: genuine email addresses (with a dot-TLD) sign
+      // in directly — this is the unchanged ADMIN/PRINCIPAL path and one
+      // of the two STUDENT/TEACHER paths. Login IDs (ROLL+TRADE@LMIT,
+      // TRADE@JOINING_YEAR — no dot in the domain part) and usernames are
+      // not emails: resolve them through the trusted backend first, which
+      // maps the Login ID to the account's real Auth email server-side.
+      // The Login ID itself is never passed to Firebase Auth as an email.
+      const looksLikeEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(identifier);
+      if (!looksLikeEmail) {
         // Username login: resolve via the trusted backend. Genuine
         // not-found keeps the generic invalid-credential message (no
         // account enumeration), but transient unavailability (e.g. the
@@ -104,11 +110,11 @@ export const Login = () => {
         <form onSubmit={submit} noValidate>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 13 }}>
             <Input
-              label="Email or username"
+              label="Email, Login ID or username"
               name="email"
               type="text"
               autoComplete="username"
-              placeholder="e.g. principal@iti.edu or your username"
+              placeholder="e.g. 9601ELEC@LMIT or name@institute.edu"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               error={fieldErrors.email}
@@ -150,7 +156,7 @@ export const Login = () => {
         </div>
 
         <p style={{ margin: '14px 0 0', color: 'var(--muted)', fontSize: 12.5, textAlign: 'center' }}>
-          Accounts are created by the Principal. Use the email address or username issued to you.
+          Accounts are created by the Administrator. Use the email address, Login ID or username issued to you.
         </p>
       </div>
     </div>

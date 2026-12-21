@@ -46,7 +46,7 @@ describe("resolveStudentCredentials", () => {
           normalizedRollNumber: "S1234",
           useProvidedCredentials: true,
         }),
-      /A valid email is required/,
+      /valid email address is required/,
     );
     assert.throws(
       () =>
@@ -56,20 +56,18 @@ describe("resolveStudentCredentials", () => {
           normalizedRollNumber: "S1234",
           useProvidedCredentials: true,
         }),
-      /A valid email is required/,
+      /valid email address is required/,
     );
   });
 
-  it("rejects a missing password and a confirmation mismatch", () => {
-    assert.throws(
-      () =>
-        resolveStudentCredentials({
-          email: "student@iti.edu",
-          normalizedRollNumber: "S1234",
-          useProvidedCredentials: true,
-        }),
-      /Password is required/,
-    );
+  it("defaults to the singular initial password when none is supplied, rejects bad supplied passwords", () => {
+    const defaulted = resolveStudentCredentials({
+      email: "Manual.Student@Example.edu",
+      normalizedRollNumber: "S1234",
+      useProvidedCredentials: true,
+    });
+    assert.equal(defaulted.normalizedEmail, "manual.student@example.edu");
+    assert.equal(defaulted.passwordForAuth, "student");
     assert.throws(
       () =>
         resolveStudentCredentials({
@@ -94,13 +92,22 @@ describe("resolveStudentCredentials", () => {
     );
   });
 
-  it("uses the initial-password policy for bulk import (loginable accounts)", () => {
+  it("requires a manually entered email for bulk import (never generates one)", () => {
+    assert.throws(
+      () =>
+        resolveStudentCredentials({
+          normalizedRollNumber: "S1234",
+          useProvidedCredentials: false,
+        }),
+      /valid email address is required/,
+    );
     const result = resolveStudentCredentials({
+      email: "Bulk.Student@Example.edu",
       normalizedRollNumber: "S 1234/5",
       useProvidedCredentials: false,
     });
-
-    assert.equal(result.normalizedEmail, "student-s-1234-5@iti.edu");
+    // Manual email is used verbatim (normalized), never a generated form.
+    assert.equal(result.normalizedEmail, "bulk.student@example.edu");
     // Fixed policy password (not a random undisclosed temp password), so
     // bulk-imported students can sign in with Login ID + "student".
     assert.equal(result.passwordForAuth, "student");

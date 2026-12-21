@@ -18,7 +18,7 @@ import { isValidPhoneInput, PHONE_REQUIRED_MESSAGE, PHONE_INVALID_MESSAGE } from
  */
 export const TeacherFormModal = ({ open, mode = 'create', teacher = null, trades = [], onClose, onSubmit }) => {
   const editing = mode === 'edit';
-  const [form, setForm] = useState({ name: '', joiningDate: '', tradeId: '', status: 'Active', phone: '' });
+  const [form, setForm] = useState({ name: '', joiningDate: '', tradeId: '', status: 'Active', phone: '', email: '' });
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
@@ -29,7 +29,8 @@ export const TeacherFormModal = ({ open, mode = 'create', teacher = null, trades
       joiningDate: teacher ? joiningDateDisplay(teacher) : '',
       tradeId: teacher?.tradeId || '',
       status: teacher?.status || 'Active',
-      phone: teacher?.phone || ''
+      phone: teacher?.phone || '',
+      email: teacher?.email || ''
     });
     setError('');
   }, [open, teacher, mode]);
@@ -55,6 +56,11 @@ export const TeacherFormModal = ({ open, mode = 'create', teacher = null, trades
     if (form.phone.trim() && !isValidPhoneInput(form.phone)) {
       return setError(PHONE_INVALID_MESSAGE);
     }
+    // Phase 7 Correction: email is entered manually (never generated).
+    if (!form.email.trim()) return setError('Email is required. Enter the teacher\u2019s email address.');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) {
+      return setError('Enter a valid email address.');
+    }
     setSubmitting(true);
     try {
       await onSubmit({
@@ -62,7 +68,8 @@ export const TeacherFormModal = ({ open, mode = 'create', teacher = null, trades
         joiningDate: parsedJoiningDate || '',
         tradeId: form.tradeId,
         status: form.status,
-        phone: form.phone.trim()
+        phone: form.phone.trim(),
+        email: form.email.trim()
       });
       onClose?.();
     } catch (err) {
@@ -113,6 +120,13 @@ export const TeacherFormModal = ({ open, mode = 'create', teacher = null, trades
         value={form.phone}
         onChange={(e) => setForm({ ...form, phone: e.target.value })}
         placeholder="Phone number"
+      />
+      <Input
+        label={editing ? 'Email (ADMIN only)' : 'Email *'}
+        name="email"
+        value={form.email}
+        onChange={(e) => setForm({ ...form, email: e.target.value })}
+        placeholder="Teacher email address"
       />
       {form.tradeId && joiningYear && (
         <p style={{ color: 'var(--muted)', fontSize: 12.5, margin: '0 0 10px' }}>

@@ -66,6 +66,59 @@ describe('Issue 2 student trade visibility wiring', () => {
   });
 });
 
+describe('Phase 7 student details + admin email/principal controls', () => {
+  it('Student Details shows Email + LOGIN ID and no Device User ID/Username labels', () => {
+    const src = read('src/features/shared/students/StudentDetailPage.jsx');
+    assert.ok(src.includes('<div className="k">LOGIN ID</div>'));
+    assert.ok(src.includes('student.loginId'));
+    assert.ok(!src.includes('Device user ID'));
+    assert.ok(!src.includes('<div className="k">Username</div>'));
+    assert.ok(src.includes('Copy email'));
+    assert.ok(src.includes('Not assigned'));
+  });
+
+  it('student/teacher edit forms expose ADMIN email fields forwarded by services', () => {
+    const students = read('src/features/shared/students/StudentsPage.jsx');
+    assert.ok(students.includes('Email (ADMIN only)'));
+    const teachers = read('src/features/shared/teachers/TeacherFormModal.jsx');
+    assert.ok(teachers.includes('Email (ADMIN only)'));
+    assert.ok(read('src/services/studentService.js').includes('payload.email = clean(data.email)'));
+    assert.ok(read('src/services/teacherService.js').includes('payload.email = clean(data.email)'));
+  });
+
+  it('Principals page offers copy-email and confirmed permanent delete (ADMIN-only column)', () => {
+    const src = read('src/features/shared/principals/PrincipalsPage.jsx');
+    assert.ok(src.includes('Copy email'));
+    assert.ok(src.includes('permanentDeletePrincipal'));
+    assert.ok(src.includes('Delete principal permanently'));
+    assert.ok(src.includes('email: values.email'));
+    const form = read('src/features/shared/principals/PrincipalFormModal.jsx');
+    assert.ok(form.includes("editing ? 'Email (ADMIN only)' : 'Email (Login ID)'"));
+  });
+});
+
+describe('Phase 7 Correction manual email + Login ID sign-in', () => {
+  it('student/teacher creation forms take a manual email (never generated)', () => {
+    const students = read('src/features/shared/students/StudentsPage.jsx');
+    assert.ok(students.includes("'Email *'"));
+    const studentService = read('src/services/studentService.js');
+    assert.ok(!studentService.includes('@lmit.edu'));
+    assert.ok(studentService.includes("throw new Error('Email is required."));
+    const teacherService = read('src/services/teacherService.js');
+    assert.ok(!teacherService.includes('@lmit.edu'));
+    const teacherForm = read('src/features/shared/teachers/TeacherFormModal.jsx');
+    assert.ok(teacherForm.includes("'Email *'"));
+  });
+
+  it('Login resolves only non-email identifiers via backend; emails sign in directly', () => {
+    const login = read('src/features/auth/pages/Login.jsx');
+    assert.ok(login.includes('const looksLikeEmail ='));
+    assert.ok(login.includes('if (!looksLikeEmail)'));
+    assert.ok(login.includes("callFunction('resolveUsername', { username: identifier })"));
+    assert.ok(login.includes('Email, Login ID or username'));
+  });
+});
+
 describe('Issue 3 phone capture on registration forms', () => {
   it('student create form requires phone and the service forwards it', () => {
     const page = read('src/features/shared/students/StudentsPage.jsx');

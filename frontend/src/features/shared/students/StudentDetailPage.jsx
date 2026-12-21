@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft } from 'lucide-react';
+import { ArrowLeft, Copy, Check } from 'lucide-react';
 import { useAuth } from '../../../app/providers/AuthProvider';
 import { useHolidays } from '../../../contexts/HolidayContext';
 import { attendanceService } from '../../../services/attendanceService';
@@ -29,6 +29,7 @@ export const StudentDetailPage = () => {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [notFound, setNotFound] = useState(false);
+  const [emailCopied, setEmailCopied] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -46,14 +47,17 @@ export const StudentDetailPage = () => {
         return;
       }
       // Teachers may only view students of their assigned trade.
-      if (user?.role === 'teacher' && !(user.trades || []).includes(s.tradeId)) {
+      // Phase 7/B2: case-insensitive trade comparison (legacy docs may
+      // store caller-case tradeId; trade codes are canonical upper-case).
+      const myTradeCodes = (user?.trades || []).map((c) => String(c).trim().toUpperCase());
+      if (user?.role === 'teacher' && !myTradeCodes.includes(String(s.tradeId || '').trim().toUpperCase())) {
         setNotFound(true);
         return;
       }
       setStudent(s);
 
       const tradeList = await tradeService.getTrades();
-      setTrade(tradeList.find((item) => item.code === s.tradeId) || null);
+      setTrade(tradeList.find((item) => String(item.code).trim().toUpperCase() === String(s.tradeId || '').trim().toUpperCase()) || null);
 
       const [month, day] = await Promise.all([
         attendanceService.getStudentMonth(s, monthRef, extraHolidays),
@@ -159,6 +163,17 @@ export const StudentDetailPage = () => {
       status: d.status
     }));
 
+  const copyEmail = async () => {
+    if (!student?.email) return;
+    try {
+      await navigator.clipboard.writeText(student.email);
+      setEmailCopied(true);
+      setTimeout(() => setEmailCopied(false), 2000);
+    } catch {
+      setEmailCopied(false);
+    }
+  };
+
   return (
     <div>
       <button type="button" className="btn btn-sm" onClick={() => navigate(-1)} style={{ marginBottom: 14 }}>
@@ -184,7 +199,21 @@ export const StudentDetailPage = () => {
         <div className="kv-grid">
           <div className="kv">
             <div className="k">Email</div>
-            <div className="v">{student.email || '—'}</div>
+            <div className="v">
+              {student.email || 'Not assigned'}
+              {student.email && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={copyEmail}
+                  aria-label="Copy email"
+                  style={{ marginLeft: 8 }}
+                >
+                  {emailCopied ? <Check size={13} /> : <Copy size={13} />}
+                  {emailCopied ? 'Copied' : 'Copy'}
+                </button>
+              )}
+            </div>
           </div>
           <div className="kv">
             <div className="k">Roll number</div>
@@ -195,15 +224,9 @@ export const StudentDetailPage = () => {
             <div className="v">{trade ? `${student.tradeId} — ${trade.name}` : student.tradeId || '—'}</div>
           </div>
           <div className="kv">
-            <div className="k">Device user ID</div>
-            <div className="v">{student.deviceUserId || '—'}</div>
+            <div className="k">LOGIN ID</div>
+            <div className="v">{student.loginId || 'Not assigned'}</div>
           </div>
-          {student.username && (
-            <div className="kv">
-              <div className="k">Username</div>
-              <div className="v">{student.username}</div>
-            </div>
-          )}
           {student.phone && (
             <div className="kv">
               <div className="k">Phone</div>

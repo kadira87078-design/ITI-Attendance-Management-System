@@ -26,6 +26,14 @@ const {
   updateOwnProfile,
   adminResetPassword,
   provisionStudent,
+  provisionTeacher,
+  provisionPrincipal,
+  resolveUsername,
+  updateStudent,
+  updateTeacher,
+  updatePrincipal,
+  permanentDeletePrincipal,
+  planPrincipalPermanentDeletion,
 } = require("../src/handlers");
 const { requireAnyAuthenticated, requireAdmin } = require("../src/authz");
 const { adminDb, adminAuth } = require("../src/admin");
@@ -97,6 +105,17 @@ class FakeStore {
         query._limit = n;
         return query;
       },
+      count() {
+        return {
+          async get() {
+            let entries = [...store.map(name).values()];
+            for (const f of filters) {
+              if (f.op === "==") entries = entries.filter((data) => data && data[f.field] === f.value);
+            }
+            return { data: () => ({ count: entries.length }) };
+          },
+        };
+      },
       async get() {
         let entries = [...store.map(name).entries()];
         for (const f of filters) {
@@ -157,6 +176,11 @@ class FakeStore {
       set(ref, data) {
         ops.push(() => ref.set(data));
       },
+      delete(ref) {
+        ops.push(() => {
+          store.map(ref.name).delete(ref.id);
+        });
+      },
       async commit() {
         for (const op of ops) await op();
       },
@@ -211,6 +235,7 @@ before(() => {
   original.createUser = adminAuth.createUser;
   original.setCustomUserClaims = adminAuth.setCustomUserClaims;
   original.deleteUser = adminAuth.deleteUser;
+  original.getUserByEmail = adminAuth.getUserByEmail;
   original.authDisplayNames = new Map();
 
   store = new FakeStore();
@@ -221,9 +246,18 @@ before(() => {
     original.authDisplayNames.set(uid, { ...(original.authDisplayNames.get(uid) || {}), ...patch });
     return { uid };
   };
-  adminAuth.createUser = async (params) => ({ uid: "provisioned-student-1", email: params.email });
+  original.createdUserParams = [];
+  adminAuth.createUser = async (params) => {
+    original.createdUserParams.push(params);
+    return { uid: "provisioned-student-1", email: params.email };
+  };
   adminAuth.setCustomUserClaims = async () => {};
   adminAuth.deleteUser = async () => {};
+  adminAuth.getUserByEmail = async () => {
+    const err = new Error("There is no user record corresponding to this identifier.");
+    err.code = "auth/user-not-found";
+    throw err;
+  };
 });
 
 after(() => {
@@ -234,11 +268,13 @@ after(() => {
   adminAuth.createUser = original.createUser;
   adminAuth.setCustomUserClaims = original.setCustomUserClaims;
   adminAuth.deleteUser = original.deleteUser;
+  adminAuth.getUserByEmail = original.getUserByEmail;
 });
 
 beforeEach(() => {
   store = new FakeStore();
   original.authDisplayNames.clear();
+  if (original.createdUserParams) original.createdUserParams.length = 0;
   store.seed("users", "admin-1", {
     uid: "admin-1",
     name: "Admin One",
@@ -572,6 +608,7 @@ describe("provisionStudent trade canonicalization (Phase 2.2 B2)", () => {
         rollNumber: "7001",
         tradeId: "racs",
         phone: "9812345670",
+        email: "case.student@example.edu",
       },
       { checkTradeBatchExists: true, requirePhone: true, useProvidedCredentials: false },
     );
@@ -592,5 +629,235 @@ describe("provisionStudent trade canonicalization (Phase 2.2 B2)", () => {
       ),
       (err) => err.code === "invalid-argument" && /Phone number is required/.test(err.message),
     );
+  });
+});
+
+describe("Phase 7 email generation + ADMIN email management", () => {
+  it("provisionStudent uses the manually entered email in Auth + Firestore (never generated)", async () => {
+    store.seed("trades", "RACS", { code: "RACS", name: "Refrigeration", status: "ACTIVE" });
+    const caller = { uid: "admin-1", role: "ADMIN", status: "ACTIVE" };
+    const result = await provisionStudent(
+      caller,
+      {
+        name: "Manual Email Student",
+        rollNumber: "7003",
+        tradeId: "RACS",
+        phone: "9812345673",
+        email: "Manual.Student@Example.edu",
+      },
+      { checkTradeBatchExists: true, requirePhone: true, useProvidedCredentials: false },
+    );
+    const created = original.createdUserParams.at(-1);
+    assert.equal(created.email, "manual.student@example.edu");
+    assert.equal(created.password, "student");
+    assert.equal(store.read("students", result.studentDocId).email, "manual.student@example.edu");
+    assert.equal(store.read("users", "provisioned-student-1").email, "manual.student@example.edu");
+  });
+
+  it("provisionStudent rejects a missing/invalid manual email before creating Auth user", async () => {
+    store.seed("trades", "RACS", { code: "RACS", name: "Refrigeration", status: "ACTIVE" });
+    const caller = { uid: "admin-1", role: "ADMIN", status: "ACTIVE" };
+    await assert.rejects(
+      provisionStudent(
+        caller,
+        { name: "No Email Student", rollNumber: "7004", tradeId: "RACS", phone: "9812345674" },
+        { checkTradeBatchExists: true, requirePhone: true, useProvidedCredentials: false },
+      ),
+      (err) => err.code === "invalid-argument" && /valid email address is required/.test(err.message),
+    );
+    assert.equal(original.createdUserParams.length, 0);
+  });
+
+  it("provisionTeacher uses the manually entered email in Auth + Firestore", async () => {
+    store.seed("trades", "ELEC", { code: "ELEC", name: "Electrician", status: "ACTIVE" });
+    const caller = { uid: "admin-1", role: "ADMIN", status: "ACTIVE" };
+    await provisionTeacher(
+      caller,
+      {
+        name: "Manual Email Teacher",
+        tradeId: "elec",
+        joiningDate: "2020-01-15",
+        email: "Manual.Teacher@Example.edu",
+        phone: "9812345675",
+      },
+      { requirePhone: true },
+    );
+    const created = original.createdUserParams.at(-1);
+    assert.equal(created.email, "manual.teacher@example.edu");
+    assert.equal(created.password, "teacher");
+    assert.equal(store.read("teachers", "provisioned-student-1").email, "manual.teacher@example.edu");
+    assert.equal(store.read("users", "provisioned-student-1").email, "manual.teacher@example.edu");
+  });
+
+  it("provisionPrincipal requires a manual email and stores it normalized", async () => {
+    const caller = { uid: "admin-1", role: "ADMIN", status: "ACTIVE" };
+    await assert.rejects(
+      provisionPrincipal(caller, { name: "No Email Principal", password: "Sup3rSecret123!", phone: "9812345676" }),
+      (err) => err.code === "invalid-argument",
+    );
+    await provisionPrincipal(caller, {
+      name: "Manual Principal",
+      email: "Manual.Principal@Example.edu",
+      password: "Sup3rSecret123!",
+      confirmPassword: "Sup3rSecret123!",
+      phone: "9812345676",
+    });
+    const created = original.createdUserParams.at(-1);
+    assert.equal(created.email, "manual.principal@example.edu");
+    const doc = store.read("users", "provisioned-student-1");
+    assert.equal(doc.email, "manual.principal@example.edu");
+    assert.equal(doc.phoneNormalized, "9812345676");
+  });
+
+  it("ADMIN email change syncs Auth + Firestore for a student", async () => {
+    const admin = { uid: "admin-1", role: "ADMIN", status: "ACTIVE" };
+    const result = await updateStudent(
+      makeCtx(admin, { studentUid: "student-1", email: "Phase7.Student@LMTI.edu" }),
+    );
+    assert.equal(result.email, "phase7.student@lmti.edu");
+    assert.equal(store.read("students", "student-one-1").email, "phase7.student@lmti.edu");
+    assert.equal(store.read("users", "student-1").email, "phase7.student@lmti.edu");
+    assert.equal(original.authDisplayNames.get("student-1").email, "phase7.student@lmti.edu");
+  });
+
+  it("duplicate email is rejected without touching existing records", async () => {
+    store.seed("users", "teacher-1", {
+      uid: "teacher-1", name: "Teacher One", role: "TEACHER", status: "ACTIVE",
+      phone: "", address: "", email: "taken@lmti.edu",
+    });
+    const admin = { uid: "admin-1", role: "ADMIN", status: "ACTIVE" };
+    await assert.rejects(
+      updateStudent(makeCtx(admin, { studentUid: "student-1", email: "taken@lmti.edu" })),
+      (err) => err.code === "already-exists",
+    );
+    assert.notEqual(store.read("students", "student-one-1").email, "taken@lmti.edu");
+  });
+
+  it("ADMIN email change syncs for teacher and principal", async () => {
+    const admin = { uid: "admin-1", role: "ADMIN", status: "ACTIVE" };
+    const t = await updateTeacher(makeCtx(admin, { teacherUid: "teacher-1", email: "NewTeacher@LMTI.edu" }));
+    assert.equal(t.email, "newteacher@lmti.edu");
+    assert.equal(store.read("teachers", "teacher-1").email, "newteacher@lmti.edu");
+    assert.equal(store.read("users", "teacher-1").email, "newteacher@lmti.edu");
+
+    const p = await updatePrincipal(makeCtx(admin, { principalUid: "principal-1", email: "NewPrincipal@LMTI.edu" }));
+    assert.equal(p.email, "newprincipal@lmti.edu");
+    assert.equal(store.read("users", "principal-1").email, "newprincipal@lmti.edu");
+    assert.equal(original.authDisplayNames.get("principal-1").email, "newprincipal@lmti.edu");
+  });
+
+  it("non-ADMIN callers cannot update emails (requireAdmin)", async () => {
+    const teacher = { uid: "teacher-1", role: "TEACHER", status: "ACTIVE" };
+    await assert.rejects(
+      updateStudent(makeCtx(teacher, { studentUid: "student-1", email: "sneaky@lmti.edu" })),
+      (err) => err.code === "permission-denied",
+    );
+  });
+});
+
+describe("Phase 7 principal deletion (ADMIN only)", () => {
+  it("plan refuses self-deletion, last-principal deletion, and bad confirmation", () => {
+    assert.throws(
+      () => planPrincipalPermanentDeletion({ principalExists: true, isSelf: true, isLastPrincipal: false, loginId: "p@lmti.edu", expectedLoginId: "p@lmti.edu" }),
+      (err) => err.code === "permission-denied",
+    );
+    assert.throws(
+      () => planPrincipalPermanentDeletion({ principalExists: true, isSelf: false, isLastPrincipal: true, loginId: "p@lmti.edu", expectedLoginId: "p@lmti.edu" }),
+      (err) => err.code === "failed-precondition",
+    );
+    assert.throws(
+      () => planPrincipalPermanentDeletion({ principalExists: true, isSelf: false, isLastPrincipal: false, loginId: "p@lmti.edu", expectedLoginId: "wrong@lmti.edu" }),
+      (err) => err.code === "invalid-argument",
+    );
+    const ok = planPrincipalPermanentDeletion({ principalExists: true, isSelf: false, isLastPrincipal: false, loginId: "p@lmti.edu", expectedLoginId: "P@LMTI.EDU" });
+    assert.deepEqual(ok.collectionsToDelete, ["users"]);
+  });
+
+  it("ADMIN can permanently delete a non-last principal; PRINCIPAL caller cannot", async () => {
+    store.seed("users", "principal-2", {
+      uid: "principal-2", name: "Principal Two", role: "PRINCIPAL", status: "ACTIVE",
+      email: "principal2@lmti.edu", loginId: "principal2@lmti.edu", phone: "9000000007", address: "",
+    });
+    store.seed("phone_index", "9000000007", { phoneNormalized: "9000000007", uid: "principal-2" });
+    const admin = { uid: "admin-1", role: "ADMIN", status: "ACTIVE" };
+    await assert.rejects(
+      permanentDeletePrincipal(makeCtx({ uid: "principal-2", role: "PRINCIPAL", status: "ACTIVE" }, { principalUid: "principal-2", loginId: "principal2@lmti.edu" })),
+      (err) => err.code === "permission-denied",
+    );
+    const result = await permanentDeletePrincipal(
+      makeCtx(admin, { principalUid: "principal-2", loginId: "principal2@lmti.edu" }),
+    );
+    assert.equal(result.deleted, true);
+    assert.equal(store.read("users", "principal-2"), undefined);
+    assert.equal(store.read("phone_index", "9000000007"), undefined);
+    const audits = auditEntries();
+    assert.ok(audits.some((a) => a.action === "USER_DELETED" && (a.details || {}).role === "PRINCIPAL"));
+  });
+});
+
+describe("Phase 7 Correction Login ID resolution (resolveUsername)", () => {
+  const seedLoginUsers = () => {
+    store.seed("users", "student-1", {
+      uid: "student-1", name: "Student One", role: "STUDENT", status: "ACTIVE",
+      email: "student.manual@example.edu", loginId: "9601ELEC@LMIT", username: "9601",
+      phone: "9000000001", address: "Hostel",
+    });
+    store.seed("users", "teacher-1", {
+      uid: "teacher-1", name: "Teacher One", role: "TEACHER", status: "ACTIVE",
+      email: "teacher.manual@example.edu", loginId: "ELEC@2035", username: "teacher1",
+      phone: "", address: "",
+    });
+    store.seed("users", "principal-1", {
+      uid: "principal-1", name: "Principal One", role: "PRINCIPAL", status: "ACTIVE",
+      email: "principal.current@example.edu", loginId: "principal.old@example.edu",
+      phone: "", address: "",
+    });
+    store.seed("users", "admin-1", {
+      uid: "admin-1", name: "Admin One", role: "ADMIN", status: "ACTIVE",
+      email: "admin.manual@example.edu", loginId: "ADMIN@LMIT",
+      phone: "", address: "",
+    });
+  };
+  const resolve = (identifier) => resolveUsername({ data: { username: identifier } });
+
+  it("resolves STUDENT and TEACHER Login IDs to their real Auth email (case-insensitive)", async () => {
+    seedLoginUsers();
+    assert.deepEqual(await resolve("9601elec@lmit"), { email: "student.manual@example.edu" });
+    assert.deepEqual(await resolve("ELEC@2035"), { email: "teacher.manual@example.edu" });
+  });
+
+  it("resolves genuine emails directly for every role (PRINCIPAL + ADMIN unchanged)", async () => {
+    seedLoginUsers();
+    assert.deepEqual(await resolve("student.manual@example.edu"), { email: "student.manual@example.edu" });
+    assert.deepEqual(await resolve("teacher.manual@example.edu"), { email: "teacher.manual@example.edu" });
+    assert.deepEqual(await resolve("principal.current@example.edu"), { email: "principal.current@example.edu" });
+    assert.deepEqual(await resolve("admin.manual@example.edu"), { email: "admin.manual@example.edu" });
+  });
+
+  it("refuses Login-ID resolution for PRINCIPAL (email-only) with the generic error", async () => {
+    seedLoginUsers();
+    // A stale principal loginId that is email-shaped is echoed back as-is
+    // (never mapped to the current email): Firebase Auth sign-in with the
+    // old address then fails on its own. It must NOT resolve to the
+    // current principal email.
+    const echoed = await resolve("principal.old@example.edu");
+    assert.deepEqual(echoed, { email: "principal.old@example.edu" });
+    // A non-email-shaped principal Login ID is refused outright.
+    store.seed("users", "principal-9", {
+      uid: "principal-9", name: "Legacy Principal", role: "PRINCIPAL", status: "ACTIVE",
+      email: "legacy.principal@example.edu", loginId: "PRINCIPAL1@LMIT",
+      phone: "", address: "",
+    });
+    await assert.rejects(resolve("PRINCIPAL1@LMIT"), (err) => err.code === "unauthenticated");
+  });
+
+  it("keeps ADMIN Login ID resolution unchanged", async () => {
+    seedLoginUsers();
+    assert.deepEqual(await resolve("ADMIN@LMIT"), { email: "admin.manual@example.edu" });
+  });
+
+  it("unknown Login IDs get the generic anti-enumeration error", async () => {
+    seedLoginUsers();
+    await assert.rejects(resolve("9999NOPE@LMIT"), (err) => err.code === "unauthenticated" && /Invalid username or password/.test(err.message));
   });
 });

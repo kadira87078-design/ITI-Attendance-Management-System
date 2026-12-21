@@ -198,16 +198,20 @@ export const createTeacher = onCall<CreateTeacherRequest>(
       }
     }
 
-    // Credentials supplied by the ADMIN UI (synthetic Auth email + fixed
-    // initial password) are honored; otherwise derive the same synthetic
-    // email + initial-password policy so the account can sign in by Login ID.
-    let normalizedEmail: string;
+    // Phase 7 Correction (mirror parity): the email is entered manually by
+    // ADMIN and is NEVER generated. It is required and validated; the
+    // identical normalized value is stored in Auth + Firestore. Password
+    // keeps the teacher policy: supplied passwords are validated,
+    // otherwise the fixed initial password "teacher" applies.
+    if (!email || typeof email !== "string" || !EMAIL_REGEX.test(email.trim())) {
+      throw new HttpsError(
+        "invalid-argument",
+        "A valid email address is required. Enter the teacher's email address.",
+      );
+    }
+    const normalizedEmail = email.trim().toLowerCase();
     let passwordForAuth: string;
-    if (email && password) {
-      normalizedEmail = String(email).trim().toLowerCase();
-      if (!EMAIL_REGEX.test(normalizedEmail)) {
-        throw new HttpsError("invalid-argument", "A valid email is required.");
-      }
+    if (password !== undefined && password !== null && password !== "") {
       if (confirmPassword !== undefined && confirmPassword !== password) {
         throw new HttpsError("invalid-argument", "Passwords do not match.");
       }
@@ -216,7 +220,6 @@ export const createTeacher = onCall<CreateTeacherRequest>(
       }
       passwordForAuth = String(password);
     } else {
-      normalizedEmail = `${canonicalTradeId.toLowerCase()}${joiningYear}@lmit.edu`;
       passwordForAuth = "teacher";
     }
 

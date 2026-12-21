@@ -139,13 +139,15 @@ export const studentAdditionRequest = onCall<StudentAdditionRequestRequest>(
       .toString(36)
       .slice(2, 9)}`;
 
-    const normalizedEmail =
-      email && email.trim().length > 0
-        ? email.trim().toLowerCase()
-        : `student-${
-            normalizedRollNumber.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") ||
-            "student"
-          }@iti.edu`;
+    // Phase 7 Correction (mirror parity): email is entered manually and
+    // NEVER generated; approval provisions with this exact address.
+    if (!email || typeof email !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      throw new HttpsError(
+        "invalid-argument",
+        "A valid email address is required. Enter the student's email address.",
+      );
+    }
+    const normalizedEmail = email.trim().toLowerCase();
 
     await adminDb.collection("student_addition_requests").doc(requestId).set({
       requestId,

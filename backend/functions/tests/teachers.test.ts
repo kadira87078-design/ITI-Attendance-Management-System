@@ -253,6 +253,7 @@ describe("Teachers - Cloud Functions", () => {
             tradeId: "TRADE1",
             batchId: "BATCH1",
             joiningYear: "2020",
+            email: "manual.teacher@example.edu",
           },
           "admin-1",
         ),

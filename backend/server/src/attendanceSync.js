@@ -1341,6 +1341,14 @@ async function resolveStudentMasterRow(db, auth, value) {
   }
 
   if (!existingDoc) {
+    // Phase 7 Correction: emails are entered manually and NEVER generated.
+    // A new sync-created student must carry its email address in the row.
+    if (!value.email) {
+      return {
+        action: "invalid",
+        reason: "Email is required for new student registration. Add the student's email address to the row.",
+      };
+    }
     // Phase 2: every new registration must carry a valid phone number.
     // (Updates to existing students without a phone on file are unaffected.)
     if (!value.phone) {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Pencil, KeyRound } from 'lucide-react';
+import { Pencil, KeyRound, Trash2, Copy } from 'lucide-react';
 import { useAuth } from '../../../app/providers/AuthProvider';
 import { callFunction } from '../../../services/api';
 import { DataTable } from '../../../components/common/DataTable';
@@ -35,6 +35,10 @@ export const PrincipalsPage = () => {
   // the dialog closes. Firebase Auth passwords are never readable back.
   const [issuedCredential, setIssuedCredential] = useState(null);
   const [copyState, setCopyState] = useState('idle');
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleteConfirm, setDeleteConfirm] = useState('');
+  const [deleteError, setDeleteError] = useState('');
+  const [deleteBusy, setDeleteBusy] = useState(false);
 
   const canManage = can('principal.manage');
 
@@ -66,10 +70,46 @@ export const PrincipalsPage = () => {
       principalUid: editingPrincipal.uid,
       name: values.name,
       status: values.status,
-      phone: values.phone
+      phone: values.phone,
+      email: values.email
     });
     setNotice('Principal updated.');
     load();
+  };
+
+  const copyEmail = async (principal) => {
+    setNotice('');
+    try {
+      await navigator.clipboard.writeText(principal.email || '');
+      setNotice(`Email copied for ${principal.name || principal.email}.`);
+    } catch {
+      setNotice(principal.email || 'No email on file for this principal.');
+    }
+  };
+
+  const openDelete = (principal) => {
+    setDeleteTarget(principal);
+    setDeleteConfirm('');
+    setDeleteError('');
+  };
+
+  const confirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleteError('');
+    setDeleteBusy(true);
+    try {
+      await callFunction('permanentDeletePrincipal', {
+        principalUid: deleteTarget.uid,
+        loginId: deleteConfirm.trim()
+      });
+      setNotice(`Principal ${deleteTarget.name || deleteTarget.email} permanently deleted.`);
+      setDeleteTarget(null);
+      load();
+    } catch (err) {
+      setDeleteError(err.message || 'Could not delete this principal.');
+    } finally {
+      setDeleteBusy(false);
+    }
   };
 
   const openCredential = (principal) => {
@@ -165,6 +205,12 @@ export const PrincipalsPage = () => {
                 >
                   <KeyRound size={13} /> Get Credential
                 </button>
+                <button type="button" className="btn btn-sm" aria-label={`Copy email for ${row.name}`} onClick={() => copyEmail(row)}>
+                  <Copy size={13} /> Copy email
+                </button>
+                <button type="button" className="btn btn-sm btn-danger" aria-label={`Delete principal ${row.name}`} onClick={() => openDelete(row)}>
+                  <Trash2 size={13} /> Delete
+                </button>
               </span>
             )
           }
@@ -209,6 +255,46 @@ export const PrincipalsPage = () => {
         onClose={() => setShowForm(false)}
         onSubmit={submitPrincipal}
       />
+
+      <Modal
+        open={!!deleteTarget}
+        onClose={() => !deleteBusy && setDeleteTarget(null)}
+        title="Delete principal permanently"
+        footer={
+          <>
+            <Button onClick={() => setDeleteTarget(null)} disabled={deleteBusy}>Cancel</Button>
+            <Button
+              variant="danger"
+              onClick={confirmDelete}
+              disabled={
+                deleteBusy ||
+                !deleteTarget ||
+                deleteConfirm.trim().toLowerCase() !== String(deleteTarget.loginId || deleteTarget.email || '').trim().toLowerCase()
+              }
+            >
+              {deleteBusy ? 'Deleting…' : 'Delete permanently'}
+            </Button>
+          </>
+        }
+      >
+        {deleteError && <div className="error-banner" role="alert">{deleteError}</div>}
+        <p style={{ marginTop: 0 }}>
+          This permanently deletes the principal account below, including the login. This cannot be undone.
+          Historical approval and audit records are preserved.
+        </p>
+        <div className="kv-grid" style={{ marginBottom: 14 }}>
+          <div className="kv"><div className="k">Principal name</div><div className="v">{deleteTarget?.name || '—'}</div></div>
+          <div className="kv"><div className="k">Login ID</div><div className="v">{deleteTarget?.loginId || deleteTarget?.email || '—'}</div></div>
+          <div className="kv"><div className="k">Email</div><div className="v">{deleteTarget?.email || '—'}</div></div>
+        </div>
+        <Input
+          label={`Type the Login ID (${deleteTarget?.loginId || deleteTarget?.email || ''}) to confirm`}
+          name="principalDeleteConfirm"
+          value={deleteConfirm}
+          onChange={(e) => setDeleteConfirm(e.target.value)}
+          placeholder="Login ID"
+        />
+      </Modal>
 
       <Modal
         open={!!credentialTarget}

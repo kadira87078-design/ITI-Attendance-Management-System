@@ -44,7 +44,7 @@ from sync_attendance import (  # noqa: E402
 
 SHEET_NAME = "StudentMaster"
 REQUIRED_COLUMNS = ["Roll Number", "Student Name", "Trade", "Batch"]
-OPTIONAL_COLUMNS = ["Status", "Device User ID", "Phone", "Student UID"]
+OPTIONAL_COLUMNS = ["Status", "Device User ID", "Phone", "Student UID", "Email"]
 COLUMN_TO_FIELD = {
     "Roll Number": "rollNumber",
     "Student Name": "name",
@@ -54,6 +54,7 @@ COLUMN_TO_FIELD = {
     "Device User ID": "deviceUserId",
     "Phone": "phone",
     "Student UID": "studentUid",
+    "Email": "email",
 }
 VALID_STATUSES = {"ACTIVE", "INACTIVE", "SUSPENDED"}
 ISSUE_STATUSES = {"duplicate", "invalid", "ambiguous", "failed"}
@@ -211,6 +212,11 @@ def validate_master_rows(rows: list[dict]) -> tuple[list[dict], list[dict]]:
             payload["deviceUserId"] = row["deviceUserId"]
         if row.get("phone"):
             payload["phone"] = row["phone"]
+        # Phase 7 Correction: email is entered manually in the sheet and
+        # forwarded as-is; the backend never generates one. Rows creating
+        # new students must carry it (backend reports per-row invalid).
+        if row.get("email"):
+            payload["email"] = row["email"]
         if uid:
             payload["studentUid"] = uid
         payloads.append(payload)
