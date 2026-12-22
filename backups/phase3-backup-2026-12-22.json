@@ -1,0 +1,524 @@
+{
+  "projectId": "iti-attendance-system-dd901",
+  "exportedAt": "2026-12-22T16:27:06.786Z",
+  "excludedCollections": [
+    "device_registrations",
+    "device_sessions"
+  ],
+  "collections": {
+    "admins": [
+      {
+        "id": "T23gEp8ex5UT8wHvYEbmpdcRzYe2",
+        "data": {
+          "uid": "T23gEp8ex5UT8wHvYEbmpdcRzYe2",
+          "email": "admin@iti-attendance.edu",
+          "name": "Administrator",
+          "loginId": "admin@iti-attendance.edu",
+          "role": "ADMIN",
+          "status": "ACTIVE",
+          "createdAt": "2026-12-22T10:07:50.408Z",
+          "updatedAt": "2026-12-22T10:07:50.408Z"
+        }
+      }
+    ],
+    "users": [
+      {
+        "id": "T23gEp8ex5UT8wHvYEbmpdcRzYe2",
+        "data": {
+          "uid": "T23gEp8ex5UT8wHvYEbmpdcRzYe2",
+          "email": "admin@iti-attendance.edu",
+          "name": "Administrator",
+          "role": "ADMIN",
+          "status": "ACTIVE",
+          "createdAt": "2026-12-22T10:07:50.408Z",
+          "updatedAt": "2026-12-22T10:07:50.408Z",
+          "loginId": "admin@LMTI"
+        }
+      }
+    ],
+    "principals": [],
+    "Principals": [],
+    "teachers": [],
+    "Teachers": [],
+    "students": [],
+    "Students": [],
+    "trades": [],
+    "Trades": [
+      {
+        "id": "PP",
+        "data": {
+          "code": "PP",
+          "name": "Python",
+          "fullName": "Python",
+          "level": "SR",
+          "capacity": 50,
+          "status": "ACTIVE",
+          "createdAt": "2026-12-22T15:05:59.916Z",
+          "updatedAt": "2026-12-22T15:05:59.916Z"
+        }
+      },
+      {
+        "id": "TEST0017",
+        "data": {
+          "code": "TEST0017",
+          "name": "Test Trade TEST0017",
+          "fullName": "Test Trade TEST0017",
+          "level": "SR",
+          "capacity": 50,
+          "status": "ACTIVE",
+          "createdAt": "2026-12-22T16:02:21.444Z",
+          "updatedAt": "2026-12-22T16:02:21.444Z"
+        }
+      },
+      {
+        "id": "TEST2192",
+        "data": {
+          "code": "TEST2192",
+          "name": "Test Trade TEST2192",
+          "fullName": "Test Trade TEST2192",
+          "level": "SR",
+          "capacity": 50,
+          "status": "ACTIVE",
+          "createdAt": "2026-12-22T15:56:53.652Z",
+          "updatedAt": "2026-12-22T15:56:53.652Z"
+        }
+      },
+      {
+        "id": "TEST3661",
+        "data": {
+          "code": "TEST3661",
+          "name": "Test Trade TEST3661",
+          "fullName": "Test Trade TEST3661",
+          "level": "SR",
+          "capacity": 50,
+          "status": "ACTIVE",
+          "createdAt": "2026-12-22T15:38:55.062Z",
+          "updatedAt": "2026-12-22T15:38:55.062Z"
+        }
+      },
+      {
+        "id": "TEST4181",
+        "data": {
+          "code": "TEST4181",
+          "name": "Test Trade TEST4181",
+          "fullName": "Test Trade TEST4181",
+          "level": "SR",
+          "capacity": 50,
+          "status": "ACTIVE",
+          "createdAt": "2026-12-22T16:03:05.735Z",
+          "updatedAt": "2026-12-22T16:03:05.735Z"
+        }
+      },
+      {
+        "id": "TEST4491",
+        "data": {
+          "code": "TEST4491",
+          "name": "Test Trade TEST4491",
+          "fullName": "Test Trade TEST4491",
+          "level": "SR",
+          "capacity": 50,
+          "status": "ACTIVE",
+          "createdAt": "2026-12-22T15:59:05.954Z",
+          "updatedAt": "2026-12-22T15:59:05.954Z"
+        }
+      },
+      {
+        "id": "TEST4642",
+        "data": {
+          "code": "TEST4642",
+          "name": "Test Trade TEST4642",
+          "fullName": "Test Trade TEST4642",
+          "level": "SR",
+          "capacity": 50,
+          "status": "ACTIVE",
+          "createdAt": "2026-12-22T15:40:26.095Z",
+          "updatedAt": "2026-12-22T15:40:26.095Z"
+        }
+      },
+      {
+        "id": "TEST4715",
+        "data": {
+          "code": "TEST4715",
+          "name": "Test Trade TEST4715",
+          "fullName": "Test Trade TEST4715",
+          "level": "SR",
+          "capacity": 50,
+          "status": "ACTIVE",
+          "createdAt": "2026-12-22T15:52:26.192Z",
+          "updatedAt": "2026-12-22T15:52:26.192Z"
+        }
+      },
+      {
+        "id": "TEST4862",
+        "data": {
+          "code": "TEST4862",
+          "name": "Test Trade TEST4862",
+          "fullName": "Test Trade TEST4862",
+          "level": "SR",
+          "capacity": 50,
+          "status": "ACTIVE",
+          "createdAt": "2026-12-22T15:45:56.476Z",
+          "updatedAt": "2026-12-22T15:45:56.476Z"
+        }
+      },
+      {
+        "id": "TEST5091",
+        "data": {
+          "code": "TEST5091",
+          "name": "Test Trade TEST5091",
+          "fullName": "Test Trade TEST5091",
+          "level": "SR",
+          "capacity": 50,
+          "status": "ACTIVE",
+          "createdAt": "2026-12-22T15:48:26.620Z",
+          "updatedAt": "2026-12-22T15:48:26.620Z"
+        }
+      },
+      {
+        "id": "TEST6085",
+        "data": {
+          "code": "TEST6085",
+          "name": "Test Trade TEST6085",
+          "fullName": "Test Trade TEST6085",
+          "level": "SR",
+          "capacity": 50,
+          "status": "ACTIVE",
+          "createdAt": "2026-12-22T15:34:37.576Z",
+          "updatedAt": "2026-12-22T15:34:37.576Z"
+        }
+      },
+      {
+        "id": "TEST7521",
+        "data": {
+          "code": "TEST7521",
+          "name": "Test Trade TEST7521",
+          "fullName": "Test Trade TEST7521",
+          "level": "SR",
+          "capacity": 50,
+          "status": "ACTIVE",
+          "createdAt": "2026-12-22T15:54:49.048Z",
+          "updatedAt": "2026-12-22T15:54:49.048Z"
+        }
+      },
+      {
+        "id": "TESTT",
+        "data": {
+          "code": "TESTT",
+          "name": "Test Trade",
+          "fullName": "Test Trade",
+          "level": "SR",
+          "capacity": 50,
+          "status": "ACTIVE",
+          "createdAt": "2026-12-22T15:30:33.974Z",
+          "updatedAt": "2026-12-22T15:30:33.974Z"
+        }
+      },
+      {
+        "id": "VV",
+        "data": {
+          "code": "VV",
+          "name": "Electrician",
+          "fullName": "Electrician",
+          "level": "SR",
+          "capacity": 50,
+          "status": "ACTIVE",
+          "createdAt": "2026-12-22T16:02:10.474Z",
+          "updatedAt": "2026-12-22T16:02:10.474Z"
+        }
+      }
+    ],
+    "batches": [],
+    "attendance_records": [],
+    "holidays": [],
+    "Holidays": [],
+    "login_id_registry": [],
+    "audit_logs": [
+      {
+        "id": "2607fPf89imgELWupMD1",
+        "data": {
+          "action": "TRADE_CREATED",
+          "performedBy": "T23gEp8ex5UT8wHvYEbmpdcRzYe2",
+          "targetId": "TEST4862",
+          "targetType": null,
+          "details": {
+            "tradeCode": "TEST4862",
+            "tradeName": "Test Trade TEST4862",
+            "requestedCapacity": 50,
+            "currentEnrollment": 0,
+            "overCapacity": false,
+            "createdBy": "T23gEp8ex5UT8wHvYEbmpdcRzYe2"
+          },
+          "createdAt": "2026-12-22T15:45:57.139Z"
+        }
+      },
+      {
+        "id": "H9wPaicMjXrbnKG3CncY",
+        "data": {
+          "actorUid": "test:verify",
+          "targetUid": "q02uH4B3wgffvJjLw4QODNfCt3m1",
+          "action": "USER_CREATED",
+          "details": {
+            "email": "test-write-permission@iti-attendance.edu",
+            "role": "ADMIN",
+            "status": "ACTIVE"
+          },
+          "createdAt": "2026-12-22T10:07:39.342Z"
+        }
+      },
+      {
+        "id": "IwraCDAo5w9bx9Sl7GUN",
+        "data": {
+          "action": "TRADE_CREATED",
+          "performedBy": "T23gEp8ex5UT8wHvYEbmpdcRzYe2",
+          "targetId": "TEST0017",
+          "targetType": null,
+          "details": {
+            "tradeCode": "TEST0017",
+            "tradeName": "Test Trade TEST0017",
+            "requestedCapacity": 50,
+            "currentEnrollment": 0,
+            "overCapacity": false,
+            "createdBy": "T23gEp8ex5UT8wHvYEbmpdcRzYe2"
+          },
+          "createdAt": "2026-12-22T16:02:22.083Z"
+        }
+      },
+      {
+        "id": "K6gHT48c6nLipZ15FLeY",
+        "data": {
+          "action": "TRADE_CREATED",
+          "performedBy": "T23gEp8ex5UT8wHvYEbmpdcRzYe2",
+          "targetId": "TEST4181",
+          "targetType": null,
+          "details": {
+            "tradeCode": "TEST4181",
+            "tradeName": "Test Trade TEST4181",
+            "requestedCapacity": 50,
+            "currentEnrollment": 0,
+            "overCapacity": false,
+            "createdBy": "T23gEp8ex5UT8wHvYEbmpdcRzYe2"
+          },
+          "createdAt": "2026-12-22T16:03:06.391Z"
+        }
+      },
+      {
+        "id": "KjFavqdNe5BjDxr4QpIR",
+        "data": {
+          "action": "TRADE_CREATED",
+          "performedBy": "T23gEp8ex5UT8wHvYEbmpdcRzYe2",
+          "targetId": "TESTT",
+          "targetType": null,
+          "details": {
+            "tradeCode": "TESTT",
+            "tradeName": "Test Trade",
+            "requestedCapacity": 50,
+            "currentEnrollment": 0,
+            "overCapacity": false,
+            "createdBy": "T23gEp8ex5UT8wHvYEbmpdcRzYe2"
+          },
+          "createdAt": "2026-12-22T15:30:34.642Z"
+        }
+      },
+      {
+        "id": "PlDfnsaNa7HSNAMP3XIY",
+        "data": {
+          "action": "TRADE_CREATED",
+          "performedBy": "T23gEp8ex5UT8wHvYEbmpdcRzYe2",
+          "targetId": "TEST5091",
+          "targetType": null,
+          "details": {
+            "tradeCode": "TEST5091",
+            "tradeName": "Test Trade TEST5091",
+            "requestedCapacity": 50,
+            "currentEnrollment": 0,
+            "overCapacity": false,
+            "createdBy": "T23gEp8ex5UT8wHvYEbmpdcRzYe2"
+          },
+          "createdAt": "2026-12-22T15:48:28.387Z"
+        }
+      },
+      {
+        "id": "TIFtwufMyacHdEUQJb62",
+        "data": {
+          "action": "TRADE_CREATED",
+          "performedBy": "T23gEp8ex5UT8wHvYEbmpdcRzYe2",
+          "targetId": "TEST4491",
+          "targetType": null,
+          "details": {
+            "tradeCode": "TEST4491",
+            "tradeName": "Test Trade TEST4491",
+            "requestedCapacity": 50,
+            "currentEnrollment": 0,
+            "overCapacity": false,
+            "createdBy": "T23gEp8ex5UT8wHvYEbmpdcRzYe2"
+          },
+          "createdAt": "2026-12-22T15:59:06.619Z"
+        }
+      },
+      {
+        "id": "ZsM8XjqR39WcbPbhpGxR",
+        "data": {
+          "action": "TRADE_CREATED",
+          "performedBy": "T23gEp8ex5UT8wHvYEbmpdcRzYe2",
+          "targetId": "TEST7521",
+          "targetType": null,
+          "details": {
+            "tradeCode": "TEST7521",
+            "tradeName": "Test Trade TEST7521",
+            "requestedCapacity": 50,
+            "currentEnrollment": 0,
+            "overCapacity": false,
+            "createdBy": "T23gEp8ex5UT8wHvYEbmpdcRzYe2"
+          },
+          "createdAt": "2026-12-22T15:54:49.746Z"
+        }
+      },
+      {
+        "id": "eoGBurLvGokUbFO6kg85",
+        "data": {
+          "action": "TRADE_CREATED",
+          "performedBy": "T23gEp8ex5UT8wHvYEbmpdcRzYe2",
+          "targetId": "TEST2192",
+          "targetType": null,
+          "details": {
+            "tradeCode": "TEST2192",
+            "tradeName": "Test Trade TEST2192",
+            "requestedCapacity": 50,
+            "currentEnrollment": 0,
+            "overCapacity": false,
+            "createdBy": "T23gEp8ex5UT8wHvYEbmpdcRzYe2"
+          },
+          "createdAt": "2026-12-22T15:56:55.442Z"
+        }
+      },
+      {
+        "id": "fvWFMdvAjqqor6j9eTL7",
+        "data": {
+          "action": "TRADE_CREATED",
+          "performedBy": "T23gEp8ex5UT8wHvYEbmpdcRzYe2",
+          "targetId": "VV",
+          "targetType": null,
+          "details": {
+            "tradeCode": "VV",
+            "tradeName": "Electrician",
+            "requestedCapacity": 50,
+            "currentEnrollment": 0,
+            "overCapacity": false,
+            "createdBy": "T23gEp8ex5UT8wHvYEbmpdcRzYe2"
+          },
+          "createdAt": "2026-12-22T16:02:11.129Z"
+        }
+      },
+      {
+        "id": "g7lnIVaFGp9GAymuFAhK",
+        "data": {
+          "action": "TRADE_CREATED",
+          "performedBy": "T23gEp8ex5UT8wHvYEbmpdcRzYe2",
+          "targetId": "TEST3661",
+          "targetType": null,
+          "details": {
+            "tradeCode": "TEST3661",
+            "tradeName": "Test Trade TEST3661",
+            "requestedCapacity": 50,
+            "currentEnrollment": 0,
+            "overCapacity": false,
+            "createdBy": "T23gEp8ex5UT8wHvYEbmpdcRzYe2"
+          },
+          "createdAt": "2026-12-22T15:38:55.711Z"
+        }
+      },
+      {
+        "id": "jI8xlp1eRrx0bq2XDKGN",
+        "data": {
+          "action": "TRADE_CREATED",
+          "performedBy": "T23gEp8ex5UT8wHvYEbmpdcRzYe2",
+          "targetId": "TEST4715",
+          "targetType": null,
+          "details": {
+            "tradeCode": "TEST4715",
+            "tradeName": "Test Trade TEST4715",
+            "requestedCapacity": 50,
+            "currentEnrollment": 0,
+            "overCapacity": false,
+            "createdBy": "T23gEp8ex5UT8wHvYEbmpdcRzYe2"
+          },
+          "createdAt": "2026-12-22T15:52:26.831Z"
+        }
+      },
+      {
+        "id": "jisGGnZdosAfyBxYwXwR",
+        "data": {
+          "action": "TRADE_CREATED",
+          "performedBy": "T23gEp8ex5UT8wHvYEbmpdcRzYe2",
+          "targetId": "TEST6085",
+          "targetType": null,
+          "details": {
+            "tradeCode": "TEST6085",
+            "tradeName": "Test Trade TEST6085",
+            "requestedCapacity": 50,
+            "currentEnrollment": 0,
+            "overCapacity": false,
+            "createdBy": "T23gEp8ex5UT8wHvYEbmpdcRzYe2"
+          },
+          "createdAt": "2026-12-22T15:34:38.232Z"
+        }
+      },
+      {
+        "id": "k0oTei6VbXziZzz0vzmL",
+        "data": {
+          "action": "TRADE_CREATED",
+          "performedBy": "T23gEp8ex5UT8wHvYEbmpdcRzYe2",
+          "targetId": "PP",
+          "targetType": null,
+          "details": {
+            "tradeCode": "PP",
+            "tradeName": "Python",
+            "requestedCapacity": 50,
+            "currentEnrollment": 0,
+            "overCapacity": false,
+            "createdBy": "T23gEp8ex5UT8wHvYEbmpdcRzYe2"
+          },
+          "createdAt": "2026-12-22T15:06:00.682Z"
+        }
+      },
+      {
+        "id": "rqOBJbccKVZNy9zdKZEk",
+        "data": {
+          "actorUid": "provisioning:additional-admin",
+          "targetUid": "T23gEp8ex5UT8wHvYEbmpdcRzYe2",
+          "action": "USER_CREATED",
+          "details": {
+            "email": "admin@iti-attendance.edu",
+            "role": "ADMIN",
+            "status": "ACTIVE",
+            "method": "additional-admin-controlled-procedure"
+          },
+          "createdAt": "2026-12-22T10:07:53.236Z"
+        }
+      },
+      {
+        "id": "s2z2g6st1XftLwAtKdY2",
+        "data": {
+          "action": "TRADE_CREATED",
+          "performedBy": "T23gEp8ex5UT8wHvYEbmpdcRzYe2",
+          "targetId": "TEST4642",
+          "targetType": null,
+          "details": {
+            "tradeCode": "TEST4642",
+            "tradeName": "Test Trade TEST4642",
+            "requestedCapacity": 50,
+            "currentEnrollment": 0,
+            "overCapacity": false,
+            "createdBy": "T23gEp8ex5UT8wHvYEbmpdcRzYe2"
+          },
+          "createdAt": "2026-12-22T15:40:26.723Z"
+        }
+      }
+    ],
+    "phone_index": [],
+    "teacher_assignments": [],
+    "holiday_requests": [],
+    "student_addition_requests": [],
+    "attendance_permission_requests": []
+  }
+}

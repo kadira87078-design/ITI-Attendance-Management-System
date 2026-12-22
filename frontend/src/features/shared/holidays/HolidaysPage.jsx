@@ -81,7 +81,7 @@ export const HolidaysPage = () => {
         date, one reason wins (Sunday, then bank holiday, then college holiday, then Saturday) — no
         duplicates are created.
         <br />
-<        <strong>Note:</strong> Declarations made on this page are shared institute holidays stored in
+        <strong>Note:</strong> Declarations made on this page are shared institute holidays stored in
         Firestore and appear on every user&apos;s calendar. Holiday requests submitted by teachers/students
         become shared holidays when the Principal approves them on the Requests page.
       </div>

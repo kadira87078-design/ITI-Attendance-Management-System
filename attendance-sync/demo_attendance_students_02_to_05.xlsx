@@ -1,0 +1,43 @@
+{
+  "generatedAt": "2026-12-18T10:26:15+05:30",
+  "excel": "C:\\Users\\ADMIN\\Documents\\ITI-Attendance-Management-System-Git\\attendance-sync\\sample_attendance.xlsx",
+  "backendUrl": "https://iti-attendance-backend.onrender.com",
+  "layoutFile": null,
+  "total": 3,
+  "summary": {
+    "matched": 0,
+    "unmatched": 3,
+    "ambiguous": 0,
+    "inactive": 0,
+    "invalid": 0,
+    "missingMachineUserIdRows": 0
+  },
+  "results": [
+    {
+      "machineUserId": "ESSL-1001",
+      "status": "unmatched",
+      "workbookRows": [
+        2,
+        3
+      ]
+    },
+    {
+      "machineUserId": "ESSL-1002",
+      "status": "unmatched",
+      "workbookRows": [
+        4,
+        5
+      ]
+    },
+    {
+      "machineUserId": "ITI2024003",
+      "status": "unmatched",
+      "workbookRows": [
+        6,
+        7
+      ]
+    }
+  ],
+  "missingMachineUserIdRows": [],
+  "notes": "Read-only mapping preview. No attendance, state or student records were changed. Student names are never used for matching."
+}

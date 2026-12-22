@@ -1,0 +1,4 @@
+# Pre-deployment backup contents (exports/snapshots) must never be committed.
+*
+!.gitignore
+!README.md

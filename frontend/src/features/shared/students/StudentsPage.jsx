@@ -839,7 +839,7 @@ export const StudentsPage = () => {
             value={form.tradeId}
             onChange={(e) => changeTrade(e.target.value)}
           >
-<            <option value="">{tradesLoading ? 'Loading trades…' : editing ? 'Select trade' : 'Select trade (required)'}</option>
+            <option value="">{tradesLoading ? 'Loading trades…' : editing ? 'Select trade' : 'Select trade (required)'}</option>
             {trades.map((trade) => (
               <option key={trade.code} value={trade.code}>
                 {trade.code} — {trade.name}

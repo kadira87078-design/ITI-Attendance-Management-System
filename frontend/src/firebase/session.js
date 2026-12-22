@@ -37,7 +37,7 @@ export const getSessionRole = async () => {
     // Fall through to the Firestore profile.
   }
 
-<  for (const [roleName, collectionName] of Object.entries(PROFILE_COLLECTION_BY_ROLE)) {
+  for (const [roleName, collectionName] of Object.entries(PROFILE_COLLECTION_BY_ROLE)) {
     try {
       const snap = await getDoc(doc(db, collectionName, firebaseUser.uid));
       if (snap.exists()) return roleName;
