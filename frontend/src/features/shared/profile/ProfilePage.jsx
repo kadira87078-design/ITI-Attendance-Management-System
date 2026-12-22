@@ -28,6 +28,11 @@ export const ProfilePage = () => {
   const [contactSaving, setContactSaving] = useState(false);
   const [contactError, setContactError] = useState('');
   const [contactMessage, setContactMessage] = useState('');
+  const [showEmailEdit, setShowEmailEdit] = useState(false);
+  const [emailDraft, setEmailDraft] = useState('');
+  const [emailError, setEmailError] = useState('');
+  const [emailSaving, setEmailSaving] = useState(false);
+  const [emailMessage, setEmailMessage] = useState('');
 
   useEffect(() => {
     setDisplayName(user?.name || '');
@@ -89,6 +94,28 @@ export const ProfilePage = () => {
       setNameError(err.message || 'Could not update your display name.');
     } finally {
       setNameSaving(false);
+    }
+  };
+
+  const saveOwnEmail = async () => {
+    setEmailError('');
+    setEmailMessage('');
+    if (!isAdmin) return setEmailError('Only administrators can change their own email address here.');
+    const value = emailDraft.trim();
+    if (!value) return setEmailError('Enter your new email address.');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) {
+      return setEmailError('Enter a valid email address.');
+    }
+    setEmailSaving(true);
+    try {
+      await authService.updateOwnEmail(value, user.role);
+      await refreshUser();
+      setShowEmailEdit(false);
+      setEmailMessage('Email updated successfully.');
+    } catch (err) {
+      setEmailError(err.message || 'Could not update your email address.');
+    } finally {
+      setEmailSaving(false);
     }
   };
 
@@ -216,8 +243,23 @@ export const ProfilePage = () => {
       <div className="card" style={{ padding: '22px 24px' }}>
         <h3 className="section-title"><UserRound size={16} style={{ verticalAlign: -2 }} /> Account details</h3>
         <div className="kv-grid" style={{ marginTop: 14 }}>
-          <div className="kv"><div className="k">Email</div><div className="v">{user.email || '—'}</div></div>
-          <div className="kv"><div className="k">Username</div><div className="v">{user.username || '—'}</div></div>
+          <div className="kv">
+            <div className="k">Email</div>
+            <div className="v">
+              {user.email || '—'}
+              {isAdmin && can('profile.edit') && (
+                <Button
+                  onClick={() => { setEmailDraft(user.email || ''); setEmailError(''); setShowEmailEdit(true); }}
+                  style={{ marginLeft: 8 }}
+                >
+                  Edit email
+                </Button>
+              )}
+            </div>
+          </div>
+          {!(isAdmin || isPrincipal) && (
+            <div className="kv"><div className="k">Username</div><div className="v">{user.username || '—'}</div></div>
+          )}
           <div className="kv"><div className="k">Role</div><div className="v" style={{ textTransform: 'capitalize' }}>{user.role}</div></div>
           <div className="kv"><div className="k">Account status</div><div className="v">{user.status || 'Active'}</div></div>
           {isStudent && (
@@ -240,6 +282,26 @@ export const ProfilePage = () => {
           )}
         </div>
       </div>
+
+      {emailMessage && (
+        <div className="error-banner" role="status" style={{ marginTop: 12, background: '#e6f7ef', borderColor: '#bfe6d2', color: '#138454' }}>{emailMessage}</div>
+      )}
+
+      <Modal open={showEmailEdit} onClose={() => !emailSaving && setShowEmailEdit(false)} title="Change email"
+        footer={
+          <>
+            <Button onClick={() => setShowEmailEdit(false)} disabled={emailSaving}>Cancel</Button>
+            <Button variant="primary" onClick={saveOwnEmail} disabled={emailSaving}>
+              {emailSaving ? 'Saving…' : 'Save email'}
+            </Button>
+          </>
+        }>
+        {emailError && <div className="error-banner" role="alert">{emailError}</div>}
+        <p style={{ color: 'var(--muted)', fontSize: 13, marginTop: 0 }}>
+          Your sign-in email will be updated in Firebase Authentication and your profile. Use the new email the next time you sign in.
+        </p>
+        <Input label="New email" name="ownEmail" type="email" autoComplete="email" value={emailDraft} onChange={(e) => setEmailDraft(e.target.value)} placeholder="name@institute.edu" />
+      </Modal>
 
       <Modal open={showPw} onClose={() => setShowPw(false)} title="Change password"
         footer={

@@ -1,0 +1,241 @@
+﻿=== STATUS 2026-12-22T22:02:51.9345947+05:30 ===
+## main...origin/main [behind 2]
+ M backend/README.md
+ M backend/firestore.rules
+ M backend/functions/src/assignments/assignTeacher.ts
+ M backend/functions/src/attendance/processMachineAttendance.ts
+ M backend/functions/src/auth/assignRole.ts
+ M backend/functions/src/auth/createUser.ts
+ M backend/functions/src/auth/resolveUsername.ts
+ M backend/functions/src/holidays/holidayRequests.ts
+ M backend/functions/src/iot/receiveRfidEvent.ts
+ M backend/functions/src/iot/validateStudentCard.ts
+ M backend/functions/src/students/assignStudentToTrade.ts
+ M backend/functions/src/students/createStudent.ts
+ M backend/functions/src/students/permanentDeleteStudent.ts
+ M backend/functions/src/students/updateStudent.ts
+ M backend/functions/src/teachers/createTeacher.ts
+ M backend/functions/src/teachers/permanentDeleteTeacher.ts
+ M backend/functions/src/teachers/updateTeacher.ts
+ M backend/functions/src/trades/createTrade.ts
+ M backend/functions/src/users/accountStatus.ts
+ M backend/functions/src/utils/authz.ts
+ M backend/functions/tests/accountProvisioning.test.ts
+ M backend/functions/tests/assignRole.test.ts
+ M backend/functions/tests/authz.test.ts
+ M backend/functions/tests/batches.test.ts
+ M backend/functions/tests/createUser.test.ts
+ M backend/functions/tests/permanentDeleteStudent.test.ts
+ M backend/functions/tests/resolveUsername.test.ts
+ M backend/functions/tests/students.test.ts
+ M backend/functions/tests/teacher_assignments.test.ts
+ M backend/functions/tests/teachers.test.ts
+ M backend/functions/tests/trades.test.ts
+ M backend/functions/tests/users.test.ts
+ M backend/server/package-lock.json
+ M backend/server/package.json
+ M backend/server/scripts/bootstrap-admin.cjs
+ M backend/server/src/audit.js
+ M backend/server/src/authz.js
+ M backend/server/src/handlers.js
+ M backend/server/tests/profilePhone.test.js
+ M frontend/src/constants/permissions.js
+ M frontend/src/features/auth/services/authService.js
+ M frontend/src/features/shared/assignments/AssignmentsPage.jsx
+ M frontend/src/features/shared/holidays/HolidaysPage.jsx
+ M frontend/src/features/shared/principals/PrincipalsPage.jsx
+ M frontend/src/features/shared/profile/ProfilePage.jsx
+ M frontend/src/features/shared/students/StudentDetailPage.jsx
+ M frontend/src/features/shared/students/StudentsPage.jsx
+ M frontend/src/features/shared/teachers/TeacherFormModal.jsx
+ M frontend/src/features/shared/teachers/TeachersPage.jsx
+ M frontend/src/features/shared/trades/TradeDetailPage.jsx
+ M frontend/src/features/shared/trades/TradesPage.jsx
+ M frontend/src/firebase/session.js
+ M frontend/src/services/attendanceService.js
+ M frontend/src/services/holidayService.js
+ M frontend/src/services/tradeService.js
+ M frontend/tests/phoneAndTrades.test.js
+?? FIREBASE_HOSTING_DEPLOYMENT_REPORT.md
+?? PHASE2_FINAL_REPORT.md
+?? PHASE3_FINAL_REPORT.md
+?? PHASE4_FINAL_REPORT.md
+?? PHASE_1_HANDOVER_VERIFICATION_REPORT.md
+?? PHASE_3_PHASE_4_FINAL_COMPLETION_REPORT.md
+?? PHASE_7_STUDENT_TEACHER_CREDENTIALS_AND_LOGIN_ID_REPORT.md
+?? PHASE_8_ACCOUNT_MANAGEMENT_AND_TEACHER_ACCESS_REPORT.md
+?? STAGING_DEPLOYMENT_REPORT.md
+?? attendance-sync/demo_attendance_students_02_to_05.xlsx
+?? attendance-sync/demo_attendance_students_02_to_05_FIXED.xlsx
+?? attendance-sync/tests/test_sync_state.py
+?? backend/auth-users-backup.json
+?? backend/firebase.hosting.deploy.json
+?? backend/functions/bootstrap-emulator-principal.cjs
+?? backend/functions/bootstrap-emulator-student.cjs
+?? backend/functions/bootstrap-emulator-teacher.cjs
+?? backend/functions/src/utils/loginIdRegistry.ts
+?? backend/functions/test_error.txt
+?? backend/server/bundle.js
+?? backend/server/index.html
+?? backend/server/scripts/backup-export-readonly.cjs
+?? backend/server/scripts/check-auth-domain.js
+?? backend/server/scripts/check-csp.js
+?? backend/server/scripts/check-frontend-config.js
+?? backend/server/scripts/comprehensive-test.js
+?? backend/server/scripts/copy-trades-to-canonical.cjs
+?? backend/server/scripts/get-api-key.js
+?? backend/server/scripts/playwright-login-test.js
+?? backend/server/scripts/provision-additional-admin.cjs
+?? backend/server/scripts/repair-admin-profile.cjs
+?? backend/server/scripts/reset-admin-password-interactive.js
+?? backend/server/scripts/reset-admin-password.cjs
+?? backend/server/scripts/test-auth.js
+?? backend/server/scripts/test-firestore-rest.js
+?? backend/server/scripts/test-live-login.cjs
+?? backend/server/scripts/test-live-login2.cjs
+?? backend/server/scripts/test-live-login3.cjs
+?? backend/server/scripts/test-live-login4.cjs
+?? backend/server/scripts/test-trade-creation.js
+?? backend/server/scripts/verify-sa.cjs
+?? backend/server/scripts/verify-write.cjs
+?? backend/server/src/utils/
+?? backend/server/test_output.txt
+?? backend/server/tests/declaredHolidays.test.js
+?? backend/server/tests/tradeCollectionCompat.test.js
+?? backend/server/tsc_output.txt
+?? backups/
+?? bootstrap-emulator-principal.cjs
+?? deployment-backup-20261217-182152/
+?? frontend/build_output.txt
+?? frontend/src/utils/trades.js
+?? frontend/tests/phase3Modules.test.js
+?? frontend/tests/tradeCollectionCompat.test.js
+?? login-principal-backend.json
+?? login-principal.json
+?? test-principal.json
+=== HEAD ===
+10ff0a0 Full production deployment report: Render a866ed6 live, Hosting CpFzG74Z live, rules verified, indexes deployed, phone migration applied after conflict cleared, live tests 24/24; Functions blocked on Blaze billing
+a866ed6 Phase 7 Correction: manual ADMIN-entered emails (generation removed), Login ID auth for student/teacher, principal email-only
+0f0ef74 Phase 2.2-6 reports: blocker fixes, Render and Hosting deployments, rules deployment, phone migration dry-run (apply gated), live functional tests 27/27
+=== ORIGIN MISSING ===
+f28f271 fix: correct Firebase Hosting build directory
+59167df feat: approved nine-collection architecture, Login ID auth, creation workflows
+=== DIFF STAT HEAD..origin ===
+ COMPLETE_DATABASE_REBUILD_AND_LIVE_TEST_REPORT.md  |  869 +++++++++++++++
+ ..._INTEGRATION_AUTH_DATABASE_COMPLETION_REPORT.md |  725 +++++++++++++
+ PHASE_10_PRODUCTION_READINESS_AUDIT.md             |   88 ++
+ PHASE_11_PRODUCTION_MIGRATION_PLAN.md              |  114 ++
+ PHASE_12A_APPLICATION_INTEGRATION_AUDIT.md         |  249 +++++
+ PHASE_12B_TASK_1_REPORT.md                         |   71 ++
+ PHASE_12B_TASK_2A_REPORT.md                        |   63 ++
+ PHASE_12B_TASK_2_REPORT.md                         |   97 ++
+ PHASE_12B_TASK_3_CREATION_WORKFLOW_AUDIT.md        |  127 +++
+ PHASE_12B_TASK_4_REPORT.md                         |   85 ++
+ PHASE_12B_TASK_5A_BROWSER_E2E_REPORT.md            |  105 ++
+ PHASE_12B_TASK_5_E2E_TEST_REPORT.md                |  105 ++
+ PHASE_12B_TASK_6_REPORT.md                         |   99 ++
+ PHASE_12_STEP_1_READINESS_REPORT.md                |   61 ++
+ PHASE_12_STEP_2A_PRODUCTION_INVENTORY_REPORT.md    |   49 +
+ PHASE_13_TASK_1_PRODUCTION_PREFLIGHT_REPORT.md     |  126 +++
+ PHASE_7_ARCHITECTURE_AUDIT_REPORT.md               |  121 +++
+ PHASE_8_IMPLEMENTATION_REPORT.md                   |   58 +
+ PHASE_9_INTEGRATION_TEST_REPORT.md                 |   73 ++
+ backend/firebase.json                              |    7 +-
+ backend/firestore.indexes.json                     |  291 +----
+ backend/firestore.rules                            |  377 ++-----
+ backend/functions/bootstrap-principal.cjs          |    7 +
+ backend/server/scripts/bootstrap-admin.cjs         |  105 +-
+ backend/server/scripts/bootstrap-principal.cjs     |   36 +-
+ backend/server/src/attendanceSync.js               |  192 ++--
+ backend/server/src/audit.js                        |    9 +-
+ backend/server/src/authz.js                        |   30 +-
+ backend/server/src/collections.js                  |   33 +
+ backend/server/src/handlers.js                     | 1109 ++++++++++++--------
+ backend/server/src/scopes.js                       |    6 +-
+ backend/server/tests/adminBootstrap.test.js        |   51 +
+ backend/server/tests/loginIdVerify.test.js         |  176 ++++
+ backend/server/tests/profilePhone.test.js          |  433 +++++++-
+ backend/server/tests/seed-sync-emulator.js         |   52 +-
+ backend/server/tests/sync.test.js                  |  245 ++---
+ backend/server/tests/teacherLoginId.test.js        |   56 +-
+ backend/storage.rules                              |   31 +-
+ frontend/src/app/providers/AuthProvider.jsx        |   30 +
+ frontend/src/features/auth/pages/Login.jsx         |   83 +-
+ frontend/src/features/auth/services/authService.js |  295 ++++--
+ .../shared/assignments/AssignmentsPage.jsx         |   99 +-
+ .../src/features/shared/holidays/HolidaysPage.jsx  |    8 +-
+ .../src/features/shared/students/StudentsPage.jsx  |   24 +-
+ .../features/shared/teachers/TeacherFormModal.jsx  |   18 +-
+ frontend/src/firebase/collections.js               |   12 +
+ frontend/src/firebase/session.js                   |   13 +-
+ frontend/src/services/assignmentService.js         |   30 +-
+ frontend/src/services/attendanceRecord.js          |    7 +-
+ frontend/src/services/attendanceService.js         |   62 +-
+ frontend/src/services/holidayService.js            |   91 +-
+ frontend/src/services/studentService.js            |   24 +-
+ frontend/src/services/teacherService.js            |   28 +-
+ frontend/src/services/tradeService.js              |   92 +-
+ frontend/tests/creationWorkflow.test.js            |   49 +
+ frontend/tests/loginIdSuffix.test.js               |   81 ++
+ frontend/tests/phoneAndTrades.test.js              |   20 +-
+ frontend/tests/profilePhase2.test.js               |    5 +-
+ frontend/tests/tradeListing.test.js                |   72 ++
+ 59 files changed, 5763 insertions(+), 1911 deletions(-)
+=== WORKTREE DIFF STAT ===
+ backend/README.md                                  |  52 ++-
+ backend/firestore.rules                            | 297 +++++++-------
+ backend/functions/src/assignments/assignTeacher.ts |   2 +-
+ .../src/attendance/processMachineAttendance.ts     |   8 +-
+ backend/functions/src/auth/assignRole.ts           |  77 +++-
+ backend/functions/src/auth/createUser.ts           |  43 +-
+ backend/functions/src/auth/resolveUsername.ts      |  25 +-
+ backend/functions/src/holidays/holidayRequests.ts  |   5 +-
+ backend/functions/src/iot/receiveRfidEvent.ts      |   3 +-
+ backend/functions/src/iot/validateStudentCard.ts   |   3 +-
+ .../functions/src/students/assignStudentToTrade.ts |  25 +-
+ backend/functions/src/students/createStudent.ts    |  55 ++-
+ .../src/students/permanentDeleteStudent.ts         |  27 +-
+ backend/functions/src/students/updateStudent.ts    |  45 +-
+ backend/functions/src/teachers/createTeacher.ts    | 108 ++---
+ .../src/teachers/permanentDeleteTeacher.ts         |  31 +-
+ backend/functions/src/teachers/updateTeacher.ts    |  25 +-
+ backend/functions/src/trades/createTrade.ts        |  19 +-
+ backend/functions/src/users/accountStatus.ts       |  35 +-
+ backend/functions/src/utils/authz.ts               |  64 ++-
+ .../functions/tests/accountProvisioning.test.ts    | 114 ++++--
+ backend/functions/tests/assignRole.test.ts         | 185 +++++----
+ backend/functions/tests/authz.test.ts              |  96 +----
+ backend/functions/tests/batches.test.ts            | 266 ++++++------
+ backend/functions/tests/createUser.test.ts         | 104 ++++-
+ .../functions/tests/permanentDeleteStudent.test.ts | 176 ++++++--
+ backend/functions/tests/resolveUsername.test.ts    | 109 +++--
+ backend/functions/tests/students.test.ts           | 143 +++++--
+ .../functions/tests/teacher_assignments.test.ts    | 452 +++++++++++----------
+ backend/functions/tests/teachers.test.ts           | 420 +++++++++++++------
+ backend/functions/tests/trades.test.ts             | 252 +++++++-----
+ backend/functions/tests/users.test.ts              |  65 ++-
+ backend/server/package-lock.json                   |  30 +-
+ backend/server/package.json                        |   3 +-
+ backend/server/scripts/bootstrap-admin.cjs         |  51 ++-
+ backend/server/src/audit.js                        |   3 +
+ backend/server/src/authz.js                        |  56 ++-
+ backend/server/src/handlers.js                     | 313 +++++++++++---
+ backend/server/tests/profilePhone.test.js          | 192 ++++++++-
+ frontend/src/constants/permissions.js              |   2 +
+ frontend/src/features/auth/services/authService.js |  80 +++-
+ .../shared/assignments/AssignmentsPage.jsx         |  82 +++-
+ .../src/features/shared/holidays/HolidaysPage.jsx  |   6 +-
+ .../features/shared/principals/PrincipalsPage.jsx  |  20 +-
+ .../src/features/shared/profile/ProfilePage.jsx    |  66 ++-
+ .../features/shared/students/StudentDetailPage.jsx | 106 ++++-
+ .../src/features/shared/students/StudentsPage.jsx  | 235 +++++++++--
+ .../features/shared/teachers/TeacherFormModal.jsx  |  29 +-
+ .../src/features/shared/teachers/TeachersPage.jsx  |  27 +-
+ .../src/features/shared/trades/TradeDetailPage.jsx |   6 +-
+ frontend/src/features/shared/trades/TradesPage.jsx |  23 +-
+ frontend/src/firebase/session.js                   |  22 +-
+ frontend/src/services/attendanceService.js         |  27 ++
+ frontend/src/services/holidayService.js            |  73 +++-
+ frontend/src/services/tradeService.js              |  33 +-
+ frontend/tests/phoneAndTrades.test.js              |  47 +++
+ 56 files changed, 3363 insertions(+), 1500 deletions(-)

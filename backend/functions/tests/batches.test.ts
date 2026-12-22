@@ -2,6 +2,7 @@
  * Unit tests for Batch/Class Cloud Functions.
  * Firebase Admin SDK is mocked; no production services are used.
  */
+
 jest.mock(
   "../src/utils/admin",
   () => ({
@@ -28,15 +29,38 @@ const auditLogAddMock = jest.fn(async () => ({ id: "audit-1" }));
 
 const SEED_BATCH_ID = "BATCH1";
 
-let batchesDocGetMock: jest.Mock;
-let batchesDocRefMock: {
-  get: jest.Mock;
-  set: jest.Mock;
-  create: jest.Mock;
-  update: jest.Mock;
+// Global stores for role-specific collections (admins, principals, teachers, students)
+const roleStores: Record<string, Map<string, Record<string, any>>> = {
+  admins: new Map(),
+  principals: new Map(),
+  teachers: new Map(),
+  students: new Map(),
 };
+
 // In-memory Firestore documents for the `batches` collection.
 let batchStore: Map<string, Record<string, unknown>>;
+let tradesStore: Map<string, Record<string, unknown>>;
+
+function seedBatchData(): Record<string, unknown> {
+  return {
+    name: "Batch One",
+    tradeId: "TRADE1",
+    academicYear: "2024",
+    status: "ACTIVE",
+  };
+}
+
+function seedTradeData(): Record<string, unknown> {
+  return {
+    id: "TRADE1",
+    code: "T1",
+    name: "Trade 1",
+    fullName: "Trade One",
+    level: "Level 1",
+    capacity: 30,
+    status: "ACTIVE",
+  };
+}
 
 interface MockDocSnapshot {
   exists: boolean;
@@ -67,133 +91,99 @@ function querySnapshot(
   };
 }
 
-function seedBatchData(): Record<string, unknown> {
-  return {
-    name: "Batch One",
-    tradeId: "TRADE1",
-    academicYear: "2024",
-    status: "ACTIVE",
-  };
-}
-
-function makeBatchDocRef(id: string) {
+function makeDocRef(store: Map<string, Record<string, unknown>>, id: string) {
   return {
     get: jest.fn(async () => ({
-      exists: batchStore.has(id),
+      exists: store.has(id),
       id,
-      data: () => batchStore.get(id) ?? {},
+      data: () => store.get(id) ?? {},
     })),
     set: jest.fn(async (data: Record<string, unknown>) => {
-      batchStore.set(id, { ...data });
+      store.set(id, { ...data });
     }),
-    // `create` is atomic: an existing document is rejected with Firestore's
-    // ALREADY_EXISTS gRPC code 6.
     create: jest.fn(async (data: Record<string, unknown>) => {
-      if (batchStore.has(id)) {
+      if (store.has(id)) {
         const error = new Error(`Document ${id} already exists.`) as Error & {
           code: number;
         };
         error.code = 6;
         throw error;
       }
-      batchStore.set(id, { ...data });
+      store.set(id, { ...data });
     }),
     update: jest.fn(async (data: Record<string, unknown>) => {
-      const current = batchStore.get(id);
+      const current = store.get(id);
       if (!current) {
         throw new Error(`Document ${id} does not exist.`);
       }
-      batchStore.set(id, { ...current, ...data });
+      store.set(id, { ...current, ...data });
+    }),
+    delete: jest.fn(async () => {
+      store.delete(id);
     }),
   };
 }
 
-interface BatchFilter {
-  field: unknown;
-  operator: string;
-  value: unknown;
-}
-
-interface MockBatchesQuery {
-  where: (field: unknown, operator: string, value: unknown) => MockBatchesQuery;
-  get: jest.Mock;
-}
-
-function matchingBatchEntries(
-  filters: BatchFilter[],
-): Array<[string, Record<string, unknown>]> {
-  return Array.from(batchStore.entries()).filter(([id, data]) =>
-    filters.every(({ field, operator, value }) => {
-      // FieldPath.documentId() is not a string; treat it as the document ID.
-      const actual = typeof field === "string" ? data[field] : id;
-      if (operator === "==") {
-        return actual === value;
-      }
-      if (operator === "in") {
-        return Array.isArray(value) && value.includes(actual);
-      }
-      throw new Error(`Unsupported query operator in test mock: ${operator}`);
-    }),
-  );
-}
-
-function makeBatchesQuery(): MockBatchesQuery {
-  const filters: BatchFilter[] = [];
-  const query: MockBatchesQuery = {
-    where: (field, operator, value) => {
-      filters.push({ field, operator, value });
-      return query;
-    },
-    get: jest.fn(async () => querySnapshot(matchingBatchEntries(filters))),
+function makeCollection(store: Map<string, Record<string, unknown>>) {
+  const query: Record<string, any> = {
+    get: jest.fn(async () => querySnapshot(Array.from(store.entries()))),
   };
+  query.where = jest.fn(() => query);
+  query.doc = jest.fn((id: string) => makeDocRef(store, id));
   return query;
 }
 
-function mockAdminCaller() {
+function setCaller(uid: string, role: string) {
   mockedAuth.getUser.mockResolvedValue({
-    uid: "admin-1",
-    email: "admin@iti.edu",
-    customClaims: { role: "ADMIN" },
+    uid,
+    email: `${uid}@iti.edu`,
+    customClaims: { role },
   } as any);
-  batchStore = new Map([[SEED_BATCH_ID, seedBatchData()]]);
-  batchesDocGetMock = jest.fn(async () =>
-    querySnapshot(Array.from(batchStore.entries())),
-  );
-  batchesDocRefMock = makeBatchDocRef(SEED_BATCH_ID);
+  
+  // Also seed the role-specific collection for getCallerUser to find
+  const roleCollections: Record<string, string> = {
+    ADMIN: "admins",
+    PRINCIPAL: "principals",
+    TEACHER: "teachers",
+    STUDENT: "students",
+  };
+  const collectionName = roleCollections[role];
+  if (collectionName) {
+    roleStores[collectionName].set(uid, { uid, role, status: "ACTIVE", email: `${uid}@iti.edu` });
+  }
+}
+
+function installDb() {
   mockedDb.collection.mockImplementation((path: string) => {
-    if (path === "batches") {
+    // Handle role-specific collections (admins, principals, teachers, students) FIRST
+    // because "students" collection is BOTH student records AND role-specific profiles
+    if (roleStores[path]) {
+      const store = roleStores[path];
       return {
-        doc: jest.fn((id: string) => makeBatchDocRef(id)),
-        get: batchesDocGetMock,
-        where: jest.fn(
-          (field: unknown, operator: string, value: unknown) =>
-            makeBatchesQuery().where(field, operator, value),
-        ),
+        doc: (id: string) => ({
+          get: jest.fn(async () => {
+            const data = store.get(id);
+            return data
+              ? { id, exists: true, data: () => data }
+              : { id, exists: false, data: () => undefined };
+          }),
+        }),
+        where: (field: string, _op: string, value: any) => ({
+          limit: () => ({
+            get: jest.fn(async () => {
+              const entries = Array.from(store.entries())
+                .filter(([, data]) => data[field] === value);
+              return querySnapshot(entries);
+            }),
+          }),
+        }),
       };
     }
+    if (path === "batches") {
+      return makeCollection(batchStore);
+    }
     if (path === "trades") {
-      return {
-        doc: jest.fn((id: string) => ({
-          get: jest.fn(async () => ({
-            exists: true,
-            id,
-            data: () => ({
-              id,
-              code: "T1",
-              name: "Trade 1",
-              fullName: "Trade One",
-              level: "Level 1",
-              capacity: 30,
-              status: "ACTIVE",
-            }),
-          })),
-        })),
-        collection: jest
-          .fn()
-          .mockReturnValue({
-            get: jest.fn(async () => ({ docs: [{ data: () => ({}) }] })),
-          }),
-      };
+      return makeCollection(tradesStore);
     }
     if (path === "students") {
       return {
@@ -207,7 +197,6 @@ function mockAdminCaller() {
         doc: jest.fn(),
         where: jest.fn((field: string, operator: string, value: unknown) => ({
           get: jest.fn(async () =>
-            // Scoping must only return assignments for the queried teacher.
             querySnapshot(
               field === "teacherUid" && operator === "=="
                 ? [[`trade_${String(value)}_TRADE1`, {
@@ -217,17 +206,6 @@ function mockAdminCaller() {
                 : [],
             ),
           ),
-        })),
-      };
-    }
-    if (path === "users") {
-      return {
-        doc: jest.fn((id: string) => ({
-          get: jest.fn(async () => ({
-            exists: true,
-            id,
-            data: () => ({ uid: id, role: "ADMIN", status: "ACTIVE" }),
-          })),
         })),
       };
     }
@@ -244,15 +222,24 @@ function requestWith(data: any, authUid: string | null = "admin-1") {
 
 beforeEach(() => {
   jest.clearAllMocks();
-  mockAdminCaller();
-  batchesDocRefMock?.set.mockClear();
+  auditLogAddMock.mockClear();
+  // Clear and seed role-specific collections
+  for (const key of Object.keys(roleStores)) {
+    roleStores[key].clear();
+  }
+  roleStores.admins.set("admin-1", { uid: "admin-1", role: "ADMIN", status: "ACTIVE", email: "admin@iti.edu" });
+  roleStores.principals.set("principal-1", { uid: "principal-1", role: "PRINCIPAL", status: "ACTIVE", email: "principal@iti.edu" });
+  roleStores.teachers.set("teacher-1", { uid: "teacher-1", role: "TEACHER", status: "ACTIVE", email: "teacher@iti.edu" });
+  roleStores.students.set("student-1", { uid: "student-1", role: "STUDENT", status: "ACTIVE", email: "student@iti.edu" });
+  
+  batchStore = new Map([[SEED_BATCH_ID, seedBatchData()]]);
+  tradesStore = new Map([["TRADE1", seedTradeData()]]);
+  
+  installDb();
+  setCaller("admin-1", "ADMIN");
 });
 
 describe("Batches - Cloud Functions", () => {
-  beforeEach(() => {
-    jest.clearAllMocks();
-  });
-
   describe("createBatch", () => {
     it("rejects unauthenticated requests", async () => {
       await expect(createBatch.run(requestWith({}, null))).rejects.toThrow(
@@ -261,20 +248,13 @@ describe("Batches - Cloud Functions", () => {
     });
 
     it("rejects non-principal callers", async () => {
-      mockedAuth.getUser.mockResolvedValue({
-        uid: "teacher-1",
-        email: "t@iti.edu",
-        customClaims: { role: "TEACHER" },
-      } as any);
-
-      await expect(createBatch.run(requestWith({}))).rejects.toThrow(
+      setCaller("teacher-1", "TEACHER");
+      await expect(createBatch.run(requestWith({}, "teacher-1"))).rejects.toThrow(
         "Insufficient permissions",
       );
     });
 
     it("creates batch successfully with ADMIN", async () => {
-      mockAdminCaller();
-
       const result = await createBatch.run(
         requestWith({
           name: "Batch One",
@@ -310,7 +290,8 @@ describe("Batches - Cloud Functions", () => {
     });
 
     it("allows PRINCIPAL to see all batches with trade filtering", async () => {
-      const result = await listBatches.run(requestWith({ tradeId: "TRADE1" }));
+      setCaller("principal-1", "PRINCIPAL");
+      const result = await listBatches.run(requestWith({ tradeId: "TRADE1" }, "principal-1"));
 
       expect(result.batches).toBeDefined();
       expect(result.batches.length).toBeGreaterThan(0);
@@ -320,13 +301,8 @@ describe("Batches - Cloud Functions", () => {
     });
 
     it("allows TEACHER to see batches within assigned trades", async () => {
-      mockedAuth.getUser.mockResolvedValue({
-        uid: "teacher-1",
-        email: "teacher@iti.edu",
-        customClaims: { role: "TEACHER" },
-      } as any);
-
-      const result = await listBatches.run(requestWith({ tradeId: "TRADE1" }));
+      setCaller("teacher-1", "TEACHER");
+      const result = await listBatches.run(requestWith({ tradeId: "TRADE1" }, "teacher-1"));
 
       expect(result.batches).toBeDefined();
       expect(result.batches.length).toBeGreaterThan(0);
@@ -336,13 +312,8 @@ describe("Batches - Cloud Functions", () => {
     });
 
     it("blocks STUDENT from listing batches", async () => {
-      mockedAuth.getUser.mockResolvedValue({
-        uid: "student-1",
-        email: "student@iti.edu",
-        customClaims: { role: "STUDENT" },
-      } as any);
-
-      await expect(listBatches.run(requestWith({}))).rejects.toThrow(
+      setCaller("student-1", "STUDENT");
+      await expect(listBatches.run(requestWith({}, "student-1"))).rejects.toThrow(
         "Students cannot list batches.",
       );
     });
@@ -373,14 +344,9 @@ describe("Batches - Cloud Functions", () => {
     });
 
     it("blocks non-PRINCIPAL from updating batches", async () => {
-      mockedAuth.getUser.mockResolvedValue({
-        uid: "teacher-1",
-        email: "teacher@iti.edu",
-        customClaims: { role: "TEACHER" },
-      } as any);
-
+      setCaller("teacher-1", "TEACHER");
       await expect(
-        updateBatch.run(requestWith({ batchId: "BATCH1" })),
+        updateBatch.run(requestWith({ batchId: "BATCH1" }, "teacher-1")),
       ).rejects.toThrow("Insufficient permissions");
     });
 

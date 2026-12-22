@@ -12,6 +12,14 @@ const { adminAuth, adminDb } = require("./admin");
 const ROLES = ["ADMIN", "PRINCIPAL", "TEACHER", "STUDENT"];
 const USER_STATUSES = ["ACTIVE", "INACTIVE", "SUSPENDED"];
 
+// Map role to its Firestore collection name
+const ROLE_COLLECTIONS = {
+  ADMIN: "admins",
+  PRINCIPAL: "principals",
+  TEACHER: "teachers",
+  STUDENT: "students",
+};
+
 const ROLE_PERMISSIONS = {
   ADMIN: ["*"],
   // PRINCIPAL is read-only management: explicitly no write permissions.
@@ -143,18 +151,48 @@ async function getCallerUser(uid) {
     return null;
   }
 
-  const doc = await adminDb.collection("users").doc(uid).get();
-  if (!doc.exists) {
-    return null;
-  }
-  const data = doc.data() || {};
+  // Role resolution order:
+  // 1. Firebase Auth custom claim `role` (set only by backend functions).
+  // 2. Firestore role-specific collection document field `role`.
   const roleFromClaims = isValidRole(authUser.customClaims && authUser.customClaims.role)
     ? authUser.customClaims.role
     : undefined;
-  const roleFromDoc = isValidRole(data.role) ? data.role : undefined;
 
-  const role = roleFromClaims || roleFromDoc;
-  if (!isValidRole(role)) {
+  // Determine which collection to read from based on the role claim.
+  // If no claim, we must check all role-specific collections (fallback).
+  let role = roleFromClaims;
+  let data = {};
+  let docExists = false;
+
+  if (role) {
+    const collectionName = ROLE_COLLECTIONS[role];
+    if (collectionName) {
+      const doc = await adminDb.collection(collectionName).doc(uid).get();
+      docExists = doc.exists;
+      if (docExists) {
+        data = doc.data() || {};
+      }
+    }
+  } else {
+    // No role claim: check all role-specific collections (fallback for migration).
+    for (const [r, collectionName] of Object.entries(ROLE_COLLECTIONS)) {
+      const doc = await adminDb.collection(collectionName).doc(uid).get();
+      if (doc.exists) {
+        data = doc.data() || {};
+        role = r;
+        docExists = true;
+        break;
+      }
+    }
+  }
+
+  if (!docExists) {
+    return null;
+  }
+
+  const roleFromDoc = isValidRole(data.role) ? data.role : undefined;
+  const finalRole = roleFromClaims ?? roleFromDoc ?? role;
+  if (!isValidRole(finalRole)) {
     return null;
   }
 
@@ -163,7 +201,7 @@ async function getCallerUser(uid) {
   return {
     uid,
     email: authUser.email || data.email || null,
-    role,
+    role: finalRole,
     status,
   };
 }

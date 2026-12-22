@@ -40,6 +40,14 @@ const mockedDb = adminDb as unknown as {
 
 const auditLogAddMock = jest.fn(async () => ({ id: "audit-1" }));
 
+// Global stores for role-specific collections (admins, principals, teachers, students)
+const roleStores: Record<string, Map<string, Record<string, any>>> = {
+  admins: new Map(),
+  principals: new Map(),
+  teachers: new Map(),
+  students: new Map(),
+};
+
 let usersData: Record<string, any>;
 const studentDocs = new Map<string, Record<string, any>>();
 const assignmentDocs: Record<string, any>[] = [];
@@ -51,6 +59,18 @@ function setCaller(uid: string, role: string) {
     customClaims: { role },
   } as any);
   usersData = { uid, role, status: "ACTIVE" };
+  
+  // Also seed the role-specific collection for getCallerUser to find
+  const roleCollections: Record<string, string> = {
+    ADMIN: "admins",
+    PRINCIPAL: "principals",
+    TEACHER: "teachers",
+    STUDENT: "students",
+  };
+  const collectionName = roleCollections[role];
+  if (collectionName) {
+    roleStores[collectionName].set(uid, { uid, role, status: "ACTIVE", email: `${uid}@iti.edu` });
+  }
 }
 
 function seedStudent(uid: string, data: Record<string, any> = {}) {
@@ -97,6 +117,7 @@ function makeChainableQuery(filters: Array<[string, any]>) {
       filters.push([field, value]);
       return query;
     },
+    limit: () => query,
     get: jest.fn(async () => {
       let docs = Array.from(studentDocs.entries()).map(([id, data]) => ({
         id,
@@ -131,23 +152,63 @@ function installDb() {
         },
       };
     }
-    if (path === "students") {
+    // Handle role-specific collections (admins, principals, teachers, students) FIRST
+    // because "students" collection is BOTH student records AND role-specific profiles
+    if (roleStores[path]) {
+      const store = roleStores[path];
+      // For "students" collection, also merge with studentDocs for tradeId/batchId queries
+      if (path === "students") {
+        return {
+          doc: (id: string) => ({
+            get: jest.fn(async () => {
+              const roleData = store.get(id) || {};
+              const studentData = studentDocs.get(id) || {};
+              const merged = { ...roleData, ...studentData };
+              return Object.keys(merged).length > 0
+                ? { id, exists: true, data: () => merged }
+                : { id, exists: false, data: () => undefined };
+            }),
+            set: jest.fn(async (data: Record<string, any>) => {
+              studentDocs.set(id, { ...(studentDocs.get(id) || {}), ...data });
+              store.set(id, { ...(store.get(id) || {}), ...data });
+            }),
+            update: jest.fn(async (data: Record<string, any>) => {
+              const currentStudent = studentDocs.get(id) ?? { uid: id };
+              studentDocs.set(id, { ...currentStudent, ...data });
+              const currentRole = store.get(id) ?? { uid: id };
+              store.set(id, { ...currentRole, ...data });
+            }),
+            create: jest.fn(),
+            delete: jest.fn(),
+          }),
+          where: (field: string, _op: string, value: any) =>
+            makeChainableQuery([[field, value]]),
+        };
+      }
+      // Other role-specific collections (admins, principals, teachers)
       return {
         doc: (id: string) => ({
           get: jest.fn(async () => {
-            const data = studentDocs.get(id);
+            const data = store.get(id);
             return data
               ? { id, exists: true, data: () => data }
               : { id, exists: false, data: () => undefined };
           }),
           set: jest.fn(),
-          update: jest.fn(async (data: Record<string, any>) => {
-            const current = studentDocs.get(id) ?? { uid: id };
-            studentDocs.set(id, { ...current, ...data });
+          update: jest.fn(),
+          create: jest.fn(),
+          delete: jest.fn(),
+        }),
+        where: (field: string, _op: string, value: any) => ({
+          limit: () => ({
+            get: jest.fn(async () => {
+              const docs = Array.from(store.entries())
+                .filter(([, data]) => data[field] === value)
+                .map(([id, data]) => ({ id, data: () => data }));
+              return makeQuerySnapshot(docs);
+            }),
           }),
         }),
-        where: (field: string, _op: string, value: any) =>
-          makeChainableQuery([[field, value]]),
       };
     }
     if (path === "teacher_assignments") {
@@ -164,6 +225,25 @@ function installDb() {
     }
     if (path === "audit_logs") {
       return { add: auditLogAddMock };
+    }
+    if (path === "login_id_registry") {
+      const store = new Map<string, Record<string, any>>();
+      return {
+        doc: (id: string) => ({
+          get: jest.fn(async () => {
+            const data = store.get(id);
+            return data
+              ? { id, exists: true, data: () => data }
+              : { id, exists: false, data: () => undefined };
+          }),
+          create: jest.fn(async (data: Record<string, any>) => {
+            if (store.has(id)) {
+              throw new Error("6 ALREADY_EXISTS");
+            }
+            store.set(id, { ...data });
+          }),
+        }),
+      };
     }
     if (path === "trades") {
       return {
@@ -198,8 +278,12 @@ function installBatch() {
   }));
 }
 
-function requestWith(data: any, authUid: string | null = "principal-1") {
+function requestWith(data: any, authUid: string | null = "admin-1") {
   return { auth: authUid == null ? null : { uid: authUid }, data } as any;
+}
+
+function adminRequestWith(data: any) {
+  return requestWith(data, "admin-1");
 }
 
 beforeEach(() => {
@@ -208,6 +292,10 @@ beforeEach(() => {
   usersData = { uid: "principal-1", role: "PRINCIPAL", status: "ACTIVE" };
   studentDocs.clear();
   assignmentDocs.length = 0;
+  // Clear role-specific collection stores
+  for (const key of Object.keys(roleStores)) {
+    roleStores[key].clear();
+  }
   installDb();
   installBatch();
   mockedAuth.getUser.mockResolvedValue({
@@ -249,7 +337,7 @@ describe("Students - Cloud Functions", () => {
 
     it("rejects missing name", async () => {
       await expect(
-        createStudent.run(requestWith({ tradeId: "TRADE1", batchId: "BATCH1", rollNumber: "1234" })),
+        createStudent.run(adminRequestWith({ tradeId: "TRADE1", batchId: "BATCH1", rollNumber: "1234" })),
       ).rejects.toThrow("Name is required.");
     });
 
@@ -257,7 +345,7 @@ describe("Students - Cloud Functions", () => {
       seedStudent("student-9", { rollNumber: "1234" });
       await expect(
         createStudent.run(
-          requestWith({
+          adminRequestWith({
             name: "A",
             tradeId: "TRADE1",
             batchId: "BATCH1",
@@ -274,7 +362,7 @@ describe("Students - Cloud Functions", () => {
     it("creates student successfully with ADMIN", async () => {
       mockedAuth.createUser.mockResolvedValue({ uid: "student-1" } as any);
       const result = await createStudent.run(
-        requestWith({
+        adminRequestWith({
           name: "Test Student",
           tradeId: "TRADE1",
           batchId: "BATCH1",
@@ -328,7 +416,7 @@ describe("Students - Cloud Functions", () => {
     it("rejects invalid email", async () => {
       await expect(
         createStudent.run(
-          requestWith({
+          adminRequestWith({
             name: "A",
             tradeId: "TRADE1",
             batchId: "BATCH1",
@@ -346,7 +434,7 @@ describe("Students - Cloud Functions", () => {
       mockedAuth.getUserByEmail.mockResolvedValue({ uid: "existing" } as any);
       await expect(
         createStudent.run(
-          requestWith({
+          adminRequestWith({
             name: "A",
             tradeId: "TRADE1",
             batchId: "BATCH1",
@@ -362,7 +450,7 @@ describe("Students - Cloud Functions", () => {
 
     it("derives username from roll when missing (username optional)", async () => {
       const result = await createStudent.run(
-        requestWith({
+        adminRequestWith({
           name: "A",
           tradeId: "TRADE1",
           batchId: "BATCH1",
@@ -378,7 +466,7 @@ describe("Students - Cloud Functions", () => {
     it("rejects invalid username", async () => {
       await expect(
         createStudent.run(
-          requestWith({
+          adminRequestWith({
             name: "A",
             tradeId: "TRADE1",
             batchId: "BATCH1",
@@ -393,10 +481,11 @@ describe("Students - Cloud Functions", () => {
     });
 
     it("rejects duplicate username", async () => {
-      usersData = { uid: "existing-1", username: "abc", role: "TEACHER", status: "ACTIVE" };
+      // Set up duplicate username in teachers role-specific collection
+      roleStores.teachers.set("existing-1", { uid: "existing-1", username: "abc", role: "TEACHER", status: "ACTIVE" });
       await expect(
         createStudent.run(
-          requestWith({
+          adminRequestWith({
             name: "A",
             tradeId: "TRADE1",
             batchId: "BATCH1",
@@ -413,7 +502,7 @@ describe("Students - Cloud Functions", () => {
     it("rejects missing password", async () => {
       await expect(
         createStudent.run(
-          requestWith({
+          adminRequestWith({
             name: "A",
             tradeId: "TRADE1",
             batchId: "BATCH1",
@@ -429,7 +518,7 @@ describe("Students - Cloud Functions", () => {
     it("rejects password mismatch", async () => {
       await expect(
         createStudent.run(
-          requestWith({
+          adminRequestWith({
             name: "A",
             tradeId: "TRADE1",
             batchId: "BATCH1",
@@ -446,7 +535,7 @@ describe("Students - Cloud Functions", () => {
     it("rejects a password shorter than Firebase's minimum", async () => {
       await expect(
         createStudent.run(
-          requestWith({
+          adminRequestWith({
             name: "A",
             tradeId: "TRADE1",
             batchId: "BATCH1",
@@ -492,8 +581,9 @@ describe("Students - Cloud Functions", () => {
     });
 
     it("allows PRINCIPAL to read all students", async () => {
+      setCaller("principal-1", "PRINCIPAL");
       seedStudent("student-1");
-      const result = await getStudent.run(requestWith({ studentUid: "student-1" }));
+      const result = await getStudent.run(requestWith({ studentUid: "student-1" }, "principal-1"));
       expect(result.uid).toBe("student-1");
     });
   });
@@ -506,9 +596,10 @@ describe("Students - Cloud Functions", () => {
     });
 
     it("allows PRINCIPAL to see all students with filters", async () => {
+      setCaller("principal-1", "PRINCIPAL");
       seedStudent("student-1", { tradeId: "TRADE1", batchId: "BATCH1", status: "ACTIVE" });
       const result = await listStudents.run(
-        requestWith({ tradeId: "TRADE1", batchId: "BATCH1", status: "ACTIVE" }),
+        requestWith({ tradeId: "TRADE1", batchId: "BATCH1", status: "ACTIVE" }, "principal-1"),
       );
       expect(result.students).toBeDefined();
       expect(result.total).toBe(1);
@@ -543,7 +634,7 @@ describe("Students - Cloud Functions", () => {
     it("allows ADMIN to update student", async () => {
       seedStudent("student-1");
       const result = await updateStudent.run(
-        requestWith({ studentUid: "student-1", status: "INACTIVE" }),
+        adminRequestWith({ studentUid: "student-1", status: "INACTIVE" }),
       );
       expect(result.uid).toBe("student-1");
       expect(result.status).toBe("INACTIVE");
@@ -567,7 +658,7 @@ describe("Students - Cloud Functions", () => {
       seedStudent("student-1", { rollNumber: "9999" });
       seedStudent("student-2", { rollNumber: "1234" });
       await expect(
-        updateStudent.run(requestWith({ studentUid: "student-1", rollNumber: "1234" })),
+        updateStudent.run(adminRequestWith({ studentUid: "student-1", rollNumber: "1234" })),
       ).rejects.toThrow("A student with roll number 1234 already exists.");
     });
   });
@@ -589,7 +680,7 @@ describe("Students - Cloud Functions", () => {
 
     it("allows ADMIN to soft-delete student", async () => {
       seedStudent("student-1");
-      const result = await softDeleteStudent.run(requestWith({ studentUid: "student-1" }));
+      const result = await softDeleteStudent.run(adminRequestWith({ studentUid: "student-1" }));
       expect(result.uid).toBe("student-1");
       expect(result.status).toBe("INACTIVE");
       expect(mockedAuth.updateUser).toHaveBeenCalledWith("student-1", {
@@ -599,7 +690,7 @@ describe("Students - Cloud Functions", () => {
 
     it("disables Auth account on soft delete", async () => {
       seedStudent("student-1");
-      await softDeleteStudent.run(requestWith({ studentUid: "student-1" }));
+      await softDeleteStudent.run(adminRequestWith({ studentUid: "student-1" }));
       expect(mockedAuth.updateUser).toHaveBeenCalledWith("student-1", {
         disabled: true,
       });

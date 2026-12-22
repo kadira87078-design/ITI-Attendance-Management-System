@@ -15,6 +15,7 @@ import { adminDb } from "../utils/admin";
 import { resolveStudentDoc, studentAuthUidFromDoc } from "../utils/students";
 import { getCallerUser, requireAdmin } from "../utils/authz";
 import { logAudit, AuditAction } from "../utils/auditLogger";
+import { assertLoginIdAvailable, registerLoginId, releaseLoginId } from "../utils/loginIdRegistry";
 
 const ROLL_NUMERIC_RE = /^[0-9]+$/;
 
@@ -63,9 +64,7 @@ export const assignStudentToTrade = onCall<AssignStudentToTradeRequest>(async (r
   const studentRef = adminDb
     .collection("students")
     .doc(resolvedStudentDoc ? resolvedStudentDoc.id : uid);
-  const userRef = adminDb
-    .collection("users")
-    .doc(resolvedStudentDoc ? studentAuthUidFromDoc(resolvedStudentDoc, uid) : uid);
+  const authUid = resolvedStudentDoc ? studentAuthUidFromDoc(resolvedStudentDoc, uid) : uid;
   let assignedRoll = "";
   let loginId: string | null = null;
   await adminDb.runTransaction(async (tx) => {
@@ -82,8 +81,11 @@ export const assignStudentToTrade = onCall<AssignStudentToTradeRequest>(async (r
     loginId = assignedRoll ? loginIdForAssignment(assignedRoll, target.tradeId) : null;
     const now = new Date();
     tx.update(studentRef, { tradeId: target.tradeId, batchId: target.batchId, loginId, updatedAt: now });
-    tx.set(userRef, { loginId, updatedAt: now }, { merge: true });
   });
+  // Register the loginId in login_id_registry if it exists
+  if (loginId && authUid) {
+    await registerLoginId(loginId, authUid, "STUDENT", (await adminDb.collection("students").doc(resolvedStudentDoc ? resolvedStudentDoc.id : uid).get()).data()?.email || "");
+  }
   await logAudit({
     actorUid: caller.uid,
     targetUid: uid,
@@ -106,9 +108,6 @@ export const unassignStudent = onCall<{ studentUid: string }>(async (request) =>
   const studentRef = adminDb
     .collection("students")
     .doc(resolvedStudentDoc ? resolvedStudentDoc.id : uid);
-  const userRef = adminDb
-    .collection("users")
-    .doc(resolvedStudentDoc ? studentAuthUidFromDoc(resolvedStudentDoc, uid) : uid);
   let previousTrade = "";
   let previousBatch = "";
   let roll = "";
@@ -124,7 +123,6 @@ export const unassignStudent = onCall<{ studentUid: string }>(async (request) =>
     roll = (d.rollNumber as string) || "";
     const now = new Date();
     tx.update(studentRef, { tradeId: "", batchId: "", loginId: null, updatedAt: now });
-    tx.set(userRef, { loginId: null, updatedAt: now }, { merge: true });
   });
   await logAudit({
     actorUid: caller.uid,
@@ -246,7 +244,6 @@ export const assignStudentsByRollRange = onCall<BulkAssignRequest>(async (reques
   const lateSkipped = [...skipped];
   for (const candidate of matched) {
     const studentRef = adminDb.collection("students").doc(candidate.uid);
-    const userRef = adminDb.collection("users").doc(candidate.authUid || candidate.uid);
     try {
       await adminDb.runTransaction(async (tx) => {
         const snap = await tx.get(studentRef);
@@ -261,8 +258,16 @@ export const assignStudentsByRollRange = onCall<BulkAssignRequest>(async (reques
         const loginId = loginIdForAssignment(String(d.rollNumber || ""), target.tradeId);
         const now = new Date();
         tx.update(studentRef, { tradeId: target.tradeId, batchId: target.batchId, loginId, updatedAt: now });
-        tx.set(userRef, { loginId, updatedAt: now }, { merge: true });
       });
+      // Register the loginId in login_id_registry
+      if (candidate.authUid) {
+        await registerLoginId(
+          loginIdForAssignment(candidate.rollNumber, target.tradeId),
+          candidate.authUid,
+          "STUDENT",
+          (await adminDb.collection("students").doc(candidate.uid).get()).data()?.email || ""
+        );
+      }
       assigned.push(candidate.uid);
     } catch (err) {
       lateSkipped.push({

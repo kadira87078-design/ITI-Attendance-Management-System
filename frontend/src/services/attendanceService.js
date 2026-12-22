@@ -231,6 +231,33 @@ const groupByStudent = (records) => {
 };
 
 export const attendanceService = {
+  /**
+   * Mark daily attendance via the trusted backend (`processAttendance`).
+   * The backend enforces ADMIN/TEACHER scope, duplicate prevention and
+   * stamps `markedBy` from the verified caller — never from client data.
+   * `records`: [{ studentUid|uid, status: 'PRESENT'|'ABSENT'|'LATE'|'HALF_DAY' }]
+   * Returns { processed, skipped } from the backend.
+   */
+  async markAttendance(date, records = []) {
+    const payload = (records || [])
+      .map((r) => ({
+        studentUid: r.studentUid || r.uid,
+        date,
+        status: String(r.status || '').toUpperCase()
+      }))
+      .filter((r) => r.studentUid && r.status);
+    if (!payload.length) {
+      const err = new Error('Select at least one student to mark attendance.');
+      err.code = 'invalid-argument';
+      throw err;
+    }
+    try {
+      return await callFunction('processAttendance', { records: payload });
+    } catch (err) {
+      throw normalizeError(err, 'Could not save attendance.');
+    }
+  },
+
   /** Raw records for one student (rules allow owner, principal and teacher). */
   async getStudentRecords(studentUid) {
     return fetchStudentRecords(studentUid);

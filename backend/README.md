@@ -11,6 +11,7 @@ README documents how to configure and run the backend locally.
 - [Configuration](#configuration)
 - [Emulator startup](#emulator-startup)
 - [Bootstrap the first PRINCIPAL](#bootstrap-the-first-principal)
+- [ADMIN provisioning policy](#admin-provisioning-policy)
 - [Cloud Functions reference](#cloud-functions-reference)
 - [Permission matrix](#permission-matrix)
 - [Security rules](#security-rules)
@@ -218,8 +219,38 @@ For a production deployment, set `FIREBASE_CLIENT_EMAIL`,
 
 After the bootstrap, additional PRINCIPAL accounts can be created through
 the administrative bootstrap procedure only; ordinary `createUser` calls
-will reject PRINCIPAL role creation. Other users (TEACHER, STUDENT) can
-be created via `createUser` by an authenticated PRINCIPAL.
+reject PRINCIPAL and ADMIN role creation. Other users (TEACHER, STUDENT)
+can be created via `createUser` by an authenticated ADMIN.
+
+## ADMIN provisioning policy
+
+ADMIN is the highest-privilege role and is deliberately unavailable through
+ordinary account creation or role-assignment endpoints.
+
+- `createUser` rejects `role: "ADMIN"` (and `PRINCIPAL`) with
+  `permission-denied`. Only TEACHER and STUDENT accounts can be created there.
+- `assignRole` rejects assigning `ADMIN` (and `PRINCIPAL`) with
+  `permission-denied`. It can only move an existing user between TEACHER and
+  STUDENT.
+- Existing ADMIN accounts and their custom claims must not be modified by
+  ordinary role assignment.
+
+The first ADMIN may be created with
+`backend/server/scripts/bootstrap-admin.cjs` when no ADMIN exists. It requires
+a unique email and a 12+ character password supplied through environment
+variables, creates the Auth user with the `ADMIN` custom claim and a
+matching `users/{uid}` document (`loginId` = email, `status: "ACTIVE"`), and
+never prints the password. It refuses to run if any ADMIN already exists and
+refuses to overwrite an existing account.
+
+Additional ADMIN accounts require the separately approved controlled
+provisioning procedure. That procedure must include: a project guard, a
+least-privilege Admin SDK/Console credential, a unique email, a strong
+password, the `{ role: "ADMIN" }` custom claim, a matching `users/{uid}`
+profile with `loginId`, `status: "ACTIVE"`, and timestamps, an audit entry,
+and rollback of any partial Auth/Firestore writes. Do not use `createUser` or
+`assignRole` for this. The script's narrow promote-existing mode is limited
+to the existing `admin@1234.com` account and preserves other claims.
 
 ## Cloud Functions reference
 
@@ -231,8 +262,8 @@ supplied roles are never trusted.
 | Function | Type | Who may call | Description |
 | --- | --- | --- | --- |
 | `healthCheck` | HTTP (onRequest) | none (public) | GET health check. Verifies the Admin SDK and Firestore are reachable; returns `200` with status `ok`, or `503` with status `degraded` if Firestore is unreachable. |
-| `createUser` | Callable (onCall) | PRINCIPAL | Creates an account for TEACHER or STUDENT. Validates email/name/role/status, rejects duplicate emails, generates a temporary password (length from `TEMP_PASSWORD_LENGTH`), sets the Auth custom claim `role` and the Firestore `users/{uid}` document, and writes a `USER_CREATED` audit log. Rolls back the Auth user if provisioning fails partway. PRINCIPAL creation is not allowed via this endpoint. |
-| `assignRole` | Callable (onCall) | PRINCIPAL | Changes another user's role (target must exist in Auth and Firestore). Blocked for self-modification and for setting the target role to PRINCIPAL. Updates the Auth custom claim and the Firestore document, and writes a `ROLE_ASSIGNED` audit log. |
+| `createUser` | Callable (onCall) | ADMIN | Creates an account for TEACHER or STUDENT. Validates email/name/role/status, rejects duplicate emails, generates a temporary password (length from `TEMP_PASSWORD_LENGTH`), sets the Auth custom claim `role` and the Firestore `users/{uid}` document, and writes a `USER_CREATED` audit log. Rolls back the Auth user if provisioning fails partway. ADMIN and PRINCIPAL creation are not allowed via this endpoint. |
+| `assignRole` | Callable (onCall) | ADMIN | Changes another user's role (target must exist in Auth and Firestore). Blocked for self-modification and for setting the target role to ADMIN or PRINCIPAL. Updates the Auth custom claim and the Firestore document, and writes a `ROLE_ASSIGNED` audit log. |
 | `assignTeacher` | Callable (onCall) | PRINCIPAL | Links a TEACHER to a class group by writing `teacherUid` on the `class_groups/{classGroupId}` document. The target must have the TEACHER role; self-assignment is not allowed. Writes a `TEACHER_ASSIGNED` audit log. |
 | `processAttendance` | Callable (onCall) | PRINCIPAL, TEACHER | Validates a batch of attendance records (max 500; valid UID, `YYYY-MM-DD` date, optional `subjectId` defaulting to `DAILY`, status PRESENT/ABSENT/LATE, marker), skips duplicates (student + date + attendance key already recorded), and writes new records to `attendance_records` in one batch. Writes an `ATTENDANCE_PROCESSED` audit log. |
 | `receiveRfidEvent` | Callable (onCall) | none (device session token) | Validates the device (registration + session token), resolves the card UID to an ACTIVE student, prevents duplicates for the day, and records a PRESENT attendance record for the event date. Device-level failures and duplicates are audited (`RFID_EVENT_RECEIVED`). |
@@ -259,16 +290,17 @@ supplied roles are never trusted.
 
 Roles and statuses (in `src/utils/permissions.ts`):
 
-- Roles: `PRINCIPAL`, `TEACHER`, `STUDENT`.
+- Roles: `ADMIN`, `PRINCIPAL`, `TEACHER`, `STUDENT`.
 - Statuses: `ACTIVE`, `INACTIVE`, `SUSPENDED`. Only `ACTIVE` callers may use
   privileged functions.
 
-Permissions and the grants per role (least privilege; `PRINCIPAL` receives
-the wildcard `"*"`):
+Permissions and the grants per role (least privilege; `ADMIN` receives the
+wildcard `"*"` and `PRINCIPAL` is read-only):
 
 | Role | Permissions |
 | --- | --- |
-| PRINCIPAL | `*` (all permissions) |
+| ADMIN | `*` (all permissions) |
+| PRINCIPAL | read-only management (no write permissions) |
 | TEACHER | `users:read-assigned`, `attendance:create`, `attendance:read-assigned`, `reports:read`, `iot:read-devices` |
 | STUDENT | `profile:read-own`, `attendance:read-own` |
 
@@ -278,10 +310,10 @@ the wildcard `"*"`):
 
 - No global catch-all rule: unmatched collections/paths are denied by
   default (least privilege).
-- `users/{uid}`: reads for any authenticated user; creates only by a PRINCIPAL
+- `users/{uid}`: reads for any authenticated user; creates only by an ADMIN
   with a valid role (TEACHER or STUDENT), matching uid, and valid status;
   updates only by the owner (role unchanged, status optional-valid) or by
-  PRINCIPAL (role unchanged); deletes denied.
+  ADMIN (role unchanged); deletes denied.
 - `audit_logs/{id}`: read by PRINCIPAL only; create/update/delete denied
   for clients (Cloud Functions write via the Admin SDK).
 - `attendance_records/{id}`: read by PRINCIPAL/TEACHER, and by a

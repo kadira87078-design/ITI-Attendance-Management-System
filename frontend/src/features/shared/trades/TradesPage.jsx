@@ -56,7 +56,6 @@ export const TradesPage = () => {
   const [submitting, setSubmitting] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [permanentTarget, setPermanentTarget] = useState(null);
-  const [permanentConfirm, setPermanentConfirm] = useState('');
   const [permanentError, setPermanentError] = useState('');
   const [permanentBusy, setPermanentBusy] = useState(false);
 
@@ -204,11 +203,12 @@ export const TradesPage = () => {
     try {
       const result = await tradeService.permanentDeleteTrade(
         permanentTarget.code,
-        permanentConfirm.trim().toUpperCase(),
+        // Backend still verifies the trade code + references server-side;
+        // the frontend passes the selected record's code (no typing).
+        String(permanentTarget.code || '').trim().toUpperCase(),
       );
       setNotice(result.notice || `Trade ${permanentTarget.code} was permanently deleted.`);
       setPermanentTarget(null);
-      setPermanentConfirm('');
       load();
     } catch (err) {
       // Backend reference blocks (failed-precondition) are shown verbatim.
@@ -350,7 +350,6 @@ export const TradesPage = () => {
                       onClick={(e) => {
                         e.stopPropagation();
                         setPermanentError('');
-                        setPermanentConfirm('');
                         setPermanentTarget(trade);
                       }}
                     >
@@ -502,7 +501,7 @@ export const TradesPage = () => {
             <Button
               variant="danger"
               onClick={confirmPermanentDelete}
-              disabled={permanentBusy || permanentConfirm.trim().toUpperCase() !== (permanentTarget?.code || '')}
+              disabled={permanentBusy || !permanentTarget}
             >
               <Trash2 size={14} style={{ verticalAlign: -2 }} /> {permanentBusy ? 'Deleting…' : 'Delete permanently'}
             </Button>
@@ -518,14 +517,12 @@ export const TradesPage = () => {
         {permanentError && (
           <div className="error-banner" role="alert" style={{ marginBottom: 12 }}>{permanentError}</div>
         )}
-        <Input
-          label={`Type the trade code (${permanentTarget?.code || ''}) to confirm`}
-          name="permanentTradeConfirm"
-          value={permanentConfirm}
-          onChange={(e) => setPermanentConfirm(e.target.value.toUpperCase())}
-          placeholder={permanentTarget?.code || ''}
-          autoComplete="off"
-        />
+        <div className="kv-grid">
+          <div className="kv"><div className="k">Record type</div><div className="v">Trade</div></div>
+          <div className="kv"><div className="k">Trade code</div><div className="v">{permanentTarget?.code || '—'}</div></div>
+          <div className="kv"><div className="k">Trade name</div><div className="v">{permanentTarget?.name || permanentTarget?.tradeName || '—'}</div></div>
+          <div className="kv"><div className="k">Enrolled</div><div className="v">{permanentTarget?.currentEnrollment ?? '—'}</div></div>
+        </div>
       </Modal>
     </div>
   );

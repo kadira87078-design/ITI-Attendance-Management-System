@@ -3,8 +3,8 @@
  *
  * The authenticated caller's identity comes from Firebase Auth (verified ID
  * token). Role and status are resolved from trusted custom claims, falling
- * back to the Firestore users document. Frontend-supplied roles are never
- * trusted.
+ * back to the Firestore role-specific document. Frontend-supplied roles are
+ * never trusted.
  */
 
 import * as admin from "firebase-admin";
@@ -19,12 +19,20 @@ export interface AppUser {
   status: UserStatus;
 }
 
+// Map role to its Firestore collection name
+const ROLE_COLLECTIONS: Record<Role, string> = {
+  ADMIN: "admins",
+  PRINCIPAL: "principals",
+  TEACHER: "teachers",
+  STUDENT: "students",
+};
+
 /**
  * Resolves the authenticated caller's application user record.
  *
  * Role resolution order:
  *   1. Firebase Auth custom claim `role` (set only by backend functions).
- *   2. Firestore users document field `role`.
+ *   2. Firestore role-specific document field `role`.
  *
  * Returns null when the user is not found or has no assignable role.
  */
@@ -39,18 +47,48 @@ export async function getCallerUser(uid: string): Promise<AppUser | null> {
     return null;
   }
 
-  const doc = await adminDb.collection("users").doc(uid).get();
-  if (!doc.exists) {
-    return null;
-  }
-  const data = doc.data() ?? {};
+  // Role resolution order:
+  // 1. Firebase Auth custom claim `role` (set only by backend functions).
+  // 2. Firestore role-specific document field `role`.
   const roleFromClaims = isValidRole(authUser.customClaims?.role)
     ? (authUser.customClaims.role as Role)
     : undefined;
-  const roleFromDoc = isValidRole(data.role) ? (data.role as Role) : undefined;
 
-  const role = roleFromClaims ?? roleFromDoc;
-  if (!isValidRole(role)) {
+  // Determine which collection to read from based on the role claim.
+  // If no claim, we must check all role-specific collections (fallback).
+  let role: Role | undefined = roleFromClaims;
+  let data: Record<string, unknown> = {};
+  let docExists = false;
+
+  if (role) {
+    const collectionName = ROLE_COLLECTIONS[role];
+    if (collectionName) {
+      const doc = await adminDb.collection(collectionName).doc(uid).get();
+      if (doc.exists) {
+        data = doc.data() ?? {};
+        docExists = true;
+      }
+    }
+  } else {
+    // No role claim: check all role-specific collections (fallback for migration).
+    for (const [r, collectionName] of Object.entries(ROLE_COLLECTIONS)) {
+      const doc = await adminDb.collection(collectionName).doc(uid).get();
+      if (doc.exists) {
+        data = doc.data() ?? {};
+        role = r as Role;
+        docExists = true;
+        break;
+      }
+    }
+  }
+
+  if (!docExists || !role) {
+    return null;
+  }
+
+  const roleFromDoc = isValidRole(data.role) ? (data.role as Role) : undefined;
+  const finalRole = roleFromClaims ?? roleFromDoc ?? role;
+  if (!isValidRole(finalRole)) {
     return null;
   }
 
@@ -58,8 +96,8 @@ export async function getCallerUser(uid: string): Promise<AppUser | null> {
 
   return {
     uid,
-    email: authUser.email ?? (data.email ?? null),
-    role,
+    email: authUser.email ?? (data.email as string | null) ?? null,
+    role: finalRole as Role,
     status,
   };
 }

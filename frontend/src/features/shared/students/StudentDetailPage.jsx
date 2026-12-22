@@ -13,6 +13,7 @@ import { StatusPill } from '../../../components/common/StatusPill';
 import { Loader } from '../../../components/common/Loader';
 import { DataTable } from '../../../components/common/DataTable';
 import { fmtDate, todayKey } from '../../../utils/dateUtils';
+import { Input } from '../../../components/common/Input';
 
 export const StudentDetailPage = () => {
   const { id } = useParams();
@@ -30,6 +31,10 @@ export const StudentDetailPage = () => {
   const [loadError, setLoadError] = useState('');
   const [notFound, setNotFound] = useState(false);
   const [emailCopied, setEmailCopied] = useState(false);
+  const [editingEmail, setEditingEmail] = useState(false);
+  const [emailDraft, setEmailDraft] = useState('');
+  const [emailError, setEmailError] = useState('');
+  const [emailSaving, setEmailSaving] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -163,6 +168,39 @@ export const StudentDetailPage = () => {
       status: d.status
     }));
 
+  const isAdminUser = user?.role === 'admin';
+
+  const startEditEmail = () => {
+    setEmailDraft(student?.email || '');
+    setEmailError('');
+    setEditingEmail(true);
+  };
+
+  const saveEmail = async () => {
+    const nextEmail = emailDraft.trim();
+    setEmailError('');
+    if (!nextEmail) return setEmailError('Email is required.');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEmail)) {
+      return setEmailError('Enter a valid email address.');
+    }
+    if (nextEmail.toLowerCase() === String(student?.email || '').trim().toLowerCase()) {
+      setEditingEmail(false);
+      return;
+    }
+    setEmailSaving(true);
+    try {
+      // ADMIN-only backend operation (updateStudent requires ADMIN and
+      // synchronizes Firebase Auth + Firestore with rollback on failure).
+      await studentService.updateStudent(student.uid || student.id, { email: nextEmail });
+      setEditingEmail(false);
+      await load();
+    } catch (err) {
+      setEmailError(err.message || 'Could not update the email address.');
+    } finally {
+      setEmailSaving(false);
+    }
+  };
+
   const copyEmail = async () => {
     if (!student?.email) return;
     try {
@@ -200,18 +238,52 @@ export const StudentDetailPage = () => {
           <div className="kv">
             <div className="k">Email</div>
             <div className="v">
-              {student.email || 'Not assigned'}
-              {student.email && (
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={copyEmail}
-                  aria-label="Copy email"
-                  style={{ marginLeft: 8 }}
-                >
-                  {emailCopied ? <Check size={13} /> : <Copy size={13} />}
-                  {emailCopied ? 'Copied' : 'Copy'}
-                </button>
+              {editingEmail ? (
+                <span style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 260 }}>
+                  <Input
+                    label="New email (ADMIN only)"
+                    name="studentDetailEmail"
+                    value={emailDraft}
+                    onChange={(e) => setEmailDraft(e.target.value)}
+                    placeholder="Student email address"
+                  />
+                  {emailError && <div className="error-banner" role="alert">{emailError}</div>}
+                  <span style={{ display: 'flex', gap: 8 }}>
+                    <button type="button" className="btn btn-sm btn-primary" onClick={saveEmail} disabled={emailSaving}>
+                      {emailSaving ? 'Saving…' : 'Save email'}
+                    </button>
+                    <button type="button" className="btn btn-sm" onClick={() => { setEditingEmail(false); setEmailError(''); }} disabled={emailSaving}>
+                      Cancel
+                    </button>
+                  </span>
+                </span>
+              ) : (
+                <>
+                  {student.email || 'Not assigned'}
+                  {student.email && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={copyEmail}
+                      aria-label="Copy email"
+                      style={{ marginLeft: 8 }}
+                    >
+                      {emailCopied ? <Check size={13} /> : <Copy size={13} />}
+                      {emailCopied ? 'Copied' : 'Copy'}
+                    </button>
+                  )}
+                  {isAdminUser && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={startEditEmail}
+                      aria-label="Edit email"
+                      style={{ marginLeft: 8 }}
+                    >
+                      Edit Email
+                    </button>
+                  )}
+                </>
               )}
             </div>
           </div>
@@ -223,10 +295,12 @@ export const StudentDetailPage = () => {
             <div className="k">Trade</div>
             <div className="v">{trade ? `${student.tradeId} — ${trade.name}` : student.tradeId || '—'}</div>
           </div>
-          <div className="kv">
-            <div className="k">LOGIN ID</div>
-            <div className="v">{student.loginId || 'Not assigned'}</div>
-          </div>
+          {user?.role !== 'teacher' && (
+            <div className="kv">
+              <div className="k">LOGIN ID</div>
+              <div className="v">{student.loginId || 'Not assigned'}</div>
+            </div>
+          )}
           {student.phone && (
             <div className="kv">
               <div className="k">Phone</div>

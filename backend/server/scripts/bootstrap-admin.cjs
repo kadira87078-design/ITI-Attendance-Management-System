@@ -15,10 +15,13 @@
  * Emulator: set FIRESTORE_EMULATOR_HOST/FIREBASE_AUTH_EMULATOR_HOST first;
  * the project then defaults to demo-iti.
  *
- * Safety: refuses to run if any ADMIN user already exists, and refuses to
- * overwrite an existing account. The password is never printed. No account
- * is publicly self-registerable - ADMIN accounts are created only by this
- * bootstrap or by an existing ADMIN via createPrincipal-style endpoints.
+ * Safety: refuses to run if any ADMIN exists in EITHER Firebase Auth or the
+ * Firestore users collection (an Auth-only ADMIN such as admin@1234.com still
+ * blocks a second bootstrap ADMIN), and refuses to overwrite an existing
+ * account. The password is never printed. No account is publicly
+ * self-registerable - ADMIN accounts are created only by this bootstrap for
+ * the first ADMIN or by a separately approved controlled provisioning
+ * procedure; assignRole/createUser reject ADMIN roles.
  *
  * Promote-existing mode (explicit, narrow):
  *   $env:BOOTSTRAP_ADMIN_PROMOTE_EXISTING = "1"
@@ -33,6 +36,25 @@
  */
 const fs = require("fs");
 const admin = require("firebase-admin");
+
+// Enumerate Firebase Auth accounts carrying the ADMIN custom claim. The
+// one-time guard must consider BOTH Auth and Firestore: an ADMIN that exists
+// only in Auth (no users/{uid} document, e.g. the pre-existing admin@1234.com)
+// must still block minting a second bootstrap ADMIN. Fails closed: if the
+// Auth list cannot be read, the caller is aborted rather than risk a second
+// privileged account.
+async function listAuthAdmins(auth) {
+  const admins = [];
+  let pageToken;
+  do {
+    const page = await auth.listUsers(1000, pageToken);
+    for (const u of page.users || []) {
+      if (u.customClaims && u.customClaims.role === "ADMIN") admins.push(u);
+    }
+    pageToken = page.pageToken;
+  } while (pageToken);
+  return admins;
+}
 
 async function main() {
   const emulatorMode = Boolean(
@@ -136,6 +158,27 @@ async function main() {
       throw err;
     }
     console.log(`Admin promoted (existing account preserved): uid=${existingUser.uid} email=${email}`);
+    return;
+  }
+
+  // Non-promote (create the first ADMIN): also enforce the one-time rule
+  // against Firebase Auth, so an ADMIN that exists only in Auth (no
+  // users/{uid} document) blocks a second bootstrap ADMIN.
+  let authAdmins;
+  try {
+    authAdmins = await listAuthAdmins(auth);
+  } catch (err) {
+    throw new Error(
+      "Could not enumerate Firebase Auth ADMIN accounts to enforce the one-time guard; aborting without changes. " +
+        err.message,
+    );
+  }
+  if (authAdmins.length > 0) {
+    console.log(
+      `An ADMIN account already exists in Firebase Auth (${authAdmins
+        .map((u) => u.email || u.uid)
+        .join(", ")}). No changes made; bootstrap creates only the first ADMIN.`,
+    );
     return;
   }
 

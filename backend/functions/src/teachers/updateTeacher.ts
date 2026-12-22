@@ -117,12 +117,20 @@ export const updateTeacher = onCall<UpdateTeacherRequest>(
           "Username must be 3-32 characters using lowercase letters, numbers, dot, underscore or hyphen.",
         );
       }
-      const usernameSnapshot = await adminDb
-        .collection("users")
-        .where("username", "==", normalizedUsername)
-        .limit(5)
-        .get();
-      if (usernameSnapshot.docs.some((d) => d.id !== teacherUid.trim())) {
+      // Check username uniqueness across all role-specific collections
+      let usernameTaken = false;
+      for (const collection of ["admins", "principals", "teachers", "students"]) {
+        const snap = await adminDb
+          .collection(collection)
+          .where("username", "==", normalizedUsername)
+          .limit(1)
+          .get();
+        if (snap.docs.some((d) => d.id !== teacherUid.trim())) {
+          usernameTaken = true;
+          break;
+        }
+      }
+      if (usernameTaken) {
         throw new HttpsError("already-exists", `Username "${normalizedUsername}" is already taken.`);
       }
       updateData.username = normalizedUsername;
@@ -149,10 +157,7 @@ export const updateTeacher = onCall<UpdateTeacherRequest>(
     if (Object.keys(usersSync).length > 0) {
       const batch = adminDb.batch();
       batch.update(teacherRef, updateData);
-      batch.update(adminDb.collection("users").doc(teacherUid.trim()), {
-        ...usersSync,
-        updatedAt: updateData.updatedAt,
-      });
+      // No "users" collection sync needed - teacher profile is in "teachers" collection only
       await batch.commit();
     } else {
       await teacherRef.update(updateData);

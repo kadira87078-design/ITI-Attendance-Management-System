@@ -76,7 +76,7 @@ export const assignTeacher = onCall<AssignTeacherRequest>(
     }
 
     if ((teacherAuthUser.customClaims?.role as string | undefined) !== "TEACHER") {
-      const teacherDoc = await adminDb.collection("users").doc(normalizedTeacherUid).get();
+      const teacherDoc = await adminDb.collection("teachers").doc(normalizedTeacherUid).get();
       const docRole = teacherDoc.exists ? (teacherDoc.data()?.role as string | undefined) : undefined;
       if (docRole !== "TEACHER") {
         throw new HttpsError("invalid-argument", "The target user is not a TEACHER.");

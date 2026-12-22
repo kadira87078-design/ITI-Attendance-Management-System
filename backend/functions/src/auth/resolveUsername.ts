@@ -6,8 +6,8 @@
  * malformed input, and missing emails all fail with the SAME generic
  * "Invalid username or password." unauthenticated error, indistinguishable
  * from a wrong-password failure on the client. Usernames are normalized
- * (trim + lowercase) and unique across the users collection; uniqueness
- * is enforced at provisioning/update time by the trusted backend.
+ * (trim + lowercase) and unique across all role-specific collections;
+ * uniqueness is enforced at provisioning/update time by the trusted backend.
  * Firebase Auth itself only accepts email+password, so the client uses
  * the resolved email for the actual sign-in.
  */
@@ -27,6 +27,8 @@ export interface ResolveUsernameResponse {
 const USERNAME_REGEX = /^[a-z0-9._-]{3,32}$/;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+const ROLE_COLLECTIONS = ["admins", "principals", "teachers", "students"];
+
 export const resolveUsername = onCall<ResolveUsernameRequest>(
   async (request): Promise<ResolveUsernameResponse> => {
     const generic = (): never => {
@@ -45,12 +47,21 @@ export const resolveUsername = onCall<ResolveUsernameRequest>(
 
     if (!USERNAME_REGEX.test(raw)) generic();
 
-    const snap = await adminDb.collection("users").where("username", "==", raw).limit(1).get();
-    if (snap.empty) generic();
+    // Check all role-specific collections for the username.
+    let email: string | null = null;
+    for (const collection of ["admins", "principals", "teachers", "students"]) {
+      const snap = await adminDb.collection(collection).where("username", "==", raw).limit(1).get();
+      if (!snap.empty) {
+        const emailCandidate = snap.docs[0].data()?.email;
+        if (emailCandidate && typeof emailCandidate === "string" && emailCandidate.trim() !== "") {
+          email = emailCandidate.trim().toLowerCase();
+          break;
+        }
+      }
+    }
 
-    const email = snap.docs[0].data()?.email;
-    if (!email || typeof email !== "string" || email.trim() === "") generic();
+    if (!email) generic();
 
-    return { email: email.trim().toLowerCase() };
+    return { email: email! };
   },
 );

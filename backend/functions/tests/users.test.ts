@@ -32,6 +32,13 @@ const mockedDb = adminDb as unknown as { collection: jest.Mock; batch: jest.Mock
 const auditLogAddMock = jest.fn(async () => ({ id: "audit-1" }));
 
 // Default collection mock implementation - always active
+const roleStores: Record<string, Map<string, Record<string, any>>> = {
+  admins: new Map([["admin-1", { uid: "admin-1", role: "ADMIN", status: "ACTIVE", email: "admin@iti.edu" }]]),
+  principals: new Map(),
+  teachers: new Map(),
+  students: new Map(),
+};
+
 mockedDb.collection.mockImplementation((path: string) => {
   if (path === "users") {
     return {
@@ -100,6 +107,20 @@ mockedDb.collection.mockImplementation((path: string) => {
   if (path === "audit_logs") {
     return { add: auditLogAddMock };
   }
+  // Handle role-specific collections (admins, principals, teachers, students)
+  if (roleStores[path]) {
+    const store = roleStores[path];
+    return {
+      doc: (id: string) => ({
+        get: jest.fn(async () => {
+          const data = store.get(id);
+          return data
+            ? { id, exists: true, data: () => data }
+            : { id, exists: false, data: () => undefined };
+        }),
+      }),
+    };
+  }
   return { doc: jest.fn(), get: jest.fn() };
 });
 
@@ -109,6 +130,34 @@ function mockAdminCaller() {
     email: "admin@iti.edu",
     customClaims: { role: "ADMIN" },
   } as any);
+  roleStores.admins.set("admin-1", { uid: "admin-1", role: "ADMIN", status: "ACTIVE", email: "admin@iti.edu" });
+}
+
+function mockPrincipalCaller() {
+  mockedAuth.getUser.mockResolvedValue({
+    uid: "principal-1",
+    email: "principal@iti.edu",
+    customClaims: { role: "PRINCIPAL" },
+  } as any);
+  roleStores.principals.set("principal-1", { uid: "principal-1", role: "PRINCIPAL", status: "ACTIVE", email: "principal@iti.edu" });
+}
+
+function mockTeacherCaller() {
+  mockedAuth.getUser.mockResolvedValue({
+    uid: "teacher-1",
+    email: "teacher@iti.edu",
+    customClaims: { role: "TEACHER" },
+  } as any);
+  roleStores.teachers.set("teacher-1", { uid: "teacher-1", role: "TEACHER", status: "ACTIVE", email: "teacher@iti.edu" });
+}
+
+function mockStudentCaller() {
+  mockedAuth.getUser.mockResolvedValue({
+    uid: "student-1",
+    email: "student@iti.edu",
+    customClaims: { role: "STUDENT" },
+  } as any);
+  roleStores.students.set("student-1", { uid: "student-1", role: "STUDENT", status: "ACTIVE", email: "student@iti.edu" });
 }
 
 function requestWith(data: any, authUid: string | null = "admin-1") {
@@ -117,6 +166,10 @@ function requestWith(data: any, authUid: string | null = "admin-1") {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // Clear role stores
+  for (const key of Object.keys(roleStores)) {
+    roleStores[key].clear();
+  }
   // applyAccountStatus writes status updates through a Firestore batch.
   mockedDb.batch.mockImplementation(() => ({
     update: jest.fn(),
@@ -139,11 +192,7 @@ describe("User Enable/Disable - Cloud Functions", () => {
     });
 
     it("rejects non-principal callers", async () => {
-      mockedAuth.getUser.mockResolvedValue({
-        uid: "teacher-1",
-        email: "t@iti.edu",
-        customClaims: { role: "TEACHER" },
-      } as any);
+      mockTeacherCaller();
       await expect(
         enableDisableUser.run(requestWith({ userUid: "student-1", enable: true }))
       ).rejects.toThrow("Insufficient permissions");
@@ -166,11 +215,7 @@ describe("User Enable/Disable - Cloud Functions", () => {
     });
 
     it("blocks STUDENT from enabling/disabling users", async () => {
-      mockedAuth.getUser.mockResolvedValue({
-        uid: "student-1",
-        email: "student@iti.edu",
-        customClaims: { role: "STUDENT" },
-      } as any);
+      mockStudentCaller();
       await expect(
         enableDisableUser.run(requestWith({ userUid: "student-2", enable: true }))
       ).rejects.toThrow("Insufficient permissions");

@@ -26,6 +26,10 @@ import { randomBytes } from "crypto";
 import { adminAuth, adminDb } from "../utils/admin";
 import { getCallerUser, requireAdmin } from "../utils/authz";
 import { isValidStatus, USER_STATUSES } from "../utils/permissions";
+import {
+  assertLoginIdAvailable,
+  registerLoginId,
+} from "../utils/loginIdRegistry";
 import { logAudit, AuditAction } from "../utils/auditLogger";
 
 export interface CreateTeacherRequest {
@@ -166,36 +170,32 @@ export const createTeacher = onCall<CreateTeacherRequest>(
         "Trade and joining year are required to generate the teacher Login ID (TRADE@JOINING_YEAR).",
       );
     }
-    {
-      const byLoginSnap = await adminDb
-        .collection("users")
-        .where("loginId", "==", teacherLoginId)
-        .limit(1)
-        .get();
-      const sameTradeSnap = await adminDb
-        .collection("teachers")
-        .where("tradeId", "==", canonicalTradeId)
-        .get();
-      const duplicateTeacher = sameTradeSnap.docs.some((doc) => {
-        const d = (doc.data() || {}) as Record<string, unknown>;
-        if (d.loginId && String(d.loginId).toUpperCase() === teacherLoginId) return true;
-        let existingYear =
-          d.joiningYear != null ? Number(d.joiningYear) : null;
-        if (
-          !Number.isInteger(existingYear) &&
-          d.joiningDate &&
-          /^\d{4}-\d{2}-\d{2}$/.test(String(d.joiningDate).trim())
-        ) {
-          existingYear = Number(String(d.joiningDate).trim().slice(0, 4));
-        }
-        return existingYear === joiningYear;
-      });
-      if (!byLoginSnap.empty || duplicateTeacher) {
-        throw new HttpsError(
-          "already-exists",
-          `A teacher account with Login ID ${teacherLoginId} already exists.`,
-        );
+    // Check loginId uniqueness in login_id_registry
+    await assertLoginIdAvailable(teacherLoginId);
+    // Also check existing teachers collection for same trade + joining year (legacy)
+    const sameTradeSnap = await adminDb
+      .collection("teachers")
+      .where("tradeId", "==", canonicalTradeId)
+      .get();
+    const duplicateTeacher = sameTradeSnap.docs.some((doc) => {
+      const d = (doc.data() || {}) as Record<string, unknown>;
+      if (d.loginId && String(d.loginId).toUpperCase() === teacherLoginId) return true;
+      let existingYear =
+        d.joiningYear != null ? Number(d.joiningYear) : null;
+      if (
+        !Number.isInteger(existingYear) &&
+        d.joiningDate &&
+        /^\d{4}-\d{2}-\d{2}$/.test(String(d.joiningDate).trim())
+      ) {
+        existingYear = Number(String(d.joiningDate).trim().slice(0, 4));
       }
+      return existingYear === joiningYear;
+    });
+    if (duplicateTeacher) {
+      throw new HttpsError(
+        "already-exists",
+        `A teacher account with Login ID ${teacherLoginId} already exists.`,
+      );
     }
 
     // Phase 7 Correction (mirror parity): the email is entered manually by
@@ -233,13 +233,24 @@ export const createTeacher = onCall<CreateTeacherRequest>(
         "Username must be 3-32 characters using lowercase letters, numbers, dot, underscore or hyphen.",
       );
     }
-    const usernameSnapshot = await adminDb
-      .collection("users")
-      .where("username", "==", normalizedUsername)
-      .limit(5)
-      .get();
-    if (!usernameSnapshot.empty) {
-      throw new HttpsError("already-exists", `Username "${normalizedUsername}" is already taken.`);
+    // Check username uniqueness across all role-specific collections
+    let usernameTaken = false;
+    for (const collection of ["admins", "principals", "teachers", "students"]) {
+      const snap = await adminDb
+        .collection(collection)
+        .where("username", "==", normalizedUsername)
+        .limit(1)
+        .get();
+      if (!snap.empty) {
+        usernameTaken = true;
+        break;
+      }
+    }
+    if (usernameTaken) {
+      throw new HttpsError(
+        "already-exists",
+        `Username "${normalizedUsername}" is already taken.`,
+      );
     }
     const optionalFields: Record<string, string> = {};
     const joiningDateValue = validateDateField(joiningDate, "Joining date");
@@ -309,24 +320,23 @@ export const createTeacher = onCall<CreateTeacherRequest>(
         tradeId: canonicalTradeId || (tradeId ? tradeId.trim() : ""),
         batchId: batchId ? batchId.trim() : "",
         status: userStatus,
+        role: "TEACHER",
         ...optionalFields,
         createdAt: now,
         updatedAt: now,
       });
 
-      batch.create(adminDb.collection("users").doc(teacherId), {
-        uid: teacherId,
-        name: normalizedName,
-        username: normalizedUsername,
-        loginId: teacherLoginId,
-        email: normalizedEmail,
-        role: "TEACHER",
-        status: userStatus,
-        ...(optionalFields.phone ? { phone: optionalFields.phone } : {}),
-        ...(optionalFields.address ? { address: optionalFields.address } : {}),
-        createdAt: now,
-        updatedAt: now,
-      });
+      // Register the teacher's loginId in login_id_registry
+      batch.create(
+        adminDb.collection("login_id_registry").doc(teacherLoginId),
+        {
+          uid: teacherId,
+          role: "TEACHER",
+          email: normalizedEmail,
+          createdAt: now,
+          updatedAt: now,
+        },
+      );
 
       await batch.commit();
     } catch (err) {

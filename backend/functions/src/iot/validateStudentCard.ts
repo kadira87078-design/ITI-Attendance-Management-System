@@ -54,8 +54,7 @@ export const validateStudentCard = onCall<ValidateStudentCardRequest>(
     // 3. Find the student owning this card.
     // ------------------------------------------------------------------
     const studentsSnapshot = await adminDb
-      .collection("users")
-      .where("role", "==", "STUDENT")
+      .collection("students")
       .where("cardId", "==", normalizedCardUid)
       .limit(1)
       .get();

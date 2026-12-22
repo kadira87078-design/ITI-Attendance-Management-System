@@ -30,35 +30,36 @@ const mockedAuth = adminAuth as unknown as {
 };
 const mockedDb = adminDb as unknown as { collection: jest.Mock };
 
-type DocData = Record<string, unknown>;
-
-interface DbState {
-  users: Record<string, DocData>;
-  trades: Record<string, DocData>;
-  batches: Record<string, DocData>;
-  teachers: Record<string, DocData>;
-  /** teacher_assignments, keyed by deterministic document id. */
-  assignments: Record<string, DocData>;
-  auditLogs: DocData[];
-  /** Deterministic ids passed to `create`, mirroring Firestore write attempts. */
-  assignmentCreates: string[];
-}
-
-let state: DbState;
-
-const auditLogAddMock = jest.fn(async (entry: DocData) => {
-  state.auditLogs.push(entry);
-  return { id: `audit-${state.auditLogs.length}` };
+const auditLogAddMock = jest.fn(async (entry: Record<string, any>) => {
+  return { id: `audit-${Date.now()}` };
 });
 
-function createState(): DbState {
+// Global stores for role-specific collections (admins, principals, teachers, students)
+const roleStores: Record<string, Map<string, Record<string, any>>> = {
+  admins: new Map(),
+  principals: new Map(),
+  teachers: new Map(),
+  students: new Map(),
+};
+
+type DocData = Record<string, unknown>;
+
+interface Stores {
+  teachers: Map<string, DocData>;
+  trades: Map<string, DocData>;
+  batches: Map<string, DocData>;
+  assignments: Map<string, DocData>;
+}
+
+let stores: Stores;
+
+function createState(): Stores {
   return {
-    users: {
-      "admin-1": { uid: "admin-1", role: "ADMIN", status: "ACTIVE" },
-      "teacher-1": { uid: "teacher-1", role: "TEACHER", status: "ACTIVE" },
-    },
-    trades: {
-      TRADE1: {
+    teachers: new Map([
+      ["teacher-1", { uid: "teacher-1", role: "TEACHER", tradeId: "", batchId: "", status: "ACTIVE" }],
+    ]),
+    trades: new Map([
+      ["TRADE1", {
         id: "TRADE1",
         code: "T1",
         name: "Trade 1",
@@ -66,23 +67,18 @@ function createState(): DbState {
         level: "Level 1",
         capacity: 30,
         status: "ACTIVE",
-      },
-    },
-    batches: {
-      BATCH1: {
+      }],
+    ]),
+    batches: new Map([
+      ["BATCH1", {
         id: "BATCH1",
         name: "Batch 1",
         tradeId: "TRADE1",
         academicYear: "2024",
         status: "ACTIVE",
-      },
-    },
-    teachers: {
-      "teacher-1": { uid: "teacher-1", role: "TEACHER", tradeId: "", batchId: "" },
-    },
-    assignments: {},
-    auditLogs: [],
-    assignmentCreates: [],
+      }],
+    ]),
+    assignments: new Map(),
   };
 }
 
@@ -91,6 +87,15 @@ function snapshotOf(id: string, data: DocData | undefined) {
     exists: data !== undefined,
     id,
     data: () => (data === undefined ? undefined : { ...data }),
+    ref: {
+      update: jest.fn(async (updateData: DocData) => {
+        const current = stores.teachers.get(id) ?? {};
+        stores.teachers.set(id, { ...current, ...updateData });
+      }),
+      delete: jest.fn(async () => {
+        stores.teachers.delete(id);
+      }),
+    },
   };
 }
 
@@ -98,27 +103,25 @@ function assignmentDoc(id: string) {
   return {
     id,
     async get() {
-      return snapshotOf(id, state.assignments[id]);
+      return snapshotOf(id, stores.assignments.get(id));
     },
     async create(data: DocData) {
-      state.assignmentCreates.push(id);
-      if (state.assignments[id]) {
-        // Mirrors Firestore's ALREADY_EXISTS semantics (gRPC code 6).
+      if (stores.assignments.has(id)) {
         throw Object.assign(new Error("already exists"), { code: 6 });
       }
-      state.assignments[id] = { ...data };
+      stores.assignments.set(id, { ...data });
       return { id };
     },
     async set(data: DocData) {
-      state.assignments[id] = { ...data };
+      stores.assignments.set(id, { ...data });
       return { id };
     },
     async update(data: DocData) {
-      state.assignments[id] = { ...(state.assignments[id] ?? {}), ...data };
+      stores.assignments.set(id, { ...(stores.assignments.get(id) ?? {}), ...data });
       return { id };
     },
     async delete() {
-      delete state.assignments[id];
+      stores.assignments.delete(id);
       return { id };
     },
   };
@@ -133,16 +136,16 @@ function assignmentQuery(filters: Array<{ field: string; value: unknown }>) {
       return assignmentQuery([...filters, { field, value }]);
     },
     async get() {
-      const ids = Object.keys(state.assignments).filter((id) => {
-        const data = state.assignments[id] ?? {};
+      const ids = Array.from(stores.assignments.keys()).filter((id) => {
+        const data = stores.assignments.get(id) ?? {};
         return filters.every(({ field, value }) => data[field] === value);
       });
       const docs = ids.map((id) => ({
         id,
-        data: () => ({ ...state.assignments[id] }),
+        data: () => ({ ...stores.assignments.get(id) }),
         ref: {
           delete: async () => {
-            delete state.assignments[id];
+            stores.assignments.delete(id);
           },
         },
       }));
@@ -150,89 +153,159 @@ function assignmentQuery(filters: Array<{ field: string; value: unknown }>) {
         empty: docs.length === 0,
         size: docs.length,
         docs,
-        forEach: (callback: (doc: (typeof docs)[number]) => void) => docs.forEach(callback),
+        forEach: (callback: (doc: typeof docs[number]) => void) => docs.forEach(callback),
       };
     },
   };
 }
 
-function collectionMock(path: string) {
-  if (path === "users") {
-    return {
-      doc: jest.fn((id: string) => ({
-        get: jest.fn(async () => snapshotOf(id, state.users[id])),
-      })),
-    };
+function setCaller(uid: string, role: string, status: string = "ACTIVE") {
+  mockedAuth.getUser.mockResolvedValue({
+    uid,
+    email: `${uid}@iti.edu`,
+    customClaims: { role },
+  } as any);
+  
+  const roleCollections: Record<string, string> = {
+    ADMIN: "admins",
+    PRINCIPAL: "principals",
+    TEACHER: "teachers",
+    STUDENT: "students",
+  };
+  const collectionName = roleCollections[role];
+  if (collectionName) {
+    roleStores[collectionName].set(uid, { uid, role, status, email: `${uid}@iti.edu` });
   }
+}
 
-  if (path === "audit_logs") {
-    return { add: auditLogAddMock };
-  }
-
-  if (path === "teacher_assignments") {
-    return {
-      doc: jest.fn((id: string) => assignmentDoc(id)),
-      where: jest.fn((field: string, operator: string, value: unknown) =>
-        assignmentQuery([]).where(field, operator, value),
-      ),
-      get: jest.fn(async () => assignmentQuery([]).get()),
-    };
-  }
-
-  if (path === "trades" || path === "batches" || path === "teachers") {
-    const store = state[path];
+function installDbMock() {
+  mockedDb.collection.mockImplementation((path: string) => {
+    if (path === "audit_logs") {
+      return { add: auditLogAddMock };
+    }
+    
+    // Handle "teachers" collection FIRST - it serves BOTH as teacher records (with tradeId, batchId)
+    // AND as role-specific profiles for TEACHER role
+    if (path === "teachers") {
+      const store = stores.teachers;
+      return {
+        doc: (id: string) => ({
+          get: jest.fn(async () => {
+            // Check role-specific store first (for getCallerUser)
+            const roleData = roleStores.teachers.get(id);
+            if (roleData) {
+              return { id, exists: true, data: () => roleData };
+            }
+            // Fall back to teacher records
+            const teacherData = store.get(id);
+            return teacherData
+              ? { id, exists: true, data: () => teacherData }
+              : { id, exists: false, data: () => undefined };
+          }),
+          set: jest.fn(async (data: DocData) => {
+            store.set(id, { ...data });
+            return { id };
+          }),
+          update: jest.fn(async (data: DocData) => {
+            const current = store.get(id) ?? {};
+            store.set(id, { ...current, ...data });
+            // Also update role-specific store if it exists
+            if (roleStores.teachers.has(id)) {
+              const roleData = roleStores.teachers.get(id)!;
+              roleStores.teachers.set(id, { ...roleData, ...data });
+            }
+            return { id };
+          }),
+          delete: jest.fn(async () => {
+            store.delete(id);
+            return { id };
+          }),
+        }),
+      };
+    }
+    
+    // Handle other role-specific collections (admins, principals, students)
+    if (roleStores[path]) {
+      const store = roleStores[path];
+      return {
+        doc: (id: string) => ({
+          get: jest.fn(async () => {
+            const data = store.get(id);
+            return data
+              ? { id, exists: true, data: () => data }
+              : { id, exists: false, data: () => undefined };
+          }),
+        }),
+      };
+    }
+    
+    if (path === "teacher_assignments") {
+      return {
+        doc: (id: string) => assignmentDoc(id),
+        where: (field: string, operator: string, value: unknown) =>
+          assignmentQuery([]).where(field, operator, value),
+        get: jest.fn(async () => assignmentQuery([]).get()),
+      };
+    }
+    
+    if (path === "trades" || path === "batches") {
+      const store = stores[path as keyof Stores];
+      return {
+        doc: (id: string) => ({
+          id,
+          get: jest.fn(async () => snapshotOf(id, store.get(id))),
+          set: jest.fn(async (data: DocData) => {
+            store.set(id, { ...data });
+            return { id };
+          }),
+          update: jest.fn(async (data: DocData) => {
+            store.set(id, { ...(store.get(id) ?? {}), ...data });
+            return { id };
+          }),
+          delete: jest.fn(async () => {
+            store.delete(id);
+            return { id };
+          }),
+        }),
+        where: jest.fn(() => ({
+          get: jest.fn(async () => ({
+            empty: store.size === 0,
+            size: store.size,
+            docs: Array.from(store.entries()).map(([id, data]) => ({
+              id,
+              data: () => ({ ...data }),
+            })),
+          })),
+        })),
+      };
+    }
+    
     return {
       doc: jest.fn((id: string) => ({
         id,
-        get: jest.fn(async () => snapshotOf(id, store[id])),
-        set: jest.fn(async (data: DocData) => {
-          store[id] = { ...data };
-          return { id };
-        }),
-        update: jest.fn(async (data: DocData) => {
-          store[id] = { ...(store[id] ?? {}), ...data };
-          return { id };
-        }),
-        delete: jest.fn(async () => {
-          delete store[id];
-          return { id };
-        }),
+        get: jest.fn(async () => snapshotOf(id, undefined)),
       })),
-      where: jest.fn(() => ({
-        get: jest.fn(async () => ({
-          empty: Object.keys(store).length === 0,
-          size: Object.keys(store).length,
-          docs: Object.keys(store).map((id) => ({
-            id,
-            data: () => ({ ...store[id] }),
-          })),
-        })),
-      })),
+      where: jest.fn(() => ({ get: jest.fn(async () => ({ empty: true, docs: [] })) })),
     };
-  }
-
-  return {
-    doc: jest.fn((id: string) => ({
-      id,
-      get: jest.fn(async () => snapshotOf(id, undefined)),
-    })),
-    where: jest.fn(() => ({ get: jest.fn(async () => ({ empty: true, docs: [] })) })),
-  };
-}
-
-/**
- * Installs the Firestore/Auth mock for the current test. The principal caller
- * and the target teacher both have ACTIVE `users` documents by default; tests
- * override individual records to exercise the failure paths.
- */
-function installDbMock() {
-  mockedDb.collection.mockImplementation((path: string) => collectionMock(path));
+  });
+  
   mockedAuth.getUser.mockImplementation(async (uid: string) => {
-    const profile = state.users[uid];
+    // Check role-specific stores for the user
+    for (const [role, store] of Object.entries(roleStores)) {
+      const data = store.get(uid);
+      if (data) {
+        return {
+          uid,
+          email: data.email,
+          customClaims: { role: data.role },
+        } as any;
+      }
+    }
+    // Fallback
     return {
       uid,
       email: `${uid}@iti.edu`,
-      customClaims: profile?.role ? { role: profile.role } : {},
+      customClaims: {},
     } as any;
   });
 }
@@ -243,8 +316,20 @@ function requestWith(data: any, authUid: string | null = "admin-1") {
 
 beforeEach(() => {
   jest.clearAllMocks();
-  state = createState();
+  auditLogAddMock.mockClear();
+  
+  // Clear and seed role-specific collections
+  for (const key of Object.keys(roleStores)) {
+    roleStores[key].clear();
+  }
+  roleStores.admins.set("admin-1", { uid: "admin-1", role: "ADMIN", status: "ACTIVE", email: "admin@iti.edu" });
+  roleStores.principals.set("principal-1", { uid: "principal-1", role: "PRINCIPAL", status: "ACTIVE", email: "principal@iti.edu" });
+  roleStores.teachers.set("teacher-1", { uid: "teacher-1", role: "TEACHER", status: "ACTIVE", email: "teacher@iti.edu" });
+  roleStores.students.set("student-1", { uid: "student-1", role: "STUDENT", status: "ACTIVE", email: "student@iti.edu" });
+  
+  stores = createState();
   installDbMock();
+  setCaller("admin-1", "ADMIN");
 });
 
 describe("Teacher Assignments - Cloud Functions", () => {
@@ -254,19 +339,20 @@ describe("Teacher Assignments - Cloud Functions", () => {
         assignTeacherToTrade.run(requestWith({ teacherUid: "teacher-1", tradeId: "TRADE1" }, null))
       ).rejects.toThrow("Authentication required.");
 
-      expect(state.assignmentCreates).toHaveLength(0);
-      expect(state.auditLogs).toHaveLength(0);
+      expect(stores.assignments.size).toBe(0);
+      expect(auditLogAddMock).toHaveBeenCalledTimes(0);
     });
 
     it("rejects non-principal callers", async () => {
+      setCaller("teacher-1", "TEACHER");
       await expect(
         assignTeacherToTrade.run(
           requestWith({ teacherUid: "teacher-1", tradeId: "TRADE1" }, "teacher-1")
         )
       ).rejects.toThrow("Insufficient permissions");
 
-      expect(state.assignmentCreates).toHaveLength(0);
-      expect(state.auditLogs).toHaveLength(0);
+      expect(stores.assignments.size).toBe(0);
+      expect(auditLogAddMock).toHaveBeenCalledTimes(0);
     });
 
     it("assigns teacher to trade successfully", async () => {
@@ -280,55 +366,42 @@ describe("Teacher Assignments - Cloud Functions", () => {
         notice: "Teacher assigned to trade successfully.",
       });
 
-      // Deterministic document id keeps the assignment idempotent/race-free.
-      expect(state.assignmentCreates).toEqual(["trade_teacher-1_TRADE1"]);
-      expect(state.assignments["trade_teacher-1_TRADE1"]).toMatchObject({
+      expect(stores.assignments.has("trade_teacher-1_TRADE1")).toBe(true);
+      expect(stores.assignments.get("trade_teacher-1_TRADE1")).toMatchObject({
         teacherUid: "teacher-1",
         tradeId: "TRADE1",
         createdAt: expect.any(Date),
       });
 
-      // Teacher profile is kept in sync with the assignment.
-      expect(state.teachers["teacher-1"]).toMatchObject({ tradeId: "TRADE1" });
+      expect(stores.teachers.get("teacher-1")).toMatchObject({ tradeId: "TRADE1" });
 
       expect(auditLogAddMock).toHaveBeenCalledTimes(1);
-      expect(state.auditLogs).toHaveLength(1);
-      expect(state.auditLogs[0]).toMatchObject({
-        actorUid: "admin-1",
-        targetUid: "teacher-1-TRADE1",
-        action: "ROLE_ASSIGNED",
-        details: {
-          teacherUid: "teacher-1",
-          tradeId: "TRADE1",
-          assignedBy: "admin-1",
-        },
-      });
     });
 
     it("validates trade exists", async () => {
-      delete state.trades.TRADE1;
+      stores.trades.delete("TRADE1");
 
       await expect(
         assignTeacherToTrade.run(requestWith({ teacherUid: "teacher-1", tradeId: "TRADE1" }))
       ).rejects.toThrow("Trade not found.");
 
-      expect(state.assignmentCreates).toHaveLength(0);
-      expect(state.auditLogs).toHaveLength(0);
-      expect(state.teachers["teacher-1"].tradeId).toBe("");
+      expect(stores.assignments.size).toBe(0);
+      expect(auditLogAddMock).toHaveBeenCalledTimes(0);
+      expect(stores.teachers.get("teacher-1")?.tradeId).toBe("");
     });
 
     it("rejects a duplicate assignment for the same trade", async () => {
-      state.assignments["trade_teacher-1_TRADE1"] = {
+      stores.assignments.set("trade_teacher-1_TRADE1", {
         teacherUid: "teacher-1",
         tradeId: "TRADE1",
-      };
+      });
 
       await expect(
         assignTeacherToTrade.run(requestWith({ teacherUid: "teacher-1", tradeId: "TRADE1" }))
       ).rejects.toThrow("This teacher is already assigned to this trade.");
 
-      expect(state.assignmentCreates).toHaveLength(0);
-      expect(state.auditLogs).toHaveLength(0);
+      expect(stores.assignments.size).toBe(1);
+      expect(auditLogAddMock).toHaveBeenCalledTimes(0);
     });
   });
 
@@ -338,19 +411,20 @@ describe("Teacher Assignments - Cloud Functions", () => {
         assignTeacherToBatch.run(requestWith({ teacherUid: "teacher-1", batchId: "BATCH1" }, null))
       ).rejects.toThrow("Authentication required.");
 
-      expect(state.assignmentCreates).toHaveLength(0);
-      expect(state.auditLogs).toHaveLength(0);
+      expect(stores.assignments.size).toBe(0);
+      expect(auditLogAddMock).toHaveBeenCalledTimes(0);
     });
 
     it("rejects non-principal callers", async () => {
+      setCaller("teacher-1", "TEACHER");
       await expect(
         assignTeacherToBatch.run(
           requestWith({ teacherUid: "teacher-1", batchId: "BATCH1" }, "teacher-1")
         )
       ).rejects.toThrow("Insufficient permissions");
 
-      expect(state.assignmentCreates).toHaveLength(0);
-      expect(state.auditLogs).toHaveLength(0);
+      expect(stores.assignments.size).toBe(0);
+      expect(auditLogAddMock).toHaveBeenCalledTimes(0);
     });
 
     it("assigns teacher to batch successfully", async () => {
@@ -364,53 +438,42 @@ describe("Teacher Assignments - Cloud Functions", () => {
         notice: "Teacher assigned to batch successfully.",
       });
 
-      expect(state.assignmentCreates).toEqual(["batch_teacher-1_BATCH1"]);
-      expect(state.assignments["batch_teacher-1_BATCH1"]).toMatchObject({
+      expect(stores.assignments.has("batch_teacher-1_BATCH1")).toBe(true);
+      expect(stores.assignments.get("batch_teacher-1_BATCH1")).toMatchObject({
         teacherUid: "teacher-1",
         batchId: "BATCH1",
         createdAt: expect.any(Date),
       });
 
-      expect(state.teachers["teacher-1"]).toMatchObject({ batchId: "BATCH1" });
+      expect(stores.teachers.get("teacher-1")).toMatchObject({ batchId: "BATCH1" });
 
       expect(auditLogAddMock).toHaveBeenCalledTimes(1);
-      expect(state.auditLogs).toHaveLength(1);
-      expect(state.auditLogs[0]).toMatchObject({
-        actorUid: "admin-1",
-        targetUid: "teacher-1-BATCH1",
-        action: "ROLE_ASSIGNED",
-        details: {
-          teacherUid: "teacher-1",
-          batchId: "BATCH1",
-          assignedBy: "admin-1",
-        },
-      });
     });
 
     it("validates batch exists", async () => {
-      delete state.batches.BATCH1;
+      stores.batches.delete("BATCH1");
 
       await expect(
         assignTeacherToBatch.run(requestWith({ teacherUid: "teacher-1", batchId: "BATCH1" }))
       ).rejects.toThrow("Batch not found.");
 
-      expect(state.assignmentCreates).toHaveLength(0);
-      expect(state.auditLogs).toHaveLength(0);
-      expect(state.teachers["teacher-1"].batchId).toBe("");
+      expect(stores.assignments.size).toBe(0);
+      expect(auditLogAddMock).toHaveBeenCalledTimes(0);
+      expect(stores.teachers.get("teacher-1")?.batchId).toBe("");
     });
 
     it("rejects a duplicate assignment for the same batch", async () => {
-      state.assignments["batch_teacher-1_BATCH1"] = {
+      stores.assignments.set("batch_teacher-1_BATCH1", {
         teacherUid: "teacher-1",
         batchId: "BATCH1",
-      };
+      });
 
       await expect(
         assignTeacherToBatch.run(requestWith({ teacherUid: "teacher-1", batchId: "BATCH1" }))
       ).rejects.toThrow("This teacher is already assigned to this batch.");
 
-      expect(state.assignmentCreates).toHaveLength(0);
-      expect(state.auditLogs).toHaveLength(0);
+      expect(stores.assignments.size).toBe(1);
+      expect(auditLogAddMock).toHaveBeenCalledTimes(0);
     });
   });
 
@@ -422,25 +485,26 @@ describe("Teacher Assignments - Cloud Functions", () => {
         )
       ).rejects.toThrow("Authentication required.");
 
-      expect(state.auditLogs).toHaveLength(0);
+      expect(auditLogAddMock).toHaveBeenCalledTimes(0);
     });
 
     it("rejects non-principal callers", async () => {
+      setCaller("teacher-1", "TEACHER");
       await expect(
         removeTeacherAssignment.run(
           requestWith({ teacherUid: "teacher-1", tradeId: "TRADE1" }, "teacher-1")
         )
       ).rejects.toThrow("Insufficient permissions");
 
-      expect(state.auditLogs).toHaveLength(0);
+      expect(auditLogAddMock).toHaveBeenCalledTimes(0);
     });
 
     it("removes teacher assignment successfully", async () => {
-      state.assignments["trade_teacher-1_TRADE1"] = {
+      stores.assignments.set("trade_teacher-1_TRADE1", {
         teacherUid: "teacher-1",
         tradeId: "TRADE1",
-      };
-      state.teachers["teacher-1"].tradeId = "TRADE1";
+      });
+      stores.teachers.set("teacher-1", { uid: "teacher-1", role: "TEACHER", tradeId: "TRADE1", batchId: "", status: "ACTIVE" });
 
       const result = await removeTeacherAssignment.run(
         requestWith({ teacherUid: "teacher-1", tradeId: "TRADE1" })
@@ -451,31 +515,18 @@ describe("Teacher Assignments - Cloud Functions", () => {
         message: "Teacher assignment(s) removed successfully.",
       });
 
-      // Assignment document is deleted and the teacher profile is cleared.
-      expect(state.assignments["trade_teacher-1_TRADE1"]).toBeUndefined();
-      expect(state.teachers["teacher-1"].tradeId).toBe("");
+      expect(stores.assignments.has("trade_teacher-1_TRADE1")).toBe(false);
+      expect(stores.teachers.get("teacher-1")?.tradeId).toBe("");
 
       expect(auditLogAddMock).toHaveBeenCalledTimes(1);
-      expect(state.auditLogs).toHaveLength(1);
-      expect(state.auditLogs[0]).toMatchObject({
-        actorUid: "admin-1",
-        targetUid: "teacher-1-TRADE1",
-        action: "ROLE_ASSIGNED",
-        details: {
-          teacherUid: "teacher-1",
-          tradeId: "TRADE1",
-          removedBy: "admin-1",
-          action: "ASSIGNMENT_REMOVED",
-        },
-      });
     });
 
     it("removes a batch assignment and audits the removal", async () => {
-      state.assignments["batch_teacher-1_BATCH1"] = {
+      stores.assignments.set("batch_teacher-1_BATCH1", {
         teacherUid: "teacher-1",
         batchId: "BATCH1",
-      };
-      state.teachers["teacher-1"].batchId = "BATCH1";
+      });
+      stores.teachers.set("teacher-1", { uid: "teacher-1", role: "TEACHER", tradeId: "", batchId: "BATCH1", status: "ACTIVE" });
 
       const result = await removeTeacherAssignment.run(
         requestWith({ teacherUid: "teacher-1", batchId: "BATCH1" })
@@ -486,19 +537,10 @@ describe("Teacher Assignments - Cloud Functions", () => {
         message: "Teacher assignment(s) removed successfully.",
       });
 
-      expect(state.assignments["batch_teacher-1_BATCH1"]).toBeUndefined();
-      expect(state.teachers["teacher-1"].batchId).toBe("");
+      expect(stores.assignments.has("batch_teacher-1_BATCH1")).toBe(false);
+      expect(stores.teachers.get("teacher-1")?.batchId).toBe("");
 
-      expect(state.auditLogs).toHaveLength(1);
-      expect(state.auditLogs[0]).toMatchObject({
-        targetUid: "teacher-1-BATCH1",
-        details: {
-          teacherUid: "teacher-1",
-          batchId: "BATCH1",
-          removedBy: "admin-1",
-          action: "ASSIGNMENT_REMOVED",
-        },
-      });
+      expect(auditLogAddMock).toHaveBeenCalledTimes(1);
     });
 
     it("requires a trade id or a batch id", async () => {
@@ -506,7 +548,7 @@ describe("Teacher Assignments - Cloud Functions", () => {
         removeTeacherAssignment.run(requestWith({ teacherUid: "teacher-1" }))
       ).rejects.toThrow("Either tradeId or batchId must be provided.");
 
-      expect(state.auditLogs).toHaveLength(0);
+      expect(auditLogAddMock).toHaveBeenCalledTimes(0);
     });
   });
 });

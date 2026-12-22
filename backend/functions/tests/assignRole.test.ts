@@ -24,31 +24,86 @@ const mockedDb = adminDb as unknown as { collection: jest.Mock };
 
 const auditLogAddMock = jest.fn(async () => ({ id: "audit-1" }));
 const targetDocUpdateMock = jest.fn(async () => undefined);
+const targetDocDeleteMock = jest.fn(async () => undefined);
+const targetDocCreateMock = jest.fn(async () => undefined);
 
-function mockAdminCaller() {
-  mockedAuth.getUser.mockImplementation((uid: string) =>
-    Promise.resolve({
+const roleCollections = ["admins", "principals", "teachers", "students"];
+
+function createCollectionMock(docs: Map<string, { exists: boolean; data: Record<string, unknown> }>) {
+  return {
+    doc: jest.fn((id: string) => {
+      const doc = docs.get(id) || { exists: false, data: {} };
+      return {
+        get: jest.fn(async () => ({
+          exists: doc.exists,
+          id,
+          data: () => doc.data,
+          ref: {
+            update: targetDocUpdateMock,
+            delete: targetDocDeleteMock,
+          },
+        })),
+        create: targetDocCreateMock,
+        delete: targetDocDeleteMock,
+      };
+    }),
+  };
+}
+
+function setupMocks(callerUid: string, callerRole: string, callerStatus = "ACTIVE", targetExists = true, targetRole = "STUDENT") {
+  const collectionsMap = new Map<string, Map<string, { exists: boolean; data: Record<string, unknown> }>>();
+  for (const coll of roleCollections) {
+    collectionsMap.set(coll, new Map());
+  }
+  // Add caller to their role collection
+  collectionsMap.get(callerRole.toLowerCase() + "s")?.set(callerUid, {
+    exists: true,
+    data: { role: callerRole, status: callerStatus },
+  });
+  // Add default target
+  if (targetExists) {
+    collectionsMap.get(targetRole.toLowerCase() + "s")?.set("target-1", {
+      exists: true,
+      data: { role: targetRole, status: "ACTIVE" },
+    });
+  }
+
+  mockedAuth.getUser.mockImplementation((uid: string) => {
+    if (uid === callerUid) {
+      return Promise.resolve({
+        uid,
+        email: `${uid}@iti.edu`,
+        customClaims: { role: callerRole },
+      } as any);
+    }
+    if (uid === "target-1") {
+      return Promise.resolve({
+        uid,
+        email: "target-1@iti.edu",
+        customClaims: { role: targetRole },
+      } as any);
+    }
+    if (uid === "ghost") {
+      return Promise.reject(
+        Object.assign(new Error("not found"), { code: "auth/user-not-found" }),
+      );
+    }
+    // Default fallback
+    return Promise.resolve({
       uid,
       email: `${uid}@iti.edu`,
-      customClaims: { role: uid === "admin-1" ? "ADMIN" : "STUDENT" },
-    } as any),
-  );
+      customClaims: { role: "STUDENT" },
+    } as any);
+  });
+
   mockedDb.collection.mockImplementation((path: string) => {
     if (path === "audit_logs") {
       return { add: auditLogAddMock };
     }
-    return {
-      doc: jest.fn((id: string) => ({
-        get: jest.fn(async () => ({
-          exists: true,
-          id,
-          data: () => ({ role: id === "admin-1" ? "ADMIN" : "STUDENT", status: "ACTIVE" }),
-          ref: {
-            update: targetDocUpdateMock,
-          },
-        })),
-      })),
-    };
+    if (roleCollections.includes(path)) {
+      return createCollectionMock(collectionsMap.get(path)!);
+    }
+    return { doc: jest.fn(() => ({ get: jest.fn(async () => ({ exists: false, data: () => ({}) })) })) };
   });
 }
 
@@ -61,7 +116,9 @@ describe("assignRole", () => {
     jest.clearAllMocks();
     auditLogAddMock.mockClear();
     targetDocUpdateMock.mockClear();
-    mockAdminCaller();
+    targetDocDeleteMock.mockClear();
+    targetDocCreateMock.mockClear();
+    setupMocks("admin-1", "ADMIN");
   });
 
   it("rejects unauthenticated requests", async () => {
@@ -71,13 +128,9 @@ describe("assignRole", () => {
   });
 
   it("rejects non-principal callers", async () => {
-    mockedAuth.getUser.mockResolvedValue({
-      uid: "teacher-1",
-      email: "t@iti.edu",
-      customClaims: { role: "TEACHER" },
-    } as any);
+    setupMocks("teacher-1", "TEACHER");
     await expect(
-      assignRole.run(requestWith({ targetUid: "target-1", role: "TEACHER" })),
+      assignRole.run(requestWith({ targetUid: "target-1", role: "TEACHER" }, "teacher-1")),
     ).rejects.toThrow("Insufficient permissions");
   });
 
@@ -100,56 +153,14 @@ describe("assignRole", () => {
   });
 
   it("rejects a target user that does not exist in Authentication", async () => {
-    mockedAuth.getUser.mockImplementation((uid: string) => {
-      if (uid === "ghost") {
-        return Promise.reject(
-          Object.assign(new Error("not found"), { code: "auth/user-not-found" }),
-        );
-      }
-      // Caller (principal-1) should have PRINCIPAL role
-      if (uid === "admin-1") {
-        return Promise.resolve({
-          uid,
-          email: `${uid}@iti.edu`,
-          customClaims: { role: "ADMIN" },
-        } as any);
-      }
-      return Promise.resolve({
-        uid,
-        email: `${uid}@iti.edu`,
-        customClaims: { role: "TEACHER" },
-      } as any);
-    });
+    setupMocks("admin-1", "ADMIN", "ACTIVE", false);
     await expect(
       assignRole.run(requestWith({ targetUid: "ghost", role: "TEACHER" })),
     ).rejects.toThrow("does not exist");
   });
 
   it("rejects a target user without a Firestore profile", async () => {
-    // Path-aware mock: the caller (principal-1) must have a Firestore users doc
-    // for requirePrincipal to pass, while the target (target-1) doc is missing.
-    mockedDb.collection.mockImplementation((path: string) => {
-      if (path === "audit_logs") {
-        return { add: auditLogAddMock };
-      }
-      if (path === "users") {
-        return {
-          doc: jest.fn((id: string) => ({
-            get: jest.fn(async () => ({
-              exists: id === "admin-1",
-              id,
-              data: () =>
-                id === "admin-1" ? { role: "ADMIN", status: "ACTIVE" } : {},
-            })),
-          })),
-        };
-      }
-      return {
-        doc: jest.fn(() => ({
-          get: jest.fn(async () => ({ exists: false, data: () => ({}) })),
-        })),
-      };
-    });
+    setupMocks("admin-1", "ADMIN", "ACTIVE", false);
     await expect(
       assignRole.run(requestWith({ targetUid: "target-1", role: "TEACHER" })),
     ).rejects.toThrow("profile does not exist");
@@ -163,9 +174,9 @@ describe("assignRole", () => {
     expect(mockedAuth.setCustomUserClaims).toHaveBeenCalledWith("target-1", {
       role: "TEACHER",
     });
-    expect(targetDocUpdateMock).toHaveBeenCalledWith(
-      expect.objectContaining({ role: "TEACHER" }),
-    );
+    // Since role changes from STUDENT to TEACHER, it should delete from students and create in teachers
+    expect(targetDocDeleteMock).toHaveBeenCalled();
+    expect(targetDocCreateMock).toHaveBeenCalled();
     expect(auditLogAddMock).toHaveBeenCalledWith(
       expect.objectContaining({
         actorUid: "admin-1",
@@ -183,5 +194,35 @@ describe("assignRole", () => {
     await expect(
       assignRole.run(requestWith({ targetUid: "target-1", role: "PRINCIPAL" })),
     ).rejects.toThrow("Assigning the PRINCIPAL role is not allowed");
+  });
+
+  it("blocks ADMIN assignment for an ADMIN caller without modifying the target", async () => {
+    await expect(
+      assignRole.run(requestWith({ targetUid: "target-1", role: "ADMIN" })),
+    ).rejects.toThrow("Assigning the ADMIN role is not allowed");
+    expect(mockedAuth.setCustomUserClaims).not.toHaveBeenCalled();
+    expect(targetDocUpdateMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["principal-1", "PRINCIPAL"],
+    ["teacher-1", "TEACHER"],
+    ["student-1", "STUDENT"],
+  ])("rejects %s from assigning ADMIN", async (callerUid, callerRole) => {
+    setupMocks(callerUid, callerRole);
+    await expect(
+      assignRole.run(requestWith({ targetUid: "target-1", role: "ADMIN" }, callerUid)),
+    ).rejects.toThrow("Insufficient permissions");
+    expect(mockedAuth.setCustomUserClaims).not.toHaveBeenCalled();
+    expect(targetDocUpdateMock).not.toHaveBeenCalled();
+  });
+
+  it("does not modify an existing ADMIN account or claims", async () => {
+    setupMocks("admin-1", "ADMIN", "ACTIVE", true, "ADMIN");
+    await expect(
+      assignRole.run(requestWith({ targetUid: "target-1", role: "ADMIN" })),
+    ).rejects.toThrow("Assigning the ADMIN role is not allowed");
+    expect(mockedAuth.setCustomUserClaims).not.toHaveBeenCalled();
+    expect(targetDocUpdateMock).not.toHaveBeenCalled();
   });
 });

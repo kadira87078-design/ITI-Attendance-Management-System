@@ -98,7 +98,10 @@ export const submitHolidayRequest = onCall<SubmitHolidayRequestRequest>(async (r
       throw new HttpsError("not-found", "Specified trade does not exist.");
     }
   }
-  const callerDoc = await adminDb.collection("users").doc(caller.uid).get();
+  const callerDoc = await adminDb
+    .collection(caller.role.toLowerCase() + "s")
+    .doc(caller.uid)
+    .get();
   const requesterName =
     (callerDoc.exists && ((callerDoc.data() || {}).name as string)) || caller.email || "";
   const now = new Date();

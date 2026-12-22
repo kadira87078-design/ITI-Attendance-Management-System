@@ -229,12 +229,20 @@ export const updateStudent = onCall<UpdateStudentRequest>(
           "Username must be 3-32 characters using lowercase letters, numbers, dot, underscore or hyphen.",
         );
       }
-      const usernameSnapshot = await adminDb
-        .collection("users")
-        .where("username", "==", normalizedUsername)
-        .limit(5)
-        .get();
-      if (usernameSnapshot.docs.some((d) => d.id !== authUid)) {
+      // Check username uniqueness across all role-specific collections
+      let usernameTaken = false;
+      for (const collection of ["admins", "principals", "teachers", "students"]) {
+        const snap = await adminDb
+          .collection(collection)
+          .where("username", "==", normalizedUsername)
+          .limit(1)
+          .get();
+        if (snap.docs.some((d) => d.id !== authUid)) {
+          usernameTaken = true;
+          break;
+        }
+      }
+      if (usernameTaken) {
         throw new HttpsError("already-exists", `Username "${normalizedUsername}" is already taken.`);
       }
       updateData.username = normalizedUsername;
@@ -278,12 +286,20 @@ export const updateStudent = onCall<UpdateStudentRequest>(
         if (wasDerived) {
           const derived = deriveStudentUsername(finalRoll);
           if (derived !== existingForLogin.username) {
-            const clashSnap = await adminDb
-              .collection("users")
-              .where("username", "==", derived)
-              .limit(1)
-              .get();
-            if (clashSnap.empty || clashSnap.docs[0].id === authUid) {
+            // Check username uniqueness across all role-specific collections
+            let usernameTaken = false;
+            for (const collection of ["admins", "principals", "teachers", "students"]) {
+              const clashSnap = await adminDb
+                .collection(collection)
+                .where("username", "==", derived)
+                .limit(1)
+                .get();
+              if (!clashSnap.empty && clashSnap.docs[0].id !== authUid) {
+                usernameTaken = true;
+                break;
+              }
+            }
+            if (!usernameTaken) {
               updateData.username = derived;
               usersSync.username = derived;
             }
@@ -295,10 +311,7 @@ export const updateStudent = onCall<UpdateStudentRequest>(
     if (Object.keys(usersSync).length > 0) {
       const batch = adminDb.batch();
       batch.update(studentRef, updateData);
-      batch.update(adminDb.collection("users").doc(authUid), {
-        ...usersSync,
-        updatedAt: updateData.updatedAt,
-      });
+      // No "users" collection sync needed - student profile is in "students" collection only
       await batch.commit();
     } else {
       await studentRef.update(updateData);

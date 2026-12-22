@@ -23,6 +23,7 @@ import { adminAuth, adminDb } from "../utils/admin";
 import { resolveStudentDoc, studentAuthUidFromDoc } from "../utils/students";
 import { getCallerUser, requireAdmin } from "../utils/authz";
 import { logAudit, AuditAction } from "../utils/auditLogger";
+import { releaseLoginId } from "../utils/loginIdRegistry";
 
 export interface PermanentDeleteStudentRequest {
   studentUid: string;
@@ -106,21 +107,23 @@ export const permanentDeleteStudent = onCall<PermanentDeleteStudentRequest>(
       .doc(resolvedStudentDoc ? resolvedStudentDoc.id : trimmedUid);
     const studentDoc = resolvedStudentDoc || (await studentRef.get());
     const authUid = studentAuthUidFromDoc(studentDoc, trimmedUid);
-    const userRef = adminDb.collection("users").doc(authUid);
-    const userDoc = await userRef.get();
-    const snapshot =
-      (studentDoc.exists && studentDoc.data()) || (userDoc.exists && userDoc.data()) || {};
+    
+    // Get student data including rollNumber and loginId
+    const studentData = (studentDoc.exists && studentDoc.data()) || {};
+    const rollNumber = studentData.rollNumber as string | undefined;
+    const loginId = studentData.loginId as string | undefined;
 
     const plan = planStudentPermanentDeletion({
       studentExists: studentDoc.exists,
-      userExists: userDoc.exists,
-      rollNumber: (snapshot as Record<string, unknown>).rollNumber as string | undefined,
+      userExists: false, // No "users" collection in new architecture
+      rollNumber,
       expectedRollNumber,
     });
 
     const batch = adminDb.batch();
     if (plan.collectionsToDelete.includes("students")) batch.delete(studentRef);
-    if (plan.collectionsToDelete.includes("users")) batch.delete(userRef);
+    // No "users" collection to delete
+    if (loginId) batch.delete(adminDb.collection("login_id_registry").doc(loginId));
     if (plan.collectionsToDelete.length > 0) await batch.commit();
 
     let authAlreadyGone = false;
@@ -135,8 +138,8 @@ export const permanentDeleteStudent = onCall<PermanentDeleteStudentRequest>(
         details: {
           studentUid: trimmedUid,
           rollNumber: plan.rollNumber,
-          tradeId: (snapshot as Record<string, unknown>).tradeId || "",
-          batchId: (snapshot as Record<string, unknown>).batchId || "",
+          tradeId: studentData.tradeId || "",
+          batchId: studentData.batchId || "",
           partialFailure: "AUTH_DELETE_FAILED",
           deletedBy: caller.uid,
         },
@@ -155,9 +158,9 @@ export const permanentDeleteStudent = onCall<PermanentDeleteStudentRequest>(
       details: {
         studentUid: trimmedUid,
         rollNumber: plan.rollNumber,
-        name: (snapshot as Record<string, unknown>).name || null,
-        tradeId: (snapshot as Record<string, unknown>).tradeId || "",
-        batchId: (snapshot as Record<string, unknown>).batchId || "",
+        name: studentData.name || null,
+        tradeId: studentData.tradeId || "",
+        batchId: studentData.batchId || "",
         authAlreadyGone,
         deletedBy: caller.uid,
       },

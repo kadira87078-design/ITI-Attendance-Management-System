@@ -187,7 +187,11 @@ export const TradeDetailPage = () => {
       render: (row) => <span style={{ fontWeight: 600, color: 'var(--navy)' }}>{row.name}</span>
     },
     { key: 'rollNumber', label: 'Roll number', sortable: true },
-    { key: 'loginId', label: 'LOGIN ID', sortable: true, render: (row) => row.loginId || '—' },
+    // Phase 8: TEACHERS never see student Login IDs in their trade roster
+    // (backend also strips loginId from teacher-facing responses).
+    ...(user?.role === 'teacher'
+      ? []
+      : [{ key: 'loginId', label: 'LOGIN ID', sortable: true, render: (row) => row.loginId || '—' }]),
     {
       key: 'status',
       label: 'Attendance',

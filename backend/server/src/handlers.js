@@ -373,11 +373,13 @@ async function reservePhoneNumber(phone, ownerUid, previousPhone = "") {
 // Self-service profile edit policy (enforced server-side by
 // updateOwnProfile; direct client writes to users/students/teachers are
 // denied in Firestore rules):
-//   - ADMIN / PRINCIPAL: own display name, phone, home address
+//   - ADMIN: own display name, phone, home address, email (Phase 8:
+//     ADMIN self-service email change, Auth-synchronized like admin edits)
+//   - PRINCIPAL: own display name, phone, home address (never email)
 //   - TEACHER: own phone, home address (display name is Administrator-managed)
 //   - STUDENT: nothing (contact details are Administrator-managed)
 const SELF_PROFILE_EDITABLE_FIELDS = {
-  ADMIN: ["name", "phone", "address"],
+  ADMIN: ["name", "phone", "address", "email"],
   PRINCIPAL: ["name", "phone", "address"],
   TEACHER: ["phone", "address"],
   STUDENT: [],
@@ -464,6 +466,21 @@ async function updateOwnProfile(ctx) {
     if (roleDocRef) profileUpdates.address = trimmedAddress;
   }
 
+  // Phase 8: ADMIN self-service email change (only ADMIN's field matrix
+  // includes email). Validated + uniqueness-checked before any write;
+  // synchronized to Firebase Auth after the Firestore commit below with
+  // Firestore rollback on Auth failure, mirroring updateStudent.
+  let pendingSelfEmailChange = null;
+  if (keys.includes("email")) {
+    const normalizedEmail = normalizeEmailInput(data.email);
+    const oldEmail = String(currentUser.email || "").trim();
+    if (normalizedEmail !== oldEmail.toLowerCase()) {
+      await assertEmailAvailable(normalizedEmail, uid);
+      pendingSelfEmailChange = { oldEmail, newEmail: normalizedEmail };
+      updateData.email = normalizedEmail;
+    }
+  }
+
   let nextPhone = null;
   if (keys.includes("phone")) {
     nextPhone = normalizePhoneNumber(data.phone);
@@ -489,6 +506,18 @@ async function updateOwnProfile(ctx) {
       batch.update(roleDocRef, { ...profileUpdates, updatedAt: now });
     }
     await batch.commit();
+    if (pendingSelfEmailChange) {
+      try {
+        await changeAuthEmail(uid, pendingSelfEmailChange.newEmail);
+      } catch (emailErr) {
+        try {
+          await userRef.update({ email: pendingSelfEmailChange.oldEmail, updatedAt: new Date() });
+        } catch (rollbackErr) {
+          console.error("Failed to roll back self email in Firestore after Auth email failure.", rollbackErr);
+        }
+        throw emailErr;
+      }
+    }
   } catch (err) {
     if (reservedPhone) {
       try {
@@ -528,6 +557,7 @@ async function updateOwnProfile(ctx) {
   return {
     uid,
     name: updated.name || "",
+    email: updated.email || "",
     phone: updated.phone || "",
     address: updated.address || "",
     updatedFields: keys,
@@ -1028,11 +1058,10 @@ async function provisionStudent(caller, row, options = {}) {
   let canonicalTradeId = hasTrade ? tradeId.trim().toUpperCase() : "";
   if (checkTradeBatchExists && (hasTrade || hasBatch)) {
     if (hasTrade) {
-      const tradeDoc = await adminDb
-        .collection("trades")
-        .doc(tradeId.trim().toUpperCase())
-        .get();
-      if (!tradeDoc.exists) {
+      // Canonical lowercase first, legacy capital `Trades` fallback so
+      // pre-canonicalization trades remain assignable (no migration).
+      const tradeDoc = await findTradeDocCompat(tradeId.trim().toUpperCase());
+      if (!tradeDoc) {
         throw new HttpError("not-found", "Specified trade does not exist.");
       }
       canonicalTradeId = tradeDoc.id;
@@ -1123,23 +1152,9 @@ async function provisionStudent(caller, row, options = {}) {
       tradeId: canonicalTradeId,
       batchId: hasBatch ? batchId.trim() : "",
       status: userStatus,
+      role: "STUDENT",
       deviceUserId: deviceUserId || null,
       ...studentOptionalFields,
-      createdAt: now,
-      updatedAt: now,
-    });
-
-    batch.create(adminDb.collection("users").doc(userRecord.uid), {
-      uid: userRecord.uid,
-      name: normalizedName,
-      username: normalizedUsername,
-      loginId,
-      email: normalizedEmail,
-      role: "STUDENT",
-      status: userStatus,
-      ...(studentOptionalFields.phone ? { phone: studentOptionalFields.phone } : {}),
-      ...(studentOptionalFields.phoneNormalized ? { phoneNormalized: studentOptionalFields.phoneNormalized } : {}),
-      ...(studentOptionalFields.address ? { address: studentOptionalFields.address } : {}),
       createdAt: now,
       updatedAt: now,
     });
@@ -1384,22 +1399,8 @@ async function provisionTeacher(caller, row, options = {}) {
       tradeId: canonicalTradeId || (tradeId ? trimString(tradeId) : ""),
       batchId: batchId ? batchId.trim() : "",
       status: userStatus,
-      ...teacherOptionalFields,
-      createdAt: now,
-      updatedAt: now,
-    });
-
-    batch.create(adminDb.collection("users").doc(teacherId), {
-      uid: teacherId,
-      name: normalizedName,
-      username: normalizedUsername,
-      loginId: teacherLoginId,
-      email: normalizedEmail,
       role: "TEACHER",
-      status: userStatus,
-      ...(teacherOptionalFields.phone ? { phone: teacherOptionalFields.phone } : {}),
-      ...(teacherOptionalFields.phoneNormalized ? { phoneNormalized: teacherOptionalFields.phoneNormalized } : {}),
-      ...(teacherOptionalFields.address ? { address: teacherOptionalFields.address } : {}),
+      ...teacherOptionalFields,
       createdAt: now,
       updatedAt: now,
     });
@@ -1457,6 +1458,39 @@ async function provisionTeacher(caller, row, options = {}) {
 // Trades
 // ---------------------------------------------------------------------------
 
+// Trade collection compatibility (Phase 2): canonical collection is
+// lowercase `trades` (all writes target it). Historical production
+// records live in capital `Trades`; existence/duplicate checks consult
+// both so existing records are never silently ignored or duplicated.
+// No production data is migrated by these helpers.
+const TRADE_COLLECTIONS = ["trades", "Trades"];
+
+async function findTradeDocCompat(tradeId, db = adminDb) {
+  const id = String(tradeId || "").trim().toUpperCase();
+  if (!id) return null;
+  for (const collectionName of TRADE_COLLECTIONS) {
+    const snap = await db.collection(collectionName).doc(id).get();
+    if (snap.exists) return snap;
+  }
+  return null;
+}
+
+async function tradeCodeExistsCompat(normalizedCode, db = adminDb) {
+  for (const collectionName of TRADE_COLLECTIONS) {
+    const snap = await db
+      .collection(collectionName)
+      .where("code", "==", normalizedCode)
+      .limit(1)
+      .get();
+    if (!snap.empty) return true;
+    // Document ID is the canonical code; cover docs whose `code`
+    // field is absent/mismatched in legacy records.
+    const byId = await db.collection(collectionName).doc(normalizedCode).get();
+    if (byId.exists) return true;
+  }
+  return false;
+}
+
 async function createTrade(ctx) {
   const caller = await ctx.requireAdmin();
   const { code, name, fullName, level, capacity, status } = ctx.data || {};
@@ -1471,11 +1505,10 @@ async function createTrade(ctx) {
   }
   const normalizedName = name.trim();
 
-  const tradeSnapshot = await adminDb
-    .collection("trades")
-    .where("code", "==", normalizedCode)
-    .get();
-  if (!tradeSnapshot.empty) {
+  // Duplicate guard spans canonical + legacy collections so a code
+  // that already exists in capital `Trades` is never duplicated into
+  // lowercase `trades`.
+  if (await tradeCodeExistsCompat(normalizedCode)) {
     throw new HttpError(
       "already-exists",
       `A trade with code ${normalizedCode} already exists.`,
@@ -2284,7 +2317,7 @@ async function provisionPrincipal(caller, row) {
     await reservePhoneNumber(principalPhone, userRecord.uid);
     reservedPrincipalPhone = principalPhone;
     const now = new Date();
-    await adminDb.collection("users").doc(userRecord.uid).create({
+    await adminDb.collection("principals").doc(userRecord.uid).create({
       uid: userRecord.uid,
       name: normalizedName,
       email: normalizedEmail,
@@ -2357,7 +2390,7 @@ async function listPrincipals(ctx) {
   if (caller.role !== "ADMIN" && caller.role !== "PRINCIPAL") {
     throw new HttpError("permission-denied", "Insufficient permissions for this operation.");
   }
-  const snapshot = await adminDb.collection("users").where("role", "==", "PRINCIPAL").get();
+  const snapshot = await adminDb.collection("principals").get();
   const principals = snapshot.docs
     .map((doc) => {
       const d = doc.data() || {};
@@ -2384,7 +2417,7 @@ async function updatePrincipal(ctx) {
   if (uid === caller.uid && status !== undefined && status !== "ACTIVE") {
     throw new HttpError("permission-denied", "You cannot deactivate your own account.");
   }
-  const userRef = adminDb.collection("users").doc(uid);
+  const userRef = adminDb.collection("principals").doc(uid);
   const userDoc = await userRef.get();
   if (!userDoc.exists || (userDoc.data() || {}).role !== "PRINCIPAL") {
     throw new HttpError("not-found", "Principal not found.");
@@ -3401,6 +3434,14 @@ async function assignRole(ctx) {
     );
   }
 
+  if (role === "ADMIN") {
+    throw new HttpError(
+      "permission-denied",
+      "Assigning the ADMIN role is not allowed via this endpoint. " +
+        "Use the separately approved controlled administrator provisioning procedure (see README).",
+    );
+  }
+
   if (role === "PRINCIPAL") {
     throw new HttpError(
       "permission-denied",
@@ -3977,12 +4018,20 @@ async function getStudent(ctx) {
     }
   }
 
-  return normalizeFirestoreValue({
+  const result = {
     ...data,
     uid: ownerUid,
     studentDocId: studentDoc.id,
     studentKey: studentDoc.id,
-  });
+  };
+  // Phase 8: TEACHERS never receive student Login IDs (credential
+  // identifiers) in API responses — their own-scope student reads keep
+  // names/rolls/trades/attendance data only. ADMIN/PRINCIPAL/STUDENT(own)
+  // are unchanged. Student passwords are never stored in Firestore.
+  if (caller.role === "TEACHER") {
+    delete result.loginId;
+  }
+  return normalizeFirestoreValue(result);
 }
 
 // Read-only attendance history for one student (used by the Individual
@@ -4251,6 +4300,9 @@ async function listStudents(ctx) {
     records = scoped
       .filter((student) => matchesTeacherScope(student.data, scope))
       .map((student) => studentToRecord(student.id, student.data));
+    // Phase 8: strip Login IDs from TEACHER-facing list responses (see
+    // getStudent). Student names/rolls/trades remain for attendance work.
+    records.forEach((rec) => delete rec.loginId);
 
     if (tradeId) {
       records = records.filter((student) => student.tradeId === tradeId);
@@ -5103,6 +5155,156 @@ async function rejectStudentAdditionRequest(ctx) {
     details: { requestId, studentRollNumber: req.studentRollNumber || "" },
   });
   return { requestId, status: "REJECTED" };
+}
+
+// ---------------------------------------------------------------------------
+// Declared holidays (Firestore-persisted college holidays)
+// ---------------------------------------------------------------------------
+// Canonical collection is lowercase `holidays` (one document per date,
+// deterministic ID = the YYYY-MM-DD date, matching the frontend's
+// date-keyed extra-holiday list). Legacy capital `Holidays` records are
+// merged on read (canonical wins) for compatibility; writes and deletes
+// target the canonical collection. Creation/update/deletion are
+// ADMIN-only (mirrors the frontend `holiday.create`/`holiday.delete`
+// permissions); listing requires any authenticated active user.
+
+const HOLIDAY_COLLECTIONS = ["holidays", "Holidays"];
+const HOLIDAY_SCOPES = ["COLLEGE", "TRADE"];
+
+function holidayDocId(date) {
+  return String(date || "").trim();
+}
+
+function validateHolidayInput(data) {
+  const input = data && typeof data === "object" ? data : {};
+  const date = trimString(input.date);
+  const title = trimString(input.title || input.name).slice(0, 200);
+  if (!isValidDateString(date)) {
+    throw new HttpError("invalid-argument", "A valid holiday date (YYYY-MM-DD) is required.");
+  }
+  if (!title) {
+    throw new HttpError("invalid-argument", "Holiday title is required.");
+  }
+  const scopeRaw = trimString(input.scope || "COLLEGE").toUpperCase();
+  const scope = HOLIDAY_SCOPES.includes(scopeRaw) ? scopeRaw : "COLLEGE";
+  let tradeIds = [];
+  if (input.tradeIds !== undefined && input.tradeIds !== null) {
+    if (!Array.isArray(input.tradeIds)) {
+      throw new HttpError("invalid-argument", "tradeIds must be an array.");
+    }
+    tradeIds = [...new Set(input.tradeIds.map((t) => trimString(t).toUpperCase()).filter(Boolean))];
+  }
+  return {
+    date,
+    title,
+    name: title,
+    description: trimString(input.description).slice(0, 500),
+    scope,
+    tradeIds: scope === "TRADE" ? tradeIds : [],
+  };
+}
+
+function serializeHoliday(docSnap, collectionName) {
+  const data = docSnap.data() || {};
+  const date = data.date || docSnap.id;
+  return {
+    id: docSnap.id,
+    date,
+    title: data.title || data.name || "College holiday",
+    name: data.name || data.title || "College holiday",
+    description: data.description || "",
+    scope: data.scope || "COLLEGE",
+    tradeIds: Array.isArray(data.tradeIds) ? data.tradeIds : [],
+    collection: collectionName,
+  };
+}
+
+async function listHolidays(ctx) {
+  await ctx.requireAnyAuthenticated();
+  const byId = new Map();
+  for (const collectionName of HOLIDAY_COLLECTIONS) {
+    let snap;
+    try {
+      snap = await adminDb.collection(collectionName).orderBy("date").get();
+    } catch {
+      snap = await adminDb.collection(collectionName).get();
+    }
+    // Canonical collection is read first and wins on duplicate dates.
+    for (const docSnap of snap.docs) {
+      const holiday = serializeHoliday(docSnap, collectionName);
+      if (holiday.date && !byId.has(holiday.date)) byId.set(holiday.date, holiday);
+    }
+  }
+  return { holidays: [...byId.values()].sort((a, b) => a.date.localeCompare(b.date)) };
+}
+
+async function createHoliday(ctx) {
+  const caller = await ctx.requireAdmin();
+  const holiday = validateHolidayInput(ctx.data || {});
+  const now = new Date();
+  const ref = adminDb.collection(HOLIDAY_COLLECTIONS[0]).doc(holidayDocId(holiday.date));
+  const existing = await ref.get();
+  if (existing.exists) {
+    throw new HttpError("already-exists", `A college holiday is already declared for ${holiday.date}.`);
+  }
+  await ref.create({ ...holiday, createdBy: caller.uid, createdAt: now, updatedAt: now });
+  await logAudit({
+    actorUid: caller.uid,
+    targetUid: holiday.date,
+    action: AuditAction.HOLIDAY_CREATED,
+    details: { date: holiday.date, title: holiday.title, scope: holiday.scope },
+  });
+  return { id: holiday.date, ...holiday, notice: "College holiday declared." };
+}
+
+async function updateHoliday(ctx) {
+  const caller = await ctx.requireAdmin();
+  const data = ctx.data || {};
+  const date = trimString(data.date || data.holidayId || data.id);
+  if (!isValidDateString(date)) {
+    throw new HttpError("invalid-argument", "A valid holiday date (YYYY-MM-DD) is required.");
+  }
+  const holiday = validateHolidayInput({ ...data, date });
+  const ref = adminDb.collection(HOLIDAY_COLLECTIONS[0]).doc(holidayDocId(date));
+  if (!(await ref.get()).exists) {
+    throw new HttpError("not-found", "Declared holiday not found.");
+  }
+  await ref.update({ ...holiday, updatedBy: caller.uid, updatedAt: new Date() });
+  await logAudit({
+    actorUid: caller.uid,
+    targetUid: date,
+    action: AuditAction.HOLIDAY_UPDATED,
+    details: { date, title: holiday.title },
+  });
+  return { id: date, ...holiday, notice: "College holiday updated." };
+}
+
+async function deleteHoliday(ctx) {
+  const caller = await ctx.requireAdmin();
+  const data = ctx.data || {};
+  const date = trimString(data.date || data.holidayId || data.id);
+  if (!isValidDateString(date)) {
+    throw new HttpError("invalid-argument", "A valid holiday date (YYYY-MM-DD) is required.");
+  }
+  let deleted = false;
+  for (const collectionName of HOLIDAY_COLLECTIONS) {
+    const ref = adminDb.collection(collectionName).doc(holidayDocId(date));
+    const snap = await ref.get();
+    if (snap.exists) {
+      await ref.delete();
+      deleted = true;
+    }
+  }
+  if (!deleted) {
+    throw new HttpError("not-found", "Declared holiday not found.");
+  }
+  await logAudit({
+    actorUid: caller.uid,
+    targetUid: date,
+    action: AuditAction.HOLIDAY_DELETED,
+    details: { date },
+  });
+  return { id: date, deleted: true, notice: "College holiday removed." };
 }
 
 // ---------------------------------------------------------------------------
@@ -6715,6 +6917,12 @@ module.exports = {
   permanentDeleteBatch,
   planTradePermanentDeletion,
   planBatchPermanentDeletion,
+  listHolidays,
+  createHoliday,
+  updateHoliday,
+  deleteHoliday,
+  validateHolidayInput,
+  holidayDocId,
   submitHolidayRequest,
   listHolidayRequests,
   decideHolidayRequest,
@@ -6793,6 +7001,12 @@ module.exports.handlers = {
   permanentDeleteBatch,
   planTradePermanentDeletion,
   planBatchPermanentDeletion,
+  listHolidays,
+  createHoliday,
+  updateHoliday,
+  deleteHoliday,
+  validateHolidayInput,
+  holidayDocId,
   submitHolidayRequest,
   listHolidayRequests,
   decideHolidayRequest,
@@ -6859,6 +7073,11 @@ module.exports.handlers = {
   databaseDeviceRow,
   healthCheck,
 };
+
+// Phase 2 trade-collection compatibility helpers (exported for tests).
+module.exports.findTradeDocCompat = findTradeDocCompat;
+module.exports.tradeCodeExistsCompat = tradeCodeExistsCompat;
+module.exports.TRADE_COLLECTIONS = TRADE_COLLECTIONS;
 
 // Keep tree-shaken imports referenced (used via ctx helpers in server.js).
 void getCallerUser;

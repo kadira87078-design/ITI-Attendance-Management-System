@@ -27,6 +27,10 @@ import { HttpsError } from "firebase-functions/v2/https";
 import { adminAuth, adminDb } from "../utils/admin";
 import { studentKeyFromNameRoll } from "../utils/students";
 import {
+  assertLoginIdAvailable,
+  registerLoginId,
+} from "../utils/loginIdRegistry";
+import {
   isValidRole,
   isValidStatus,
   Role,
@@ -241,14 +245,27 @@ export const createStudent = onCall<CreateStudentRequest>(
         "Username must be 3-32 characters using lowercase letters, numbers, dot, underscore or hyphen.",
       );
     }
-    const usernameSnapshot = await adminDb
-      .collection("users")
-      .where("username", "==", normalizedUsername)
-      .limit(5)
-      .get();
-    if (!usernameSnapshot.empty) {
-      throw new HttpsError("already-exists", `Username "${normalizedUsername}" is already taken.`);
+    // Check username uniqueness across all role-specific collections
+    let usernameTaken = false;
+    for (const collection of ["admins", "principals", "teachers", "students"]) {
+      const snap = await adminDb
+        .collection(collection)
+        .where("username", "==", normalizedUsername)
+        .limit(1)
+        .get();
+      if (!snap.empty) {
+        usernameTaken = true;
+        break;
+      }
     }
+    if (usernameTaken) {
+      throw new HttpsError(
+        "already-exists",
+        `Username "${normalizedUsername}" is already taken.`,
+      );
+    }
+    // Check rollNumber uniqueness in login_id_registry (student login identifier)
+    await assertLoginIdAvailable(normalizedRollNumber);
     const optionalFields: Record<string, string> = {};
     const dateOfBirthValue = validateDateField(dateOfBirth, "Date of birth");
     if (dateOfBirthValue) optionalFields.dateOfBirth = dateOfBirthValue;
@@ -330,24 +347,24 @@ export const createStudent = onCall<CreateStudentRequest>(
         tradeId: hasTrade ? (tradeId as string).trim() : "",
         batchId: hasBatch ? (batchId as string).trim() : "",
         status: userStatus,
+        role: "STUDENT",
         deviceUserId: deviceUserId ?? null,
         ...optionalFields,
         createdAt: now,
         updatedAt: now,
       });
 
-      batch.create(adminDb.collection("users").doc(userRecord.uid), {
-        uid: userRecord.uid,
-        name: normalizedName,
-        username: normalizedUsername,
-        email: normalizedEmail,
-        role: "STUDENT",
-        status: userStatus,
-        ...(optionalFields.phone ? { phone: optionalFields.phone } : {}),
-        ...(optionalFields.address ? { address: optionalFields.address } : {}),
-        createdAt: now,
-        updatedAt: now,
-      });
+      // Register the student's rollNumber in login_id_registry
+      batch.create(
+        adminDb.collection("login_id_registry").doc(normalizedRollNumber),
+        {
+          uid: userRecord.uid,
+          role: "STUDENT",
+          email: normalizedEmail,
+          createdAt: now,
+          updatedAt: now,
+        },
+      );
 
       await batch.commit();
     } catch (err) {

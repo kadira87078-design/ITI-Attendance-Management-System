@@ -29,9 +29,16 @@ const mockedAuth = adminAuth as unknown as {
 const mockedDb = adminDb as unknown as { collection: jest.Mock };
 
 const auditLogAddMock = jest.fn(async () => ({ id: "audit-1" }));
-const usersDocSetMock = jest.fn(async () => undefined);
+const profileDocSetMock = jest.fn(async () => undefined);
 
 let usernameTaken = false;
+
+const roleStores: Record<string, Map<string, unknown>> = {
+  admins: new Map(),
+  principals: new Map(),
+  teachers: new Map(),
+  students: new Map(),
+};
 
 function mockAdminCaller() {
   mockedAuth.getUser.mockResolvedValue({
@@ -43,36 +50,28 @@ function mockAdminCaller() {
     if (path === "audit_logs") {
       return { add: auditLogAddMock };
     }
-    if (path === "users") {
+    if (path === "admins" || path === "principals" || path === "teachers" || path === "students") {
       return {
         where: (field: string, _op: string, value: any) => ({
           limit: () => ({
             get: jest.fn(async () => {
-              if (usernameTaken) {
+              if (usernameTaken && field === "username") {
                 return { empty: false, size: 1, docs: [], forEach: () => {} };
               }
               return { empty: true, size: 0, docs: [], forEach: () => {} };
             }),
           }),
         }),
-        doc: jest.fn((id: string) => ({
+        doc: (id: string) => ({
           get: jest.fn(async () => ({
             exists: true,
-            data: () => ({ role: "ADMIN", status: "ACTIVE", email: "admin@iti.edu" }),
+            data: () => ({ role: path.slice(0, -1).toUpperCase(), status: "ACTIVE", email: "admin@iti.edu" }),
           })),
-          set: usersDocSetMock,
-        })),
+          set: profileDocSetMock,
+        }),
       };
     }
-    return {
-      doc: jest.fn((id: string) => ({
-        get: jest.fn(async () => ({
-          exists: true,
-          data: () => ({ role: "ADMIN", status: "ACTIVE", email: "admin@iti.edu" }),
-        })),
-        set: usersDocSetMock,
-      })),
-    };
+    return { doc: jest.fn() };
   });
 }
 
@@ -84,8 +83,11 @@ describe("createUser", () => {
   beforeEach(() => {
     jest.clearAllMocks();
     auditLogAddMock.mockClear();
-    usersDocSetMock.mockClear();
+    profileDocSetMock.mockClear();
     usernameTaken = false;
+    for (const key of Object.keys(roleStores)) {
+      roleStores[key as keyof typeof roleStores].clear();
+    }
     mockAdminCaller();
     // Default: no account exists with any email.
     mockedAuth.getUserByEmail.mockImplementation(() =>
@@ -143,6 +145,47 @@ describe("createUser", () => {
     ).rejects.toThrow("not allowed");
   });
 
+  it("rejects ADMIN account creation via this endpoint", async () => {
+    await expect(
+      createUser.run(
+        requestWith({ email: "admin.new@iti.edu", name: "New Admin", role: "ADMIN" }),
+      ),
+    ).rejects.toThrow("Creating ADMIN accounts via this endpoint is not allowed");
+    expect(mockedAuth.createUser).not.toHaveBeenCalled();
+    expect(profileDocSetMock).not.toHaveBeenCalled();
+    expect(auditLogAddMock).not.toHaveBeenCalled();
+    expect(mockedAuth.setCustomUserClaims).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["principal-1", "PRINCIPAL"],
+    ["teacher-1", "TEACHER"],
+    ["student-1", "STUDENT"],
+  ])("rejects %s from creating an ADMIN account", async (_uid, role) => {
+    mockedAuth.getUser.mockResolvedValue({
+      uid: _uid,
+      email: `${_uid}@iti.edu`,
+      customClaims: { role },
+    } as any);
+    await expect(
+      createUser.run(
+        requestWith({ email: "admin.new@iti.edu", name: "New Admin", role: "ADMIN" }),
+      ),
+    ).rejects.toThrow("Insufficient permissions");
+    expect(mockedAuth.createUser).not.toHaveBeenCalled();
+    expect(profileDocSetMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects unauthenticated ADMIN account creation", async () => {
+    await expect(
+      createUser.run(
+        requestWith({ email: "admin.new@iti.edu", name: "New Admin", role: "ADMIN" }, null),
+      ),
+    ).rejects.toThrow("Authentication required.");
+    expect(mockedAuth.createUser).not.toHaveBeenCalled();
+    expect(profileDocSetMock).not.toHaveBeenCalled();
+  });
+
   it("rejects duplicate email", async () => {
     mockedAuth.getUserByEmail.mockResolvedValueOnce({ uid: "existing-user" } as any);
     await expect(
@@ -178,7 +221,7 @@ describe("createUser", () => {
     expect(mockedAuth.setCustomUserClaims).toHaveBeenCalledWith("new-user-1", {
       role: "TEACHER",
     });
-    expect(usersDocSetMock).toHaveBeenCalledWith(
+    expect(profileDocSetMock).toHaveBeenCalledWith(
       expect.objectContaining({
         uid: "new-user-1",
         name: "Jane Doe",
@@ -204,6 +247,25 @@ describe("createUser", () => {
     expect(result.password).toBeUndefined();
   });
 
+  it("creates a TEACHER without modifying the caller ADMIN claims", async () => {
+    const result = await createUser.run(
+      requestWith({
+        email: "teacher.ok@iti.edu",
+        name: "Teacher Ok",
+        role: "TEACHER",
+      }),
+    );
+
+    expect(result.role).toBe("TEACHER");
+    expect(mockedAuth.setCustomUserClaims).toHaveBeenCalledWith("new-user-1", {
+      role: "TEACHER",
+    });
+    expect(mockedAuth.setCustomUserClaims).not.toHaveBeenCalledWith(
+      "admin-1",
+      expect.anything(),
+    );
+  });
+
   it("defaults username to the email local part", async () => {
     const result = await createUser.run(
       requestWith({
@@ -214,7 +276,7 @@ describe("createUser", () => {
     );
 
     expect(result.username).toBe("jane");
-    expect(usersDocSetMock).toHaveBeenCalledWith(
+    expect(profileDocSetMock).toHaveBeenCalledWith(
       expect.objectContaining({ username: "jane" }),
     );
   });
@@ -230,7 +292,7 @@ describe("createUser", () => {
     );
 
     expect(result.username).toBe("jane.doe");
-    expect(usersDocSetMock).toHaveBeenCalledWith(
+    expect(profileDocSetMock).toHaveBeenCalledWith(
       expect.objectContaining({ username: "jane.doe" }),
     );
   });
@@ -263,7 +325,7 @@ describe("createUser", () => {
   });
 
   it("rolls back the Auth user when Firestore write fails", async () => {
-    usersDocSetMock.mockRejectedValueOnce(new Error("firestore write failed"));
+    profileDocSetMock.mockRejectedValueOnce(new Error("firestore write failed"));
 
     await expect(
       createUser.run(requestWith({ email: "abc@example.com", name: "A", role: "STUDENT" })),

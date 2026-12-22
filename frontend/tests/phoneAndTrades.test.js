@@ -119,6 +119,53 @@ describe('Phase 7 Correction manual email + Login ID sign-in', () => {
   });
 });
 
+describe('Phase 8 account management + teacher access', () => {
+  it('Student Details offers ADMIN-only Edit Email and hides LOGIN ID from teachers', () => {
+    const src = read('src/features/shared/students/StudentDetailPage.jsx');
+    assert.ok(src.includes('Edit Email'));
+    assert.ok(src.includes("user?.role === 'admin'"));
+    assert.ok(src.includes("user?.role !== 'teacher'"));
+    assert.ok(src.includes('await load()'));
+  });
+
+  it('ProfilePage hides Username for ADMIN/PRINCIPAL and offers ADMIN self-email edit', () => {
+    const src = read('src/features/shared/profile/ProfilePage.jsx');
+    assert.ok(src.includes('!(isAdmin || isPrincipal)'));
+    assert.ok(src.includes('authService.updateOwnEmail(value, user.role)'));
+    assert.ok(src.includes('title="Change email"'));
+    const auth = read('src/features/auth/services/authService.js');
+    assert.ok(auth.includes('updateOwnEmail'));
+  });
+
+  it('deletion modals no longer require typing a Login ID / trade code', () => {
+    for (const rel of [
+      'src/features/shared/principals/PrincipalsPage.jsx',
+      'src/features/shared/teachers/TeachersPage.jsx',
+      'src/features/shared/trades/TradesPage.jsx',
+    ]) {
+      const src = read(rel);
+      assert.ok(!src.includes('Type the Login ID'), rel);
+      assert.ok(!src.includes('Type the trade code'), rel);
+      assert.ok(src.includes('Delete permanently'), rel);
+      assert.ok(src.includes('Record type'), rel);
+    }
+  });
+
+  it('Teachers list has no Teacher ID column; permanent delete remains ADMIN-permission gated', () => {
+    const src = read('src/features/shared/teachers/TeachersPage.jsx');
+    assert.ok(!src.includes("label: 'Teacher ID'"));
+    assert.ok(src.includes("can('teacher.permanentDelete')"));
+    assert.ok(src.includes("key: 'loginId', label: 'Login ID'"));
+  });
+
+  it('teacher-facing student lists omit the Login ID column', () => {
+    const students = read('src/features/shared/students/StudentsPage.jsx');
+    assert.ok(students.includes("user?.role === 'teacher'"));
+    const detail = read('src/features/shared/trades/TradeDetailPage.jsx');
+    assert.ok(detail.includes("user?.role === 'teacher'"));
+  });
+});
+
 describe('Issue 3 phone capture on registration forms', () => {
   it('student create form requires phone and the service forwards it', () => {
     const page = read('src/features/shared/students/StudentsPage.jsx');

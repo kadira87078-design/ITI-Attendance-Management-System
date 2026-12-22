@@ -46,59 +46,150 @@ const STUDENT = {
   status: "ACTIVE",
 };
 
+// Global stores for role-specific collections (admins, principals, teachers, students)
+const roleStores: Record<string, Map<string, Record<string, any>>> = {
+  admins: new Map(),
+  principals: new Map(),
+  teachers: new Map(),
+  students: new Map(),
+};
+
+let studentStore: Map<string, Record<string, any>>;
+
 function snapshotFor(id: string, data: any) {
   return { exists: data !== undefined, id, data: () => (data === undefined ? undefined : { ...data }) };
 }
 
-let callerProfile: { uid: string; role: string } = { uid: "admin-1", role: "ADMIN" };
-
-function mockCaller(role: string) {
-  callerProfile = { uid: role === "ADMIN" ? "admin-1" : "caller-1", role };
+function setCaller(uid: string, role: string, status: string = "ACTIVE") {
   mockedAuth.getUser.mockResolvedValue({
-    uid: callerProfile.uid,
-    email: "caller@iti.edu",
+    uid,
+    email: `${uid}@iti.edu`,
     customClaims: { role },
   } as any);
+  
+  const roleCollections: Record<string, string> = {
+    ADMIN: "admins",
+    PRINCIPAL: "principals",
+    TEACHER: "teachers",
+    STUDENT: "students",
+  };
+  const collectionName = roleCollections[role];
+  if (collectionName) {
+    roleStores[collectionName].set(uid, { uid, role, status, email: `${uid}@iti.edu` });
+  }
 }
 
 function installDb(withStudent = true) {
   collectionCalls = [];
-  const stores: Record<string, Map<string, any>> = {
-    students: new Map(withStudent ? [["student-1", { ...STUDENT }]] : []),
-    users: new Map(withStudent ? [["student-1", { uid: "student-1", role: "STUDENT", status: "ACTIVE", rollNumber: "DEL001" }]] : []),
-  };
+  studentStore = new Map(withStudent ? [["student-1", { ...STUDENT }]] : []);
+  
+  // Seed role-specific collections
+  for (const key of Object.keys(roleStores)) {
+    roleStores[key].clear();
+  }
+  roleStores.admins.set("admin-1", { uid: "admin-1", role: "ADMIN", status: "ACTIVE", email: "admin@iti.edu" });
+  roleStores.principals.set("principal-1", { uid: "principal-1", role: "PRINCIPAL", status: "ACTIVE", email: "principal@iti.edu" });
+  roleStores.teachers.set("teacher-1", { uid: "teacher-1", role: "TEACHER", status: "ACTIVE", email: "teacher@iti.edu" });
+  roleStores.students.set("student-1", { uid: "student-1", role: "STUDENT", status: "ACTIVE", email: "student@iti.edu" });
+  
   mockedDb.collection.mockImplementation((name: string) => {
     collectionCalls.push(name);
     if (name === "audit_logs") return { add: auditAddMock };
-    const store = stores[name] || new Map();
+    
+    // Handle "students" collection FIRST - it serves BOTH as student records (with rollNumber, tradeId)
+    // AND as role-specific profiles for STUDENT role
+    if (name === "students") {
+      return {
+        doc: (id: string) => ({
+          __path: `students/${id}`,
+          get: jest.fn(async () => {
+            // Check student records FIRST (for resolveStudentDoc, permanentDeleteStudent)
+            const studentData = studentStore.get(id);
+            if (studentData) {
+              return { id, exists: true, data: () => studentData };
+            }
+            // Fall back to role-specific store (for getCallerUser)
+            const roleData = roleStores.students.get(id);
+            if (roleData) {
+              return { id, exists: true, data: () => roleData };
+            }
+            return { id, exists: false, data: () => undefined };
+          }),
+          delete: jest.fn(async () => {
+            studentStore.delete(id);
+          }),
+        }),
+        where: jest.fn((field: string, op: string, value: any) => ({
+          limit: jest.fn(() => ({
+            get: jest.fn(async () => {
+              if (field === "uid" && op === "==") {
+                const docs = Array.from(studentStore.entries())
+                  .filter(([, data]) => data.uid === value)
+                  .map(([id, data]) => snapshotFor(id, data));
+                return { docs, empty: docs.length === 0, size: docs.length };
+              }
+              return { docs: [], empty: true, size: 0 };
+            }),
+          })),
+        })),
+      };
+    }
+    
+    // Handle other role-specific collections (admins, principals, teachers)
+    if (roleStores[name]) {
+      const store = roleStores[name];
+      return {
+        doc: (id: string) => ({
+          get: jest.fn(async () => {
+            const data = store.get(id);
+            return data
+              ? { id, exists: true, data: () => data }
+              : { id, exists: false, data: () => undefined };
+          }),
+        }),
+      };
+    }
+    
+    if (name === "users") {
+      return {
+        doc: (id: string) => ({
+          get: jest.fn(async () => snapshotFor(id, undefined)),
+          delete: jest.fn(async () => {}),
+        }),
+      };
+    }
+    
     return {
       doc: jest.fn((id: string) => ({
-        __path: `${name}/${id}`,
-        get: jest.fn(async () => {
-          if (name === "users" && id === callerProfile.uid) {
-            return snapshotFor(id, {
-              uid: id,
-              role: callerProfile.role,
-              status: "ACTIVE",
-              email: "caller@iti.edu",
-            });
-          }
-          return snapshotFor(id, store.get(id));
-        }),
-        delete: jest.fn(async () => {
-          store.delete(id);
-        }),
+        get: jest.fn(async () => snapshotFor(id, undefined)),
+        delete: jest.fn(async () => {}),
       })),
     };
   });
+  
   mockedDb.batch.mockImplementation(() => ({
     delete: batchDeleteMock.mockImplementation((ref: any) => {
-      const [coll, id] = String(ref.__path).split("/");
-      stores[coll]?.delete(id);
+      // Handle both DocumentReference (with __path) and plain objects
+      let coll: string | undefined;
+      let id: string | undefined;
+      if (ref?.__path) {
+        [coll, id] = String(ref.__path).split("/");
+      } else if (ref?._path?.segments) {
+        // Firestore DocumentReference
+        const segments = ref._path.segments;
+        if (segments.length >= 2) {
+          coll = segments[segments.length - 2];
+          id = segments[segments.length - 1];
+        }
+      }
+      if (coll === "students" && id) {
+        studentStore.delete(id);
+      }
     }),
     commit: batchCommitMock,
   }));
-  return stores;
+  
+  return { students: studentStore };
 }
 
 function requestWith(data: any, authUid: string | null = "admin-1") {
@@ -123,7 +214,7 @@ describe("permanentDeleteStudent", () => {
 
   it("rejects non-admin callers (principal/teacher cannot delete)", async () => {
     installDb();
-    mockCaller("PRINCIPAL");
+    setCaller("caller-1", "PRINCIPAL");
     await expect(
       permanentDeleteStudent.run(requestWith({ studentUid: "student-1", rollNumber: "DEL001" }, "caller-1")),
     ).rejects.toThrow("Insufficient permissions");
@@ -131,15 +222,14 @@ describe("permanentDeleteStudent", () => {
   });
 
   it("deletes students+users+Auth, audits, and never touches attendance", async () => {
-    const stores = installDb();
-    mockCaller("ADMIN");
+    installDb();
+    setCaller("admin-1", "ADMIN");
     const result = await permanentDeleteStudent.run(
       requestWith({ studentUid: "student-1", rollNumber: "DEL001" }),
     );
     expect(result.deleted).toBe(true);
     expect(result.rollNumber).toBe("DEL001");
-    expect(stores.students.has("student-1")).toBe(false);
-    expect(stores.users.has("student-1")).toBe(false);
+    expect(studentStore.has("student-1")).toBe(false);
     expect(mockedAuth.deleteUser).toHaveBeenCalledWith("student-1");
     expect(collectionCalls).not.toContain("attendance_records");
     expect(auditAddMock).toHaveBeenCalledWith(
@@ -153,33 +243,33 @@ describe("permanentDeleteStudent", () => {
   });
 
   it("refuses deletion on roll-number mismatch and deletes nothing", async () => {
-    const stores = installDb();
-    mockCaller("ADMIN");
+    installDb();
+    setCaller("admin-1", "ADMIN");
     await expect(
       permanentDeleteStudent.run(requestWith({ studentUid: "student-1", rollNumber: "WRONG9" })),
     ).rejects.toThrow("does not match");
-    expect(stores.students.has("student-1")).toBe(true);
+    expect(studentStore.has("student-1")).toBe(true);
     expect(mockedAuth.deleteUser).not.toHaveBeenCalled();
   });
 
   it("throws not-found for a missing student", async () => {
     installDb(false);
-    mockCaller("ADMIN");
+    setCaller("admin-1", "ADMIN");
     await expect(
-      permanentDeleteStudent.run(requestWith({ studentUid: "student-1" })),
+      permanentDeleteStudent.run(requestWith({ studentUid: "nonexistent-student" })),
     ).rejects.toThrow("Student not found.");
   });
 
   it("reports partial failure (does not claim success) when Auth deletion fails", async () => {
-    const stores = installDb();
-    mockCaller("ADMIN");
+    installDb();
+    setCaller("admin-1", "ADMIN");
     mockedAuth.deleteUser.mockRejectedValue(
       Object.assign(new Error("backend unavailable"), { code: "auth/internal-error" }),
     );
     await expect(
       permanentDeleteStudent.run(requestWith({ studentUid: "student-1", rollNumber: "DEL001" })),
     ).rejects.toThrow("Retry the deletion to reconcile");
-    expect(stores.students.has("student-1")).toBe(false);
+    expect(studentStore.has("student-1")).toBe(false);
     expect(auditAddMock).toHaveBeenCalledWith(
       expect.objectContaining({
         action: "STUDENT_DELETED",

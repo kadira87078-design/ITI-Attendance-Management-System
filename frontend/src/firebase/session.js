@@ -19,7 +19,8 @@ export const getSessionUid = () => auth.currentUser?.uid || null;
 /**
  * Role of the signed-in user, used by services that read Firestore directly.
  * Prefers the profile cached by AuthProvider, then custom claims, then the
- * users/{uid} document.
+ * role-specific Firestore document (admins/{uid}, principals/{uid},
+ * teachers/{uid}, students/{uid}).
  */
 export const getSessionRole = async () => {
   if (cachedProfile?.role) return cachedProfile.role;
@@ -35,11 +36,18 @@ export const getSessionRole = async () => {
     // Fall through to the Firestore profile.
   }
 
-  try {
-    const snap = await getDoc(doc(db, 'users', firebaseUser.uid));
-    if (!snap.exists()) return null;
-    return normalizeRole(snap.data()?.role);
-  } catch {
-    return null;
+  // Check role-specific collections in priority order.
+  const collections = ['admins', 'principals', 'teachers', 'students'];
+  for (const coll of ['admins', 'principals', 'teachers', 'students']) {
+    try {
+      const snap = await getDoc(doc(db, coll, firebaseUser.uid));
+      if (snap.exists()) {
+        return normalizeRole(snap.data()?.role);
+      }
+    } catch {
+      // Ignore errors and try next collection.
+    }
   }
+
+  return null;
 };

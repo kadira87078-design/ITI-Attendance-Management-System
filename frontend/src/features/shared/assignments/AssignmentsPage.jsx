@@ -31,6 +31,9 @@ export const AssignmentsPage = () => {
   const [principals, setPrincipals] = useState([]);
   const [assignments, setAssignments] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [tradesLoading, setTradesLoading] = useState(false);
+  const [tradesLoaded, setTradesLoaded] = useState(false);
+  const [tradesError, setTradesError] = useState('');
   const [loadError, setLoadError] = useState('');
   const [notice, setNotice] = useState('');
   const [search, setSearch] = useState('');
@@ -45,29 +48,61 @@ export const AssignmentsPage = () => {
   const canCreateTeacher = can('teacher.create');
   const canManagePrincipal = can('principal.manage');
 
+  // Trades load independently: a teacher/assignment/principal failure
+  // must never discard successfully loaded trades (dropdowns depend on
+  // them), and vice versa. Each source settles on its own.
+  const refreshTrades = useCallback(async () => {
+    setTradesLoading(true);
+    try {
+      const tradeList = await tradeService.getTrades();
+      setTrades(tradeList);
+      setTradesLoaded(true);
+      setTradesError('');
+      return true;
+    } catch (err) {
+      setTradesError(err.message || 'Could not load trades.');
+      return false;
+    } finally {
+      setTradesLoading(false);
+    }
+  }, []);
+
   const load = useCallback(async () => {
     setLoading(true);
     setLoadError('');
-    try {
-      const requests = [
-        teacherService.getTeachers(),
-        tradeService.getTrades(),
-        assignmentService.listAssignments()
-      ];
-      if (canManagePrincipal) {
-        requests.push(callFunction('listPrincipals', {}));
-      }
-      const [teacherList, tradeList, assignmentList, principalData] = await Promise.all(requests);
-      setTeachers(teacherList);
-      setTrades(tradeList);
-      setAssignments(assignmentList);
-      if (principalData) setPrincipals(principalData.principals || []);
-    } catch (err) {
-      setLoadError(err.message || 'Could not load assignments.');
-    } finally {
-      setLoading(false);
+    const settled = await Promise.allSettled([
+      teacherService.getTeachers(),
+      tradeService.getTrades(),
+      assignmentService.listAssignments(),
+      ...(canManagePrincipal ? [callFunction('listPrincipals', {})] : [])
+    ]);
+    const [teacherResult, tradeResult, assignmentResult, principalResult] = settled;
+    const failures = [];
+    if (teacherResult.status === 'fulfilled') setTeachers(teacherResult.value);
+    else failures.push(teacherResult.reason?.message || 'Could not load teachers.');
+    if (tradeResult.status === 'fulfilled') {
+      setTrades(tradeResult.value);
+      setTradesLoaded(true);
+      setTradesError('');
+    } else {
+      setTradesError(tradeResult.reason?.message || 'Could not load trades.');
     }
+    if (assignmentResult.status === 'fulfilled') setAssignments(assignmentResult.value);
+    else failures.push(assignmentResult.reason?.message || 'Could not load assignments.');
+    if (principalResult?.status === 'fulfilled') {
+      setPrincipals(principalResult.value?.principals || []);
+    }
+    if (failures.length) setLoadError(failures.join(' '));
+    setLoading(false);
   }, [canManagePrincipal]);
+
+  // Validate/refetch trades immediately before opening the teacher
+  // creation modal so the dropdown never renders stale or empty data
+  // from a failed earlier load.
+  const openTeacherForm = async () => {
+    await refreshTrades();
+    setShowTeacherForm(true);
+  };
 
   useEffect(() => {
     load();
@@ -263,7 +298,7 @@ export const AssignmentsPage = () => {
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           {canCreateTeacher && (
-            <Button onClick={() => setShowTeacherForm(true)}>
+            <Button onClick={openTeacherForm} disabled={tradesLoading}>
               <Plus size={15} /> Add Teacher
             </Button>
           )}
@@ -281,6 +316,14 @@ export const AssignmentsPage = () => {
       {notice && (
         <div className="error-banner" role="status" style={{ background: '#e6f7ef', borderColor: '#bfe6d2', color: '#138454' }}>
           {notice}
+        </div>
+      )}
+      {tradesError && (
+        <div className="error-banner" role="alert">
+          Trades could not be loaded: {tradesError}{' '}
+          <button type="button" className="btn btn-sm" onClick={refreshTrades} style={{ marginLeft: 8 }}>
+            Retry trades
+          </button>
         </div>
       )}
       {loadError && (
@@ -323,6 +366,9 @@ export const AssignmentsPage = () => {
         open={showTeacherForm}
         mode="create"
         trades={trades}
+        tradesLoading={tradesLoading}
+        tradesLoaded={tradesLoaded}
+        tradesError={tradesError}
         onClose={() => setShowTeacherForm(false)}
         onSubmit={handleCreateTeacher}
       />

@@ -83,8 +83,12 @@ export const processMachineAttendance = onCall(
       );
     }
 
-    // Look up the student by cardId in the users collection.
-    const studentsSnapshot = await adminDb.collection("users").where("role", "==", "STUDENT").where("cardId", "==", cardUid.trim()).limit(1).get();
+    // Look up the student by cardId in the students collection.
+    const studentsSnapshot = await adminDb
+      .collection("students")
+      .where("cardId", "==", cardUid.trim())
+      .limit(1)
+      .get();
 
     if (studentsSnapshot.empty) {
       await logAudit({

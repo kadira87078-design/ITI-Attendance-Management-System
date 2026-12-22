@@ -1,10 +1,19 @@
-// Browser-local ("sessionStorage") extra-holiday declarations only. This is
-// intentionally NOT a shared institute holiday calendar: entries never leave
-// this browser. Shared holiday *requests* live in the backend
-// `holiday_requests` workflow (teacher/student submit, principal decides).
-// TODO(firebase): replace with Firestore `holidays` collection if a shared
-// declared-holiday calendar is ever approved.
+// Declared ("extra") college holidays are persisted in Firestore via the
+// trusted backend (`listHolidays`/`createHoliday`/`deleteHoliday`, ADMIN-
+// gated writes, any authenticated user may list). The sessionStorage entry
+// below is only an initial-render cache and an offline fallback: every
+// successful backend read refreshes it, and mutations hit Firestore first
+// (falling back to the cache only when the backend is unreachable).
+// Shared holiday *requests* are a separate workflow (`holiday_requests`:
+// teacher/student submit, principal decides).
 import { todayKey, addDays, isRealDateKey } from '../utils/dateUtils.js';
+
+// Lazy: importing api.js pulls in Firebase client initialization, which
+// must not run when this module is loaded by Node unit tests.
+const callHolidayFunction = async (name, data) => {
+  const { callFunction } = await import('./api.js');
+  return callFunction(name, data);
+};
 
 const KEY = 'lmti-extra-holidays';
 
@@ -152,25 +161,57 @@ export const getBankHolidays = async () => {
   }
 };
 
+const normalizeDeclaredHolidays = (rows = []) =>
+  (Array.isArray(rows) ? rows : [])
+    .filter((h) => h && isRealDateKey(h.date || ''))
+    .map((h) => ({ date: h.date, title: h.title || h.name || 'College holiday' }))
+    .sort((a, b) => a.date.localeCompare(b.date));
+
 export const holidayService = {
   async getExtraHolidays() {
-    return loadExtraHolidays();
+    try {
+      const data = await callHolidayFunction('listHolidays', {});
+      const list = normalizeDeclaredHolidays(data?.holidays || data || []);
+      saveExtraHolidays(list);
+      return list;
+    } catch {
+      return loadExtraHolidays();
+    }
   },
   async addHoliday(date, title = 'College holiday') {
-    const list = loadExtraHolidays();
-    if (!list.some((h) => h.date === date)) {
-      list.push({ date, title });
-      list.sort((a, b) => a.date.localeCompare(b.date));
-      saveExtraHolidays(list);
+    try {
+      await callHolidayFunction('createHoliday', { date, title });
+      return await this.getExtraHolidays();
+    } catch {
+      const list = loadExtraHolidays();
+      if (!list.some((h) => h.date === date)) {
+        list.push({ date, title });
+        list.sort((a, b) => a.date.localeCompare(b.date));
+        saveExtraHolidays(list);
+      }
+      return list;
     }
-    return list;
   },
   async removeHoliday(date) {
-    const list = loadExtraHolidays().filter((h) => h.date !== date);
-    saveExtraHolidays(list);
-    return list;
+    try {
+      await callHolidayFunction('deleteHoliday', { date });
+      return await this.getExtraHolidays();
+    } catch {
+      const list = loadExtraHolidays().filter((h) => h.date !== date);
+      saveExtraHolidays(list);
+      return list;
+    }
   },
   async clearAll() {
+    try {
+      const current = await this.getExtraHolidays();
+      for (const holiday of current) {
+        // Best-effort per entry: one failed delete must not block the rest.
+        try {
+          await callHolidayFunction('deleteHoliday', { date: holiday.date });
+        } catch { /* handled by cache fallback below */ }
+      }
+    } catch { /* fall through to local clear */ }
     saveExtraHolidays([]);
     return [];
   }

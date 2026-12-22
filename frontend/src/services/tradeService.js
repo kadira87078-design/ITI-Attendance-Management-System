@@ -3,6 +3,11 @@ import { db } from '../firebase/client';
 import { getSessionRole, getSessionUid, getCachedProfile } from '../firebase/session';
 import { getTeacherScopeIds } from '../utils/teacherScope';
 import { callFunction, fromBackendStatus, normalizeError } from './api';
+import {
+  CANONICAL_TRADE_COLLECTION,
+  LEGACY_TRADE_COLLECTION,
+  mergeTradeCollections
+} from '../utils/trades';
 
 const VALID_STATUSES = ['ACTIVE', 'INACTIVE', 'SUSPENDED'];
 const IN_QUERY_LIMIT = 10;
@@ -48,12 +53,29 @@ export const tradeService = {
     }
     try {
       const role = await getSessionRole();
-      let tradesQuery = collection(db, 'trades');
+      let tradesQuery = collection(db, CANONICAL_TRADE_COLLECTION);
       if ((role === 'principal' || role === 'admin') && status) {
         tradesQuery = query(tradesQuery, where('status', '==', status));
       }
       const snapshot = await getDocs(tradesQuery);
-      const trades = snapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
+      const canonicalTrades = snapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
+
+      // Compatibility: historical production trades live in capital
+      // `Trades`. Read it best-effort (deployed rules may deny it) and
+      // merge de-duplicated by code — canonical wins, nothing is
+      // silently ignored, and a legacy-read failure never hides the
+      // canonical list.
+      let legacyTrades = [];
+      try {
+        const legacySnap = await getDocs(collection(db, LEGACY_TRADE_COLLECTION));
+        legacyTrades = legacySnap.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
+        if ((role === 'principal' || role === 'admin') && status) {
+          legacyTrades = legacyTrades.filter((trade) => trade.status === status);
+        }
+      } catch {
+        legacyTrades = [];
+      }
+      const trades = mergeTradeCollections(canonicalTrades, legacyTrades);
 
       // Enrollment counts must respect what the caller may read under
       // security rules (rules do not filter list queries): PRINCIPAL
@@ -74,6 +96,10 @@ export const tradeService = {
           });
         }
       };
+      // Enrollment counts are enrichment only: any failure here (rules,
+      // query limits, scope lookup) must degrade to 0 counts and never
+      // hide the trade list itself.
+      try {
       if (role === 'principal' || role === 'admin') {
         await countForTrades(listedTradeIds);
       } else if (role === 'teacher') {
@@ -104,6 +130,9 @@ export const tradeService = {
         if (listedMatch) {
           countMap[listedMatch] = 1;
         }
+      }
+      } catch {
+        // Non-fatal by design: counts fall back to 0 for every trade.
       }
 
       return trades.map((trade) =>

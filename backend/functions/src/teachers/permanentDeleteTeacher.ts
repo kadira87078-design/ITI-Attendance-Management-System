@@ -16,6 +16,7 @@ import { adminAuth, adminDb } from "../utils/admin";
 import { getCallerUser, requireAdmin } from "../utils/authz";
 import { logAudit, AuditAction } from "../utils/auditLogger";
 import type { ReferenceCounts } from "../trades/permanentDeleteTrade";
+import { releaseLoginId } from "../utils/loginIdRegistry";
 
 export interface PermanentDeleteTeacherRequest {
   teacherUid: string;
@@ -127,14 +128,11 @@ export const permanentDeleteTeacher = onCall<PermanentDeleteTeacherRequest>(
     const trimmedUid = teacherUid.trim();
 
     const teacherRef = adminDb.collection("teachers").doc(trimmedUid);
-    const userRef = adminDb.collection("users").doc(trimmedUid);
-    const [teacherDoc, userDoc] = await Promise.all([teacherRef.get(), userRef.get()]);
-    const snapshot =
-      (teacherDoc.exists && teacherDoc.data()) || (userDoc.exists && userDoc.data()) || {};
+    const teacherDoc = await teacherRef.get();
     const snapshotLoginId =
-      (snapshot.loginId as string) ||
-      (snapshot.tradeId && snapshot.joiningYear
-        ? `${snapshot.tradeId}@${snapshot.joiningYear}`
+      (teacherDoc.exists && (teacherDoc.data()?.loginId as string)) ||
+      (teacherDoc.exists && teacherDoc.data()?.tradeId && teacherDoc.data()?.joiningYear
+        ? `${teacherDoc.data()?.tradeId}@${teacherDoc.data()?.joiningYear}`
         : null);
 
     let authExists = false;
@@ -146,7 +144,7 @@ export const permanentDeleteTeacher = onCall<PermanentDeleteTeacherRequest>(
     }
 
     const referenceCounts: ReferenceCounts = {};
-    if (teacherDoc.exists || userDoc.exists || authExists) {
+    if (teacherDoc.exists || authExists) {
       for (const [collection] of TEACHER_REFERENCE_LABELS) {
         referenceCounts[collection] = await countReferences(collection, trimmedUid);
       }
@@ -154,17 +152,18 @@ export const permanentDeleteTeacher = onCall<PermanentDeleteTeacherRequest>(
 
     const plan = planTeacherPermanentDeletion({
       teacherExists: teacherDoc.exists,
-      userExists: userDoc.exists,
+      userExists: false, // No "users" collection in new architecture
       authExists,
       loginId: snapshotLoginId,
       expectedLoginId,
-      fallbackIdentifiers: [snapshot.teacherId as string, snapshot.email as string],
+      fallbackIdentifiers: [teacherDoc.exists ? (teacherDoc.data()?.teacherId as string) : null, teacherDoc.exists ? (teacherDoc.data()?.email as string) : null].filter(Boolean) as string[],
       referenceCounts,
     });
 
     const batch = adminDb.batch();
     if (plan.collectionsToDelete.includes("teachers")) batch.delete(teacherRef);
-    if (plan.collectionsToDelete.includes("users")) batch.delete(userRef);
+    // No "users" collection to delete
+    if (plan.loginId) batch.delete(adminDb.collection("login_id_registry").doc(plan.loginId));
     if (plan.collectionsToDelete.length > 0) await batch.commit();
 
     let authAlreadyGone = false;
@@ -179,8 +178,8 @@ export const permanentDeleteTeacher = onCall<PermanentDeleteTeacherRequest>(
         details: {
           teacherUid: trimmedUid,
           loginId: plan.loginId,
-          tradeId: (snapshot.tradeId as string) || "",
-          batchId: (snapshot.batchId as string) || "",
+          tradeId: teacherDoc.exists ? (teacherDoc.data()?.tradeId as string) || "" : "",
+          batchId: teacherDoc.exists ? (teacherDoc.data()?.batchId as string) || "" : "",
           partialFailure: "AUTH_DELETE_FAILED",
           deletedBy: caller.uid,
         },
@@ -199,9 +198,9 @@ export const permanentDeleteTeacher = onCall<PermanentDeleteTeacherRequest>(
       details: {
         teacherUid: trimmedUid,
         loginId: plan.loginId,
-        name: (snapshot.name as string) || null,
-        tradeId: (snapshot.tradeId as string) || "",
-        batchId: (snapshot.batchId as string) || "",
+        name: teacherDoc.exists ? (teacherDoc.data()?.name as string) || null : null,
+        tradeId: teacherDoc.exists ? (teacherDoc.data()?.tradeId as string) || "" : "",
+        batchId: teacherDoc.exists ? (teacherDoc.data()?.batchId as string) || "" : "",
         authAlreadyGone,
         authOnlyReconcile: Boolean(plan.authOnly),
         referenceCounts,

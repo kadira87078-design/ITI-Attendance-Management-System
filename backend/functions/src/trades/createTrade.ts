@@ -58,13 +58,18 @@ export const createTrade = onCall<CreateTradeRequest>(
 
     const normalizedName = name.trim();
 
-    // Check for duplicate trade codes
-    const tradeSnapshot = await adminDb.collection("trades").where("code", "==", normalizedCode).get();
-    if (!tradeSnapshot.empty) {
-      throw new HttpsError(
-        "already-exists",
-        `A trade with code ${normalizedCode} already exists.`,
-      );
+    // Check for duplicate trade codes across the canonical lowercase
+    // `trades` collection and the legacy capital `Trades` collection,
+    // so pre-canonicalization records are never duplicated. Writes
+    // below always target lowercase `trades`.
+    for (const collectionName of ["trades", "Trades"]) {
+      const tradeSnapshot = await adminDb.collection(collectionName).where("code", "==", normalizedCode).get();
+      if (!tradeSnapshot.empty) {
+        throw new HttpsError(
+          "already-exists",
+          `A trade with code ${normalizedCode} already exists.`,
+        );
+      }
     }
 
     const tradeLevel = level ? level.trim() : "Foundation";

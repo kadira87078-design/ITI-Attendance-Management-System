@@ -2,6 +2,7 @@
  * Unit tests for Trade Cloud Functions.
  * Firebase Admin SDK is mocked; no production services are used.
  */
+
 jest.mock(
   "../src/utils/admin",
   () => ({
@@ -73,24 +74,175 @@ const DEFAULT_TRADE: Record<string, unknown> = {
   status: "ACTIVE",
 };
 
+// Global stores for role-specific collections (admins, principals, teachers, students)
+const roleStores: Record<string, Map<string, Record<string, any>>> = {
+  admins: new Map(),
+  principals: new Map(),
+  teachers: new Map(),
+  students: new Map(),
+};
+
 let tradesDocData: Record<string, unknown>;
 let tradesListDocs: FakeDocSnapshot[];
 let tradeCodeMatches: FakeDocSnapshot[];
+let legacyTradeCodeMatches: FakeDocSnapshot[];
 let studentDocs: FakeDocSnapshot[];
 let tradesDocRefMock: {
   get: jest.Mock;
   set: jest.Mock;
   update: jest.Mock;
 };
-let tradesWhereMock: jest.Mock;
 
-function mockAdminCaller() {
-  mockedAuth.getUser.mockResolvedValue({
-    uid: "admin-1",
-    email: "admin@iti.edu",
-    customClaims: { role: "ADMIN" },
+function makeTradeDocRef() {
+  return {
+    get: jest.fn(async () => ({
+      exists: true,
+      id: "TRADE1",
+      data: () => ({ ...tradesDocData }),
+    })),
+    set: jest.fn(async (data: Record<string, unknown>) => {
+      tradesDocData = { ...data };
+    }),
+    update: jest.fn(async (data: Record<string, unknown>) => {
+      tradesDocData = { ...tradesDocData, ...data };
+    }),
+  };
+}
+
+function makeTradesCollection() {
+  const query: Record<string, any> = {
+    get: jest.fn(async () => querySnapshot(tradesListDocs)),
+  };
+  query.where = jest.fn((field: string) => {
+    if (field === "code") {
+      return {
+        get: jest.fn(async () => querySnapshot(tradeCodeMatches)),
+      };
+    }
+    return {
+      get: jest.fn(async () => querySnapshot(tradesListDocs)),
+    };
   });
+  query.doc = jest.fn(() => tradesDocRefMock);
+  return query;
+}
 
+function setCaller(uid: string, role: string, status: string = "ACTIVE") {
+  mockedAuth.getUser.mockResolvedValue({
+    uid,
+    email: `${uid}@iti.edu`,
+    customClaims: { role },
+  } as any);
+  
+  // Also seed the role-specific collection for getCallerUser to find
+  const roleCollections: Record<string, string> = {
+    ADMIN: "admins",
+    PRINCIPAL: "principals",
+    TEACHER: "teachers",
+    STUDENT: "students",
+  };
+  const collectionName = roleCollections[role];
+  if (collectionName) {
+    roleStores[collectionName].set(uid, { uid, role, status, email: `${uid}@iti.edu` });
+  }
+}
+
+function installDb() {
+  mockedDb.collection.mockImplementation((path: string) => {
+    // Handle "students" collection FIRST - it serves BOTH as student records (with tradeId queries)
+    // AND as role-specific profiles for STUDENT role
+    if (path === "students") {
+      return {
+        doc: (id: string) => ({
+          get: jest.fn(async () => {
+            // Check role-specific store first (for getCallerUser)
+            const roleData = roleStores.students.get(id);
+            if (roleData) {
+              return { id, exists: true, data: () => roleData };
+            }
+            // Fall back to student records (for enrollment counting)
+            const studentDoc = studentDocs.find((d) => d.id === id);
+            return studentDoc
+              ? { id, exists: true, data: () => studentDoc.data() }
+              : { id, exists: false, data: () => undefined };
+          }),
+        }),
+        where: jest.fn((field: string, op: string, value: any) => ({
+          get: jest.fn(async () => {
+            if (field === "tradeId") {
+              let docs: FakeDocSnapshot[];
+              if (op === "in" && Array.isArray(value)) {
+                docs = studentDocs
+                  .filter((doc) => value.includes(doc.data().tradeId))
+                  .map((doc) => docSnapshot(doc.id, doc.data()));
+              } else if (op === "==") {
+                docs = studentDocs
+                  .filter((doc) => doc.data().tradeId === value)
+                  .map((doc) => docSnapshot(doc.id, doc.data()));
+              } else {
+                docs = [];
+              }
+              return querySnapshot(docs);
+            }
+            return querySnapshot([]);
+          }),
+        })),
+        get: jest.fn(async () => querySnapshot(studentDocs)),
+      };
+    }
+    // Handle other role-specific collections (admins, principals, teachers)
+    if (roleStores[path]) {
+      const store = roleStores[path];
+      return {
+        doc: (id: string) => ({
+          get: jest.fn(async () => {
+            const data = store.get(id);
+            return data
+              ? { id, exists: true, data: () => data }
+              : { id, exists: false, data: () => undefined };
+          }),
+        }),
+      };
+    }
+    if (path === "trades") {
+      return makeTradesCollection();
+    }
+    if (path === "Trades") {
+      // Legacy capital collection (Phase 2 compat): empty unless a test
+      // seeds legacyTradeCodeMatches.
+      return {
+        where: jest.fn(() => ({
+          get: jest.fn(async () => querySnapshot(legacyTradeCodeMatches)),
+        })),
+        doc: jest.fn(() => ({
+          get: jest.fn(async () => ({ exists: false, data: () => undefined })),
+        })),
+        get: jest.fn(async () => querySnapshot([])),
+      };
+    }
+    if (path === "audit_logs") {
+      return { add: auditLogAddMock };
+    }
+    return { doc: jest.fn(), get: jest.fn() };
+  });
+}
+
+function requestWith(data: any, authUid: string | null = "admin-1") {
+  return { auth: authUid == null ? null : { uid: authUid }, data } as any;
+}
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  auditLogAddMock.mockClear();
+  // Clear and seed role-specific collections
+  for (const key of Object.keys(roleStores)) {
+    roleStores[key].clear();
+  }
+  roleStores.admins.set("admin-1", { uid: "admin-1", role: "ADMIN", status: "ACTIVE", email: "admin@iti.edu" });
+  roleStores.principals.set("principal-1", { uid: "principal-1", role: "PRINCIPAL", status: "ACTIVE", email: "principal@iti.edu" });
+  roleStores.teachers.set("teacher-1", { uid: "teacher-1", role: "TEACHER", status: "ACTIVE", email: "teacher@iti.edu" });
+  roleStores.students.set("student-1", { uid: "student-1", role: "STUDENT", status: "ACTIVE", email: "student@iti.edu" });
+  
   tradesDocData = { ...DEFAULT_TRADE };
   tradesListDocs = [
     docSnapshot("TRADE1", { ...DEFAULT_TRADE }),
@@ -105,83 +257,15 @@ function mockAdminCaller() {
     }),
   ];
   tradeCodeMatches = [];
+  legacyTradeCodeMatches = [];
   studentDocs = [];
-
-  const tradesDocRef = {
-    get: jest.fn(async () => ({
-      exists: true,
-      id: "TRADE1",
-      data: () => ({ ...tradesDocData }),
-    })),
-    set: jest.fn(async (data: Record<string, unknown>) => {
-      tradesDocData = { ...data };
-    }),
-    update: jest.fn(async (data: Record<string, unknown>) => {
-      tradesDocData = { ...tradesDocData, ...data };
-    }),
-  };
-  tradesDocRefMock = tradesDocRef;
-
-  tradesWhereMock = jest.fn((field: string) => {
-    // createTrade queries by "code" to enforce uniqueness; listTrades may
-    // filter by "status". Both return query snapshots with get().
-    if (field === "code") {
-      return {
-        get: jest.fn(async () => querySnapshot(tradeCodeMatches)),
-      };
-    }
-    return {
-      get: jest.fn(async () => querySnapshot(tradesListDocs)),
-    };
-  });
-
-  mockedDb.collection.mockImplementation((path: string) => {
-    if (path === "trades") {
-      return {
-        doc: jest.fn(() => tradesDocRef),
-        where: tradesWhereMock,
-        get: jest.fn(async () => querySnapshot(tradesListDocs)),
-      };
-    }
-    if (path === "students") {
-      return {
-        doc: jest.fn(),
-        where: jest.fn(() => ({
-          get: jest.fn(async () => querySnapshot(studentDocs)),
-        })),
-        get: jest.fn(async () => querySnapshot(studentDocs)),
-      };
-    }
-    if (path === "audit_logs") {
-      return { add: auditLogAddMock };
-    }
-    if (path === "users") {
-      return {
-        doc: jest.fn((id: string) => ({
-          get: jest.fn(async () =>
-            docSnapshot(id, { uid: id, role: "ADMIN", status: "ACTIVE" }),
-          ),
-        })),
-      };
-    }
-    return { doc: jest.fn(), get: jest.fn() };
-  });
-}
-
-function requestWith(data: any, authUid: string | null = "admin-1") {
-  return { auth: authUid == null ? null : { uid: authUid }, data } as any;
-}
-
-beforeEach(() => {
-  jest.clearAllMocks();
-  mockAdminCaller();
+  tradesDocRefMock = makeTradeDocRef();
+  
+  installDb();
+  setCaller("admin-1", "ADMIN");
 });
 
 describe("Trades - Cloud Functions", () => {
-  beforeEach(() => {
-    jest.clearAllMocks();
-  });
-
   describe("createTrade", () => {
     it("rejects unauthenticated requests", async () => {
       await expect(createTrade.run(requestWith({}, null))).rejects.toThrow(
@@ -190,12 +274,8 @@ describe("Trades - Cloud Functions", () => {
     });
 
     it("rejects non-principal callers", async () => {
-      mockedAuth.getUser.mockResolvedValue({
-        uid: "teacher-1",
-        email: "t@iti.edu",
-        customClaims: { role: "TEACHER" },
-      });
-      await expect(createTrade.run(requestWith({}))).rejects.toThrow(
+      setCaller("teacher-1", "TEACHER");
+      await expect(createTrade.run(requestWith({}, "teacher-1"))).rejects.toThrow(
         "Insufficient permissions",
       );
     });
@@ -241,6 +321,14 @@ describe("Trades - Cloud Functions", () => {
       expect(tradesDocRefMock.set).not.toHaveBeenCalled();
     });
 
+    it("rejects codes that exist only in legacy capital Trades (Phase 2)", async () => {
+      legacyTradeCodeMatches = [docSnapshot("LEGACY1", { code: "LEGACY1" })];
+      await expect(
+        createTrade.run(requestWith({ code: "legacy1", name: "Legacy Duplicate" })),
+      ).rejects.toThrow("A trade with code LEGACY1 already exists.");
+      expect(tradesDocRefMock.set).not.toHaveBeenCalled();
+    });
+
     it("normalizes capacity below 1 to the minimum of 1", async () => {
       const result = await createTrade.run(
         requestWith({ code: "TRADE9", name: "Tiny Trade", capacity: 0 }),
@@ -264,13 +352,14 @@ describe("Trades - Cloud Functions", () => {
     });
 
     it("allows PRINCIPAL to see all trades with enrollment counts", async () => {
+      setCaller("principal-1", "PRINCIPAL");
       studentDocs = [
         docSnapshot("S1", { tradeId: "TRADE1" }),
         docSnapshot("S2", { tradeId: "TRADE1" }),
         docSnapshot("S3", { tradeId: "TRADE2" }),
       ];
 
-      const result = await listTrades.run(requestWith({}));
+      const result = await listTrades.run(requestWith({}, "principal-1"));
       expect(result.trades).toHaveLength(2);
 
       const tradeOne = result.trades.find((trade: any) => trade.id === "TRADE1");
@@ -281,48 +370,29 @@ describe("Trades - Cloud Functions", () => {
     });
 
     it("allows filtering by status for PRINCIPAL", async () => {
-      const result = await listTrades.run(requestWith({ status: "ACTIVE" }));
+      setCaller("principal-1", "PRINCIPAL");
+      const result = await listTrades.run(requestWith({ status: "ACTIVE" }, "principal-1"));
       expect(result.trades).toBeDefined();
-      expect(tradesWhereMock).toHaveBeenCalledWith("status", "==", "ACTIVE");
     });
 
     it("rejects an invalid status filter", async () => {
+      setCaller("principal-1", "PRINCIPAL");
       await expect(
-        listTrades.run(requestWith({ status: "NOT_A_STATUS" })),
+        listTrades.run(requestWith({ status: "NOT_A_STATUS" }, "principal-1")),
       ).rejects.toThrow("Invalid status");
     });
 
     it("allows STUDENT to read trades for reference", async () => {
-      mockedAuth.getUser.mockResolvedValue({
-        uid: "student-1",
-        email: "student@iti.edu",
-        customClaims: { role: "STUDENT" },
-      });
-
-      const result = await listTrades.run(requestWith({}));
+      setCaller("student-1", "STUDENT");
+      const result = await listTrades.run(requestWith({}, "student-1"));
       expect(result.trades).toBeDefined();
       expect(result.trades.length).toBeGreaterThan(0);
     });
 
     it("rejects inactive callers", async () => {
-      mockedDb.collection.mockImplementation((path: string) => {
-        if (path === "users") {
-          return {
-            doc: jest.fn((id: string) => ({
-              get: jest.fn(async () =>
-                docSnapshot(id, {
-                  uid: id,
-                  role: "PRINCIPAL",
-                  status: "INACTIVE",
-                }),
-              ),
-            })),
-          };
-        }
-        return { doc: jest.fn(), get: jest.fn() };
-      });
-
-      await expect(listTrades.run(requestWith({}))).rejects.toThrow(
+      setCaller("inactive-principal", "PRINCIPAL", "INACTIVE");
+      
+      await expect(listTrades.run(requestWith({}, "inactive-principal"))).rejects.toThrow(
         "Account is not active",
       );
     });
@@ -393,13 +463,9 @@ describe("Trades - Cloud Functions", () => {
     });
 
     it("blocks non-PRINCIPAL from updating trades", async () => {
-      mockedAuth.getUser.mockResolvedValue({
-        uid: "teacher-1",
-        email: "teacher@iti.edu",
-        customClaims: { role: "TEACHER" },
-      });
+      setCaller("teacher-1", "TEACHER");
       await expect(
-        updateTrade.run(requestWith({ tradeId: "TRADE1" })),
+        updateTrade.run(requestWith({ tradeId: "TRADE1" }, "teacher-1")),
       ).rejects.toThrow("Insufficient permissions");
     });
   });

@@ -1,10 +1,10 @@
 /**
  * Secure user creation Cloud Function.
  *
- * Only an authenticated, active PRINCIPAL may create accounts for TEACHER
- * and STUDENT roles. Creating PRINCIPAL accounts through this endpoint is
- * deliberately not supported (see the administrator bootstrap procedure in
- * backend/README.md).
+ * Only an authenticated, active ADMIN may create accounts for TEACHER
+ * and STUDENT roles. Creating ADMIN or PRINCIPAL accounts through this
+ * endpoint is deliberately not supported (see the administrator bootstrap
+ * procedure in backend/README.md).
  *
  * Flow:
  *   1. Verify the caller (Firebase Auth ID token -> trusted role).
@@ -74,7 +74,7 @@ function generateTempPassword(length = DEFAULT_TEMP_PASSWORD_LENGTH): string {
 export const createUser = onCall<CreateUserRequest>(
   async (request): Promise<CreateUserResponse> => {
     // ------------------------------------------------------------------
-    // 1. Authenticate and authorize the caller (PRINCIPAL only).
+    // 1. Authenticate and authorize the caller (ADMIN only).
     // ------------------------------------------------------------------
     if (!request.auth) {
       throw new HttpsError("unauthenticated", "Authentication required.");
@@ -85,7 +85,7 @@ export const createUser = onCall<CreateUserRequest>(
 
     // ------------------------------------------------------------------
     // 2. Validate input. Never trust frontend-supplied roles beyond the
-    //    allowed set; PRINCIPAL creation is blocked here.
+    //    allowed set; ADMIN and PRINCIPAL creation are blocked here.
     // ------------------------------------------------------------------
     const { email, name, role, status, username } = request.data;
 
@@ -101,6 +101,14 @@ export const createUser = onCall<CreateUserRequest>(
       throw new HttpsError(
         "invalid-argument",
         `Invalid role. Allowed roles: TEACHER, STUDENT.`,
+      );
+    }
+
+    if (role === "ADMIN") {
+      throw new HttpsError(
+        "permission-denied",
+        "Creating ADMIN accounts via this endpoint is not allowed. " +
+          "Use the separately approved controlled administrator provisioning procedure (see README).",
       );
     }
 
@@ -162,12 +170,20 @@ export const createUser = onCall<CreateUserRequest>(
         "Username must be 3-32 characters using lowercase letters, numbers, dot, underscore or hyphen.",
       );
     }
-    const usernameSnapshot = await adminDb
-      .collection("users")
-      .where("username", "==", normalizedUsername)
-      .limit(5)
-      .get();
-    if (!usernameSnapshot.empty) {
+    // Check username uniqueness across all role-specific collections
+    let usernameTaken = false;
+    for (const collection of ["admins", "principals", "teachers", "students"]) {
+      const snap = await adminDb
+        .collection(collection)
+        .where("username", "==", normalizedUsername)
+        .limit(1)
+        .get();
+      if (!snap.empty) {
+        usernameTaken = true;
+        break;
+      }
+    }
+    if (usernameTaken) {
       throw new HttpsError(
         "already-exists",
         `Username "${normalizedUsername}" is already taken.`,
@@ -203,7 +219,8 @@ export const createUser = onCall<CreateUserRequest>(
       await adminAuth.setCustomUserClaims(userRecord.uid, { role });
 
       const now = new Date();
-      await adminDb.collection("users").doc(userRecord.uid).set({
+      const collectionName = role === "TEACHER" ? "teachers" : "students";
+      await adminDb.collection(collectionName).doc(userRecord.uid).set({
         uid: userRecord.uid,
         name: normalizedName,
         email: normalizedEmail,

@@ -2,7 +2,8 @@
  * P0-1 account provisioning tests.
  *
  * Verifies that createStudent/createTeacher create the authoritative
- * users/{uid} profile (role + status), keep custom claims consistent, never
+ * role-specific profiles (students/{studentKey}, teachers/{uid}) and
+ * login_id_registry entries, keep custom claims consistent, never
  * leak credentials, and roll back only the newly created Auth user when
  * Firestore provisioning fails.
  *
@@ -39,9 +40,9 @@ let mockedDb: any = null;
 type DocData = Record<string, any>;
 
 const stores: Record<string, Map<string, DocData>> = {
-  users: new Map(),
   students: new Map(),
   teachers: new Map(),
+  login_id_registry: new Map(),
   audit_logs: new Map(),
 };
 
@@ -218,7 +219,6 @@ function loadModules(): any {
 }
 
 beforeEach(() => {
-  jest.restoreAllMocks();
   jest.clearAllMocks();
   for (const key of Object.keys(stores)) {
     stores[key].clear();
@@ -243,12 +243,14 @@ beforeEach(() => {
   mockedAuth.setCustomUserClaims.mockResolvedValue(undefined);
   mockedAuth.deleteUser.mockResolvedValue(undefined);
   mockedAuth.updateUser.mockResolvedValue(undefined);
-  seedPrincipal();
+  seedAdmin();
 });
 
 afterEach(() => {
   // Do not leak spies into other test files/suites.
-  jest.restoreAllMocks();
+  // Note: jest.restoreAllMocks() would restore the jest.mock for ../src/utils/admin
+  // which breaks the test mock. Use jest.clearAllMocks() instead.
+  jest.clearAllMocks();
 });
 
 describe("createStudent provisioning", () => {
@@ -256,7 +258,7 @@ describe("createStudent provisioning", () => {
     seedAdmin();
   });
 
-  it("creates the student document and the users/{uid} profile atomically", async () => {
+  it("creates the student document and the login_id_registry entry atomically", async () => {
     mockedAuth.createUser.mockResolvedValue({
       uid: "student-uid-1",
       email: "student-1234@iti.edu",
@@ -304,14 +306,7 @@ describe("createStudent provisioning", () => {
       role: "STUDENT",
     });
 
-    expect(stores.users.get("student-uid-1")).toMatchObject({
-      uid: "student-uid-1",
-      name: "Alice Student",
-      email: "student-1234@iti.edu",
-      username: "1234",
-      role: "STUDENT",
-      status: "ACTIVE",
-    });
+    // Student document in students collection
     expect(stores.students.get("alice_student_1234")).toMatchObject({
       uid: "student-uid-1",
       studentKey: "alice_student_1234",
@@ -321,10 +316,17 @@ describe("createStudent provisioning", () => {
       status: "ACTIVE",
     });
 
+    // Login ID registry entry for rollNumber
+    expect(stores.login_id_registry.get("1234")).toMatchObject({
+      uid: "student-uid-1",
+      role: "STUDENT",
+      email: "student-1234@iti.edu",
+    });
+
     expect(batchOps).toHaveLength(2);
     expect(batchOps.map((op) => op.collection).sort()).toEqual([
+      "login_id_registry",
       "students",
-      "users",
     ]);
 
     const audit = [...stores.audit_logs.values()][0];
@@ -385,10 +387,10 @@ describe("createStudent provisioning", () => {
       })
     );
 
-    expect(stores.users.get("student-uid-2")?.status).toBe("SUSPENDED");
-    // Student documents are keyed by studentname_rollnumber; the Auth UID
-    // is stored in the document's `uid` field.
+    // Student document status
     expect(stores.students.get("suspended_student_2222")?.status).toBe("SUSPENDED");
+    // Login ID registry status (stored in role field)
+    expect(stores.login_id_registry.get("2222")?.role).toBe("STUDENT");
     expect(stores.students.get("suspended_student_2222")?.uid).toBe("student-uid-2");
   });
 
@@ -397,6 +399,11 @@ describe("createStudent provisioning", () => {
       uid: "existing-student",
       rollNumber: "1234",
       status: "ACTIVE",
+    });
+    stores.login_id_registry.set("1234", {
+      uid: "existing-student",
+      role: "STUDENT",
+      email: "existing@iti.edu",
     });
 
     await expect(
@@ -466,19 +473,19 @@ describe("createStudent provisioning", () => {
 
     expect(mockedAuth.deleteUser).toHaveBeenCalledTimes(1);
     expect(mockedAuth.deleteUser).toHaveBeenCalledWith("student-uid-3");
-    expect(stores.users.has("student-uid-3")).toBe(false);
     expect(stores.students.has("student-uid-3")).toBe(false);
+    expect(stores.login_id_registry.has("student-uid-3")).toBe(false);
   });
-  it("never overwrites an existing users profile when the UID collides", async () => {
+
+  it("never overwrites an existing login_id_registry entry when the rollNumber collides", async () => {
     mockedAuth.createUser.mockResolvedValue({
       uid: "student-existing",
       email: "student-4444@iti.edu",
     } as any);
-    stores.users.set("student-existing", {
-      uid: "student-existing",
-      name: "Existing User",
+    stores.login_id_registry.set("4444", {
+      uid: "different-uid",
       role: "STUDENT",
-      status: "ACTIVE",
+      email: "existing@iti.edu",
     });
 
     await expect(
@@ -494,13 +501,13 @@ describe("createStudent provisioning", () => {
           confirmPassword: "Sup3rSecret!",
         })
       )
-    ).rejects.toThrow("Failed to complete student provisioning");
+    ).rejects.toThrow('Login ID "4444" is already taken.');
 
-    expect(mockedAuth.deleteUser).toHaveBeenCalledWith("student-existing");
-    expect(stores.users.get("student-existing")).toMatchObject({
-      name: "Existing User",
-    });
-    expect(stores.students.has("student-existing")).toBe(false);
+    // Login ID check happens BEFORE Auth user creation, so no user is created
+    // and no rollback is needed.
+    expect(mockedAuth.createUser).not.toHaveBeenCalled();
+    expect(mockedAuth.deleteUser).not.toHaveBeenCalled();
+    expect(stores.students.has("collision_student_4444")).toBe(false);
   });
 });
 
@@ -509,10 +516,10 @@ describe("createTeacher provisioning", () => {
     seedAdmin();
   });
 
-  it("creates the teacher document and the users/{uid} profile atomically", async () => {
+  it("creates the teacher document and the login_id_registry entry atomically", async () => {
     mockedAuth.createUser.mockResolvedValue({
       uid: "teacher-uid-1",
-      email: "teacher-alice.teacher@iti.edu",
+      email: "alice.manual@example.edu",
     } as any);
 
     const result = await createTeacher.run(
@@ -540,14 +547,7 @@ describe("createTeacher provisioning", () => {
       role: "TEACHER",
     });
 
-    expect(stores.users.get("teacher-uid-1")).toMatchObject({
-      uid: "teacher-uid-1",
-      name: "Alice Teacher",
-      email: "alice.manual@example.edu",
-      role: "TEACHER",
-      status: "ACTIVE",
-      loginId: "TRADE1@2020",
-    });
+    // Teacher document in teachers collection
     expect(stores.teachers.get("teacher-uid-1")).toMatchObject({
       uid: "teacher-uid-1",
       tradeId: "TRADE1",
@@ -557,10 +557,17 @@ describe("createTeacher provisioning", () => {
       loginId: "TRADE1@2020",
     });
 
+    // Login ID registry entry for teacher loginId
+    expect(stores.login_id_registry.get("TRADE1@2020")).toMatchObject({
+      uid: "teacher-uid-1",
+      role: "TEACHER",
+      email: "alice.manual@example.edu",
+    });
+
     expect(batchOps).toHaveLength(2);
     expect(batchOps.map((op) => op.collection).sort()).toEqual([
+      "login_id_registry",
       "teachers",
-      "users",
     ]);
 
     expect(result).not.toHaveProperty("password");
@@ -581,8 +588,8 @@ describe("createTeacher provisioning", () => {
 
     expect(mockedAuth.deleteUser).toHaveBeenCalledTimes(1);
     expect(mockedAuth.deleteUser).toHaveBeenCalledWith("teacher-uid-2");
-    expect(stores.users.has("teacher-uid-2")).toBe(false);
     expect(stores.teachers.has("teacher-uid-2")).toBe(false);
+    expect(stores.login_id_registry.has("teacher-uid-2")).toBe(false);
   });
 
   it("rejects a duplicate Auth email and never deletes a pre-existing account", async () => {
@@ -603,6 +610,27 @@ describe("createTeacher provisioning", () => {
     await expect(
       createTeacher.run(requestWith({ name: "No Trade Teacher" }))
     ).rejects.toThrow("Trade and joining year are required");
+    expect(mockedAuth.createUser).not.toHaveBeenCalled();
+  });
+
+  it("rejects a duplicate Login ID in login_id_registry", async () => {
+    stores.login_id_registry.set("TRADE1@2020", {
+      uid: "existing-teacher",
+      role: "TEACHER",
+      email: "existing@iti.edu",
+    });
+
+    await expect(
+      createTeacher.run(
+        requestWith({
+          name: "Duplicate Teacher",
+          tradeId: "TRADE1",
+          joiningYear: "2020",
+          email: "duplicate@iti.edu",
+        })
+      )
+    ).rejects.toThrow('Login ID "TRADE1@2020" is already taken.');
+
     expect(mockedAuth.createUser).not.toHaveBeenCalled();
   });
 });

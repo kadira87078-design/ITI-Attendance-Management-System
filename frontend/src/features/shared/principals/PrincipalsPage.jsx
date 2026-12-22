@@ -36,7 +36,6 @@ export const PrincipalsPage = () => {
   const [issuedCredential, setIssuedCredential] = useState(null);
   const [copyState, setCopyState] = useState('idle');
   const [deleteTarget, setDeleteTarget] = useState(null);
-  const [deleteConfirm, setDeleteConfirm] = useState('');
   const [deleteError, setDeleteError] = useState('');
   const [deleteBusy, setDeleteBusy] = useState(false);
 
@@ -89,7 +88,6 @@ export const PrincipalsPage = () => {
 
   const openDelete = (principal) => {
     setDeleteTarget(principal);
-    setDeleteConfirm('');
     setDeleteError('');
   };
 
@@ -100,7 +98,9 @@ export const PrincipalsPage = () => {
     try {
       await callFunction('permanentDeletePrincipal', {
         principalUid: deleteTarget.uid,
-        loginId: deleteConfirm.trim()
+        // Backend still verifies target UID/role server-side; the frontend
+        // passes the selected record's identifier (no typing required).
+        loginId: deleteTarget.loginId || deleteTarget.email || ''
       });
       setNotice(`Principal ${deleteTarget.name || deleteTarget.email} permanently deleted.`);
       setDeleteTarget(null);
@@ -266,11 +266,7 @@ export const PrincipalsPage = () => {
             <Button
               variant="danger"
               onClick={confirmDelete}
-              disabled={
-                deleteBusy ||
-                !deleteTarget ||
-                deleteConfirm.trim().toLowerCase() !== String(deleteTarget.loginId || deleteTarget.email || '').trim().toLowerCase()
-              }
+              disabled={deleteBusy || !deleteTarget}
             >
               {deleteBusy ? 'Deleting…' : 'Delete permanently'}
             </Button>
@@ -283,17 +279,11 @@ export const PrincipalsPage = () => {
           Historical approval and audit records are preserved.
         </p>
         <div className="kv-grid" style={{ marginBottom: 14 }}>
+          <div className="kv"><div className="k">Record type</div><div className="v">Principal account</div></div>
           <div className="kv"><div className="k">Principal name</div><div className="v">{deleteTarget?.name || '—'}</div></div>
           <div className="kv"><div className="k">Login ID</div><div className="v">{deleteTarget?.loginId || deleteTarget?.email || '—'}</div></div>
           <div className="kv"><div className="k">Email</div><div className="v">{deleteTarget?.email || '—'}</div></div>
         </div>
-        <Input
-          label={`Type the Login ID (${deleteTarget?.loginId || deleteTarget?.email || ''}) to confirm`}
-          name="principalDeleteConfirm"
-          value={deleteConfirm}
-          onChange={(e) => setDeleteConfirm(e.target.value)}
-          placeholder="Login ID"
-        />
       </Modal>
 
       <Modal

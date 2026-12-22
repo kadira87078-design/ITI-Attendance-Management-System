@@ -54,6 +54,9 @@ export const StudentsPage = () => {
 
   const [rows, setRows] = useState([]);
   const [trades, setTrades] = useState([]);
+  const [tradesLoading, setTradesLoading] = useState(false);
+  const [tradesLoaded, setTradesLoaded] = useState(false);
+  const [tradesError, setTradesError] = useState('');
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [notice, setNotice] = useState('');
@@ -70,6 +73,7 @@ export const StudentsPage = () => {
   const [copyState, setCopyState] = useState('idle');
 
   const today = todayKey();
+  const canMarkAttendance = can('attendance.create');
   const canAssign = can('student.assign');
   const canEdit = can('student.edit');
   const canCreate = can('student.create');
@@ -83,8 +87,30 @@ export const StudentsPage = () => {
   const [bulkStartRoll, setBulkStartRoll] = useState('');
   const [bulkEndRoll, setBulkEndRoll] = useState('');
   const [bulkPreview, setBulkPreview] = useState(null);
+  const [markSelections, setMarkSelections] = useState({});
+  const [markBusy, setMarkBusy] = useState(false);
+  const [markError, setMarkError] = useState('');
   const [bulkBusy, setBulkBusy] = useState(false);
   const [bulkError, setBulkError] = useState('');
+
+  // Trades load independently of the student list: a student-loading
+  // failure must never discard successfully loaded trades (the create/
+  // edit dropdowns depend on them), and vice versa.
+  const refreshTrades = useCallback(async () => {
+    setTradesLoading(true);
+    try {
+      const tradeList = await tradeService.getTrades();
+      setTrades(tradeList);
+      setTradesLoaded(true);
+      setTradesError('');
+      return true;
+    } catch (err) {
+      setTradesError(err.message || 'Could not load trades.');
+      return false;
+    } finally {
+      setTradesLoading(false);
+    }
+  }, []);
 
   const load = useCallback(async () => {
     if (user?.role === 'student') {
@@ -93,34 +119,41 @@ export const StudentsPage = () => {
     }
     setLoading(true);
     setLoadError('');
-    try {
-      const [list, tradeList] = await Promise.all([
-        studentService.getStudents(),
-        tradeService.getTrades()
-      ]);
-      // Attendance enrichment must never block the student list itself
-      // (e.g. TEACHER date-wide queries are not provable under rules and
-      // fail with a rules evaluation error). Fall back to 'No record'.
-      let attendanceRows = [];
-      try {
-        attendanceRows = await attendanceService.getAttendanceForDate(date, extraHolidays);
-      } catch {
-        attendanceRows = [];
-      }
-
-      const byId = new Map(attendanceRows.map((row) => [row.uid, row]));
-      setRows(
-        list.map((student) => ({
-          ...student,
-          attendanceStatus: byId.get(student.uid)?.status || 'No record'
-        }))
-      );
-      setTrades(tradeList);
-    } catch (err) {
-      setLoadError(err.message || 'Could not load students.');
-    } finally {
-      setLoading(false);
+    const [studentResult, tradeResult] = await Promise.allSettled([
+      studentService.getStudents(),
+      tradeService.getTrades()
+    ]);
+    if (tradeResult.status === 'fulfilled') {
+      setTrades(tradeResult.value);
+      setTradesLoaded(true);
+      setTradesError('');
+    } else {
+      setTradesError(tradeResult.reason?.message || 'Could not load trades.');
     }
+    if (studentResult.status === 'rejected') {
+      setLoadError(studentResult.reason?.message || 'Could not load students.');
+      setLoading(false);
+      return;
+    }
+    const list = studentResult.value;
+    // Attendance enrichment must never block the student list itself
+    // (e.g. TEACHER date-wide queries are not provable under rules and
+    // fail with a rules evaluation error). Fall back to 'No record'.
+    let attendanceRows = [];
+    try {
+      attendanceRows = await attendanceService.getAttendanceForDate(date, extraHolidays);
+    } catch {
+      attendanceRows = [];
+    }
+
+    const byId = new Map(attendanceRows.map((row) => [row.uid, row]));
+    setRows(
+      list.map((student) => ({
+        ...student,
+        attendanceStatus: byId.get(student.uid)?.status || 'No record'
+      }))
+    );
+    setLoading(false);
   }, [date, extraHolidays, user?.role]);
 
   useEffect(() => {
@@ -160,7 +193,63 @@ export const StudentsPage = () => {
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const pageRows = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
 
-  const openCreate = () => {
+  // Daily attendance marking (TEACHER for assigned students, ADMIN):
+  // defaults come from the already-loaded status for the selected date;
+  // the backend re-enforces scope + duplicate prevention authoritatively.
+  const selectionFor = (row) =>
+    markSelections[row.uid] ||
+    (row.attendanceStatus === 'Present'
+      ? 'PRESENT'
+      : row.attendanceStatus === 'Late'
+        ? 'LATE'
+        : row.attendanceStatus === 'Absent'
+          ? 'ABSENT'
+          : 'PRESENT');
+
+  const setSelectionForAll = (status) => {
+    setMarkSelections((current) => {
+      const next = { ...current };
+      filtered.forEach((row) => {
+        next[row.uid] = status;
+      });
+      return next;
+    });
+  };
+
+  const submitMarkAttendance = async () => {
+    setMarkError('');
+    setNotice('');
+    const records = filtered.map((row) => ({
+      studentUid: row.uid,
+      status: selectionFor(row)
+    }));
+    if (!records.length) {
+      setMarkError('No students to mark for the current filter.');
+      return;
+    }
+    setMarkBusy(true);
+    try {
+      const result = await attendanceService.markAttendance(date, records);
+      const processed = result?.processed?.length ?? records.length;
+      const skipped = result?.skipped?.length ?? 0;
+      setNotice(
+        `Attendance saved for ${date}: ${processed} recorded` +
+          (skipped ? `, ${skipped} skipped (already marked)` : '') +
+          '.'
+      );
+      load();
+    } catch (err) {
+      setMarkError(err.message || 'Could not save attendance.');
+    } finally {
+      setMarkBusy(false);
+    }
+  };
+
+  // Refetch/validate trades immediately before opening the form so the
+  // Trade dropdown never renders stale or empty data from a failed
+  // earlier load.
+  const openCreate = async () => {
+    await refreshTrades();
     // Default to unassigned: admin may optionally pick a Trade here,
     // or assign later from the Unassigned Students view.
     setEditing(null);
@@ -169,8 +258,9 @@ export const StudentsPage = () => {
     setShowForm(true);
   };
 
-  const openEdit = (row, e) => {
+  const openEdit = async (row, e) => {
     e?.stopPropagation();
+    await refreshTrades();
     setEditing(row.uid);
     setForm({
       name: row.name,
@@ -381,7 +471,11 @@ export const StudentsPage = () => {
       )
     },
     { key: 'rollNumber', label: 'Roll number', sortable: true },
-    { key: 'loginId', label: 'Login ID', sortable: true, render: (row) => row.loginId || '—' },
+    // Phase 8: TEACHERS never see student Login IDs (credential identifiers);
+    // the backend also strips loginId from teacher-facing responses.
+    ...(user?.role === 'teacher'
+      ? []
+      : [{ key: 'loginId', label: 'Login ID', sortable: true, render: (row) => row.loginId || '—' }]),
     {
       key: 'tradeId',
       label: 'Trade',
@@ -503,6 +597,14 @@ export const StudentsPage = () => {
           {notice}
         </div>
       )}
+      {tradesError && (
+        <div className="error-banner" role="alert">
+          Trades could not be loaded: {tradesError}{' '}
+          <button type="button" className="btn btn-sm" onClick={refreshTrades} style={{ marginLeft: 8 }}>
+            Retry trades
+          </button>
+        </div>
+      )}
       {loadError && (
         <div className="error-banner" role="alert">
           {loadError}{' '}
@@ -613,6 +715,66 @@ export const StudentsPage = () => {
         </div>
       )}
 
+      {canMarkAttendance && !loading && filtered.length > 0 && (
+        <div className="card" style={{ marginBottom: 16 }}>
+          <h3 className="section-title" style={{ padding: '20px 22px 0' }}>
+            Mark attendance — {date}
+          </h3>
+          <p className="section-sub" style={{ padding: '0 22px' }}>
+            Applies to the {filtered.length} student(s) matching the current filters. Already-marked
+            students are skipped by the backend and reported, never overwritten.
+          </p>
+          <div style={{ padding: '0 22px 20px' }}>
+            {markError && (
+              <div className="error-banner" role="alert" style={{ marginBottom: 12 }}>
+                {markError}
+              </div>
+            )}
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
+              <Button type="button" onClick={() => setSelectionForAll('PRESENT')} disabled={markBusy}>
+                Mark all Present
+              </Button>
+              <Button type="button" onClick={() => setSelectionForAll('ABSENT')} disabled={markBusy}>
+                Mark all Absent
+              </Button>
+              <Button type="button" variant="primary" onClick={submitMarkAttendance} disabled={markBusy}>
+                {markBusy ? 'Saving…' : 'Save attendance'}
+              </Button>
+            </div>
+            <div style={{ display: 'grid', gap: 8 }}>
+              {filtered.map((row) => (
+                <label
+                  key={row.uid}
+                  style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}
+                >
+                  <span style={{ minWidth: 220 }}>
+                    {row.name}
+                    {row.rollNumber ? ` (${row.rollNumber})` : ''}
+                  </span>
+                  <select
+                    className="input"
+                    style={{ width: 160 }}
+                    aria-label={`Attendance for ${row.name}`}
+                    value={selectionFor(row)}
+                    disabled={markBusy}
+                    onChange={(e) =>
+                      setMarkSelections((current) => ({ ...current, [row.uid]: e.target.value }))
+                    }
+                  >
+                    <option value="PRESENT">Present</option>
+                    <option value="ABSENT">Absent</option>
+                    <option value="LATE">Late</option>
+                  </select>
+                  <span style={{ color: 'var(--muted)', fontSize: 12.5 }}>
+                    Current: {row.attendanceStatus || 'No record'}
+                  </span>
+                </label>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
       <div className="card">
         {loading ? (
           <Loader label="Loading students…" />
@@ -667,13 +829,26 @@ export const StudentsPage = () => {
             value={form.tradeId}
             onChange={(e) => changeTrade(e.target.value)}
           >
-            <option value="">{editing ? 'Select trade' : 'Unassigned (no trade)'}</option>
+            <option value="">{tradesLoading ? 'Loading trades…' : editing ? 'Select trade' : 'Unassigned (no trade)'}</option>
             {trades.map((trade) => (
               <option key={trade.code} value={trade.code}>
                 {trade.code} — {trade.name}
               </option>
             ))}
           </Select>
+          {tradesLoading && (
+            <p style={{ color: 'var(--muted)', fontSize: 12.5, margin: '6px 0 0' }}>Loading trades…</p>
+          )}
+          {!tradesLoading && tradesError && (
+            <p style={{ color: '#b42318', fontSize: 12.5, margin: '6px 0 0' }}>
+              Trades could not be loaded: {tradesError} Close and reopen this form to retry.
+            </p>
+          )}
+          {!tradesLoading && !tradesError && tradesLoaded && !trades.length && (
+            <p style={{ color: 'var(--muted)', fontSize: 12.5, margin: '6px 0 0' }}>
+              No trades available yet. Add a trade first.
+            </p>
+          )}
         </div>
         <div className="form-row">
           <Input

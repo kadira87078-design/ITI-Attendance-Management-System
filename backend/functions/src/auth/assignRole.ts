@@ -1,19 +1,20 @@
 /**
  * Role assignment Cloud Function.
  *
- * Only an authenticated, active PRINCIPAL may change another user's role.
+ * Only an authenticated, active ADMIN may change another user's role.
  *
  * Security rules enforced here (privilege escalation prevention):
  *   - A user cannot modify their own role.
- *   - Only PRINCIPAL may call this function.
+ *   - Only ADMIN may call this function.
  *   - Target user must exist in Firebase Authentication and Firestore.
- *   - Target role must be one of: PRINCIPAL, TEACHER, STUDENT.
- *   - Setting a target role to PRINCIPAL is blocked to prevent unauthorized
- *     privilege escalation (bootstrap procedure documented in README).
+ *   - Target role must be one of: TEACHER, STUDENT.
+ *   - Setting a target role to ADMIN or PRINCIPAL is blocked to prevent
+ *     unauthorized privilege escalation (the separately approved controlled
+ *     provisioning procedure is documented in README).
  *
  * On success:
  *   - Firebase Auth custom claim `role` is updated (trusted authorization source).
- *   - The Firestore users document is synchronized.
+ *   - The Firestore role-specific profile is updated or moved.
  *   - The change is recorded in the audit log.
  */
 
@@ -39,7 +40,7 @@ export interface AssignRoleResponse {
 export const assignRole = onCall<AssignRoleRequest>(
   async (request): Promise<AssignRoleResponse> => {
     // ------------------------------------------------------------------
-    // 1. Authenticate and authorize the caller (PRINCIPAL only).
+    // 1. Authenticate and authorize the caller (ADMIN only).
     // ------------------------------------------------------------------
     if (!request.auth) {
       throw new HttpsError("unauthenticated", "Authentication required.");
@@ -75,9 +76,18 @@ export const assignRole = onCall<AssignRoleRequest>(
     }
 
     // ------------------------------------------------------------------
-    // 4. Block setting target role to PRINCIPAL (prevents unauthorized
-    //     privilege escalation). Bootstrap procedure documented in README.
+    // 4. Block ADMIN and PRINCIPAL target roles (prevents unauthorized
+    //    privilege escalation). The controlled provisioning procedure is
+    //    documented in README.
     // ------------------------------------------------------------------
+    if (role === "ADMIN") {
+      throw new HttpsError(
+        "permission-denied",
+        "Assigning the ADMIN role is not allowed via this endpoint. " +
+          "Use the separately approved controlled administrator provisioning procedure (see README).",
+      );
+    }
+
     if (role === "PRINCIPAL") {
       throw new HttpsError(
         "permission-denied",
@@ -100,11 +110,33 @@ export const assignRole = onCall<AssignRoleRequest>(
       throw new HttpsError("internal", "Failed to look up the target user.");
     }
 
-    const targetDoc = await adminDb.collection("users").doc(targetAuthUser.uid).get();
-    if (!targetDoc.exists) {
+    // Determine the current role from custom claims or by checking role-specific collections.
+    const currentClaims = targetAuthUser.customClaims || {};
+    const currentRole = isValidRole(currentClaims.role) ? currentClaims.role : null;
+
+    // Helper to find the user's document in role-specific collections.
+    async function findUserDocument(): Promise<{
+      doc: admin.firestore.DocumentSnapshot;
+      sourceCollection: string;
+    }> {
+      if (currentRole) {
+        const doc = await adminDb.collection(currentRole.toLowerCase() + "s").doc(targetAuthUser.uid).get();
+        if (!doc.exists) {
+          throw new HttpsError("not-found", "Target user profile does not exist.");
+        }
+        return { doc, sourceCollection: currentRole.toLowerCase() + "s" };
+      }
+      // Fallback: check all role collections.
+      for (const coll of ["admins", "principals", "teachers", "students"]) {
+        const doc = await adminDb.collection(coll).doc(targetAuthUser.uid).get();
+        if (doc.exists) {
+          return { doc, sourceCollection: coll };
+        }
+      }
       throw new HttpsError("not-found", "Target user profile does not exist.");
     }
 
+    const { doc: targetDoc, sourceCollection } = await findUserDocument();
     const previousRole = (targetDoc.data()?.role as string | undefined) ?? null;
 
     // ------------------------------------------------------------------
@@ -113,10 +145,25 @@ export const assignRole = onCall<AssignRoleRequest>(
     await adminAuth.setCustomUserClaims(targetAuthUser.uid, { role });
 
     const now = new Date();
-    await targetDoc.ref.update({
-      role,
-      updatedAt: now,
-    });
+
+    // If role changed, move document to new collection.
+    const targetCollection = role.toLowerCase() + "s";
+    if (sourceCollection !== targetCollection) {
+      // Move document: delete from old, create in new.
+      await adminDb.collection(sourceCollection).doc(targetAuthUser.uid).delete();
+      const docData = targetDoc.data() || {};
+      await adminDb.collection(targetCollection).doc(targetAuthUser.uid).create({
+        ...docData,
+        role,
+        updatedAt: new Date(),
+      });
+    } else {
+      // Same collection, just update.
+      await adminDb.collection(sourceCollection).doc(targetAuthUser.uid).update({
+        role,
+        updatedAt: new Date(),
+      });
+    }
 
     // ------------------------------------------------------------------
     // 6. Audit log the role change.

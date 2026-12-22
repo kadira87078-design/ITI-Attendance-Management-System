@@ -41,32 +41,50 @@ const friendlyAuthError = (err) => {
 };
 
 const readUserProfile = async (firebaseUser) => {
-  const userSnap = await getDoc(doc(db, 'users', firebaseUser.uid));
-  if (!userSnap.exists()) {
-    throw new Error(
-      'Your account has no application profile. Ask the principal to create your account again.'
-    );
-  }
-
-  const data = userSnap.data() || {};
-  // Match backend role resolution: trusted custom claims take precedence, and
-  // the users/{uid} document is the fallback. (Firestore rules and Cloud
-  // Functions use the same order.)
+  // First, check custom claims for role.
   let role = null;
   try {
     const token = await firebaseUser.getIdTokenResult();
     role = normalizeRole(token.claims?.role);
   } catch {
-    // Fall through to the users document.
+    // Fall through to Firestore profile.
+  }
+
+  // Read from role-specific collections.
+  const collections = ['admins', 'principals', 'teachers', 'students'];
+  let userSnap = null;
+  for (const coll of ['admins', 'principals', 'teachers', 'students']) {
+    const snap = await getDoc(doc(db, coll, firebaseUser.uid));
+    if (snap.exists()) {
+      userSnap = snap;
+      break;
+    }
+  }
+
+  if (!userSnap || !userSnap.exists()) {
+    throw new Error(
+      'Your account has no application profile. Ask the principal to create your account again.'
+    );
+  }
+
+  const profileData = userSnap.data() || {};
+
+  // Match backend role resolution: trusted custom claims take precedence, and
+  // the role-specific document is the fallback.
+  try {
+    const token = await firebaseUser.getIdTokenResult();
+    role = normalizeRole(token.claims?.role);
+  } catch {
+    // Fall through to the Firestore document.
   }
   if (!role) {
-    role = normalizeRole(data.role);
+    role = normalizeRole(profileData.role);
   }
   if (!role) {
     throw new Error('Your account has an invalid role. Contact the principal.');
   }
 
-  const backendStatus = String(data.status || 'INACTIVE').toUpperCase();
+  const backendStatus = String(profileData.status || 'INACTIVE').toUpperCase();
   if (backendStatus !== 'ACTIVE') {
     throw new Error(
       `Your account is ${fromBackendStatus(backendStatus).toLowerCase()}. Contact the principal.`
@@ -76,20 +94,20 @@ const readUserProfile = async (firebaseUser) => {
   const profile = {
     id: firebaseUser.uid,
     uid: firebaseUser.uid,
-    email: data.email || firebaseUser.email || '',
-    username: data.username || '',
-    phone: data.phone || '',
-    address: data.address || '',
-    name: data.name || firebaseUser.displayName || 'User',
+    email: profileData.email || firebaseUser.email || '',
+    username: profileData.username || '',
+    phone: profileData.phone || '',
+    address: profileData.address || '',
+    name: profileData.name || firebaseUser.displayName || 'User',
     role,
-    backendRole: data.role,
+    backendRole: profileData.role,
     status: fromBackendStatus(backendStatus),
     backendStatus,
     studentId: role === 'student' ? firebaseUser.uid : null,
     teacherId: role === 'teacher' ? firebaseUser.uid : null,
     displayTeacherId: null,
     joiningYear: null,
-    loginId: data.loginId || null,
+    loginId: profileData.loginId || null,
     tradeId: '',
     trades: []
   };
@@ -107,10 +125,10 @@ const readUserProfile = async (firebaseUser) => {
     let student = null;
     let studentDocId = null;
     try {
-      const data = await callFunction('getStudent', { studentUid: firebaseUser.uid });
-      if (data && typeof data === 'object') {
-        student = data;
-        studentDocId = data.studentDocId || data.studentKey || null;
+      const studentResult = await callFunction('getStudent', { studentUid: firebaseUser.uid });
+      if (studentResult && typeof studentResult === 'object') {
+        student = studentResult;
+        studentDocId = studentResult.studentDocId || studentResult.studentKey || null;
       }
     } catch {
       // Fall through to the legacy direct read below.
@@ -280,6 +298,28 @@ export const authService = {
       return await callFunction('updateOwnProfile', payload);
     } catch (err) {
       throw new Error(err?.message || 'Could not update your contact details.');
+    }
+  },
+
+  /**
+   * Phase 8: ADMIN self-service email change. Routed through the trusted
+   * backend updateOwnProfile (ADMIN-only email field server-side), which
+   * validates format/uniqueness and synchronizes Firebase Auth + Firestore
+   * with rollback on failure. No other role may use this.
+   */
+  async updateOwnEmail(email, role = null) {
+    const user = auth.currentUser;
+    if (!user) throw new Error('You are not signed in.');
+    const effectiveRole = String(role || getCachedProfile()?.role || '').toLowerCase();
+    if (effectiveRole && effectiveRole !== 'admin') {
+      throw new Error('Only administrators can change their own email address here. Contact your administrator.');
+    }
+    const value = String(email || '').trim();
+    if (!value) throw new Error('Enter your new email address.');
+    try {
+      return await callFunction('updateOwnProfile', { email: value });
+    } catch (err) {
+      throw new Error(err?.message || 'Could not update your email address.');
     }
   },
 

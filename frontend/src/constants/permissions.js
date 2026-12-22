@@ -22,6 +22,7 @@ const MANAGEMENT_PERMISSIONS = [
   'teacher.permanentDelete',
   'user.enable',
   'request.view',
+  'attendance.create',
   'profile.edit'
 ];
 
@@ -63,6 +64,7 @@ export const PERMISSIONS = {
     'student.view',
     'trade.view',
     'holiday.view',
+    'attendance.create',
     'request.create',
     'request.view',
     'profile.edit'

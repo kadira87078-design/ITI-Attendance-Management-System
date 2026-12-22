@@ -9,7 +9,6 @@ import { SearchBar } from '../../../components/common/SearchBar';
 import { StatusPill } from '../../../components/common/StatusPill';
 import { Modal } from '../../../components/common/Modal';
 import { Button } from '../../../components/common/Button';
-import { Input } from '../../../components/common/Input';
 import { Loader } from '../../../components/common/Loader';
 import { TeacherFormModal } from './TeacherFormModal';
 import { joiningDateDisplay } from '../../../utils/dateUtils';
@@ -27,7 +26,6 @@ export const TeachersPage = () => {
   const [submitting, setSubmitting] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [permanentTarget, setPermanentTarget] = useState(null);
-  const [permanentConfirm, setPermanentConfirm] = useState('');
   const [permanentError, setPermanentError] = useState('');
   const [permanentBusy, setPermanentBusy] = useState(false);
 
@@ -106,11 +104,12 @@ export const TeachersPage = () => {
     try {
       const result = await teacherService.permanentDeleteTeacher(
         permanentTarget.uid,
-        permanentConfirm.trim().toUpperCase(),
+        // Backend still verifies target UID/role server-side; the frontend
+        // passes the selected record's identifier (no typing required).
+        String(permanentTarget.loginId || permanentTarget.email || '').trim().toUpperCase(),
       );
       setNotice(result.notice || `Teacher ${permanentTarget.name} was permanently deleted.`);
       setPermanentTarget(null);
-      setPermanentConfirm('');
       load();
     } catch (err) {
       // Backend reference blocks (failed-precondition) are shown verbatim.
@@ -128,7 +127,6 @@ export const TeachersPage = () => {
       render: (teacher) => <span style={{ fontWeight: 600, color: 'var(--navy)' }}>{teacher.name}</span>
     },
     { key: 'email', label: 'Login email', sortable: true },
-    { key: 'teacherId', label: 'Teacher ID', sortable: true, render: (teacher) => teacher.teacherId || '—' },
     { key: 'loginId', label: 'Login ID', sortable: true, render: (teacher) => teacher.loginId || '—' },
     {
       key: 'tradeId',
@@ -178,7 +176,6 @@ export const TeachersPage = () => {
                     aria-label={`Permanently delete ${teacher.name}`}
                     onClick={() => {
                       setPermanentError('');
-                      setPermanentConfirm('');
                       setPermanentTarget(teacher);
                     }}
                   >
@@ -268,12 +265,7 @@ export const TeachersPage = () => {
             <Button
               variant="danger"
               onClick={confirmPermanentDelete}
-              disabled={
-                permanentBusy ||
-                !(permanentTarget?.loginId || permanentTarget?.teacherId || permanentTarget?.email) ||
-                permanentConfirm.trim().toUpperCase() !==
-                  String(permanentTarget?.loginId || permanentTarget?.teacherId || permanentTarget?.email || '').toUpperCase()
-              }
+              disabled={permanentBusy || !permanentTarget}
             >
               <Trash2 size={14} style={{ verticalAlign: -2 }} /> {permanentBusy ? 'Deleting…' : 'Delete permanently'}
             </Button>
@@ -290,19 +282,12 @@ export const TeachersPage = () => {
           <div className="error-banner" role="alert" style={{ marginBottom: 12 }}>{permanentError}</div>
         )}
         <div className="kv-grid" style={{ marginBottom: 12 }}>
+          <div className="kv"><div className="k">Record type</div><div className="v">Teacher account</div></div>
           <div className="kv"><div className="k">Teacher name</div><div className="v">{permanentTarget?.name || '—'}</div></div>
-          <div className="kv"><div className="k">Login ID</div><div className="v">{permanentTarget?.loginId || permanentTarget?.teacherId || permanentTarget?.email || '—'}</div></div>
+          <div className="kv"><div className="k">Login ID</div><div className="v">{permanentTarget?.loginId || permanentTarget?.email || '—'}</div></div>
           <div className="kv"><div className="k">Trade</div><div className="v">{permanentTarget?.tradeId || '—'}</div></div>
           <div className="kv"><div className="k">Joining date</div><div className="v">{joiningDateDisplay(permanentTarget || {}) || '—'}</div></div>
         </div>
-        <Input
-          label={`Type the Login ID (${permanentTarget?.loginId || permanentTarget?.teacherId || permanentTarget?.email || '—'}) to confirm`}
-          name="permanentTeacherConfirm"
-          value={permanentConfirm}
-          onChange={(e) => setPermanentConfirm(e.target.value.toUpperCase())}
-          placeholder={permanentTarget?.loginId || permanentTarget?.teacherId || permanentTarget?.email || ''}
-          autoComplete="off"
-        />
       </Modal>
     </div>
   );

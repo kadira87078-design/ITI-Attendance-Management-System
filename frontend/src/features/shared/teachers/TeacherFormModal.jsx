@@ -16,7 +16,17 @@ import { isValidPhoneInput, PHONE_REQUIRED_MESSAGE, PHONE_INVALID_MESSAGE } from
  * onSubmit(values) must resolve on success (the modal then closes) and
  * reject/throw on failure (the modal stays open showing the error).
  */
-export const TeacherFormModal = ({ open, mode = 'create', teacher = null, trades = [], onClose, onSubmit }) => {
+export const TeacherFormModal = ({
+  open,
+  mode = 'create',
+  teacher = null,
+  trades = [],
+  tradesLoading = false,
+  tradesLoaded = false,
+  tradesError = '',
+  onClose,
+  onSubmit
+}) => {
   const editing = mode === 'edit';
   const [form, setForm] = useState({ name: '', joiningDate: '', tradeId: '', status: 'Active', phone: '', email: '' });
   const [error, setError] = useState('');
@@ -87,7 +97,7 @@ export const TeacherFormModal = ({ open, mode = 'create', teacher = null, trades
       footer={
         <>
           <Button onClick={() => onClose?.()} disabled={submitting}>Cancel</Button>
-          <Button variant="primary" onClick={submit} disabled={submitting}>
+          <Button variant="primary" onClick={submit} disabled={submitting || tradesLoading}>
             {submitting ? 'Saving…' : editing ? 'Save changes' : 'Create teacher'}
           </Button>
         </>
@@ -141,13 +151,26 @@ export const TeacherFormModal = ({ open, mode = 'create', teacher = null, trades
           value={form.tradeId}
           onChange={(e) => setForm({ ...form, tradeId: e.target.value })}
         >
-          <option value="">No trade</option>
+          <option value="">{tradesLoading ? 'Loading trades…' : 'No trade'}</option>
           {trades.map((trade) => (
             <option key={trade.code} value={trade.code}>
               {trade.code} — {trade.name}
             </option>
           ))}
         </Select>
+        {tradesLoading && (
+          <p style={{ color: 'var(--muted)', fontSize: 12.5, margin: '6px 0 0' }}>Loading trades…</p>
+        )}
+        {!tradesLoading && tradesError && (
+          <p style={{ color: '#b42318', fontSize: 12.5, margin: '6px 0 0' }}>
+            Trades could not be loaded: {tradesError} Close and reopen this form to retry.
+          </p>
+        )}
+        {!tradesLoading && !tradesError && tradesLoaded && !trades.length && (
+          <p style={{ color: 'var(--muted)', fontSize: 12.5, margin: '6px 0 0' }}>
+            No trades available yet. Add a trade first.
+          </p>
+        )}
         <Select label="Status" name="status" value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })}>
           <option>Active</option>
           <option>Inactive</option>

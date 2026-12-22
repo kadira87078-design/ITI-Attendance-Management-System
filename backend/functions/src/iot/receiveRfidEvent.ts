@@ -86,8 +86,7 @@ export const receiveRfidEvent = onCall<ReceiveRfidEventRequest>(
     // 3. Validate the student card.
     // ------------------------------------------------------------------
     const studentsSnapshot = await adminDb
-      .collection("users")
-      .where("role", "==", "STUDENT")
+      .collection("students")
       .where("cardId", "==", cardUid.trim())
       .limit(1)
       .get();
