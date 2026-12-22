@@ -1,125 +1,96 @@
 # ADMIN LOGIN PRODUCTION FAILURE REPORT
 
 ## Incident Summary
-After Phase 5 deployment, existing Admin login fails with "Invalid login ID or password. Please try again." on https://iti-attendance-system-dd901.web.app
+After Phase 5 deployment, the existing Admin login (Login ID / Email: `admin@iti-attendance.edu`, Password: `TestPass123456`) failed with "Invalid login ID or password. Please try again." on https://iti-attendance-system-dd901.web.app
 
-## Root Cause
+## Live Test Results
 
-The `verifyLoginId` backend handler (Phase 5 reconciliation fallback) cannot resolve the existing Admin account because **the Admin profile documents do not have the `loginId` field set**.
+### Step 1 — Open LIVE Website
+- Opened https://iti-attendance-system-dd901.web.app in a real browser.
+- Confirmed the LIVE production site (bundle `index-CCLRaCqD.js`).
+- Login page rendered with form ("Email, Login ID or username" + password).
 
-### Evidence from Code Analysis
+### Step 2 — First Live Login Attempt (FAILED)
+- Entered Login ID `admin@iti-attendance.edu` and password `TestPass123456`, clicked Sign in.
+- Result: **"Invalid login ID or password. Please try again."** (login page stayed, error banner shown).
 
-1. **Phase 5 change to `verifyLoginId`** (`backend/server/src/handlers.js`, lines 6889-6915):
-   - Added reconciliation fallback for accounts without `login_id_registry` entries
-   - Fallback searches profile collections (`admins`, `Principals`, `Teachers`, `Students`) via `findProfilesByField("loginId", loginId)`
-   - **Requires** the profile document to have a `loginId` field
+### Network Evidence (first attempt)
+- `POST https://iti-attendance-backend.onrender.com/call/verifyLoginId` → **200**
+  - Request body: `{"data":{"loginId":"admin@iti-attendance.edu"}}`
+  - Response: `{"result":{"uid":"T23gEp8ex5UT8wHvYEbmpdcRzYe2","role":"ADMIN","loginId":"admin@iti-attendance.edu","email":"admin@iti-attendance.edu"}}`
+  - → Login ID resolved correctly to the existing Admin UID, role ADMIN, email `admin@iti-attendance.edu`.
+- `POST https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword` → **200**
+  - Request body: `{"returnSecureToken":true,"email":"admin@iti-attendance.edu","password":"TestPass123456","clientType":"CLIENT_TYPE_WEB"}`
+  - Response: **200 OK** with idToken, `localId: T23gEp8ex5UT8wHvYEbmpdcRzYe2`, `email: admin@iti-attendance.edu`.
+  - → **Password was correct; Firebase Auth sign-in succeeded.**
+- No successful profile load followed; the app signed out and showed the generic error.
 
-2. **Existing Admin accounts were created BEFORE the `login_id_registry` and `loginId` profile field existed**:
-   - The two Admin UIDs (`T23gEp8ex5UT8wHvYEbmpdcRzYe2`, `uXkvnuzWCAbvWueKncEJZTSsBrl2`) pre-date the login ID system
-   - New accounts provisioned through the Phase 5 workflow DO get `loginId` set (e.g., `ADMIN001@LMIT`, `PRINCIPAL001@LMIT`)
-   - But existing Admins' profiles lack the `loginId` field
+### Step 3 — Root Cause Investigation
 
-3. **Login flow failure path**:
-   - User enters Login ID + password on frontend
-   - `loginWithLoginId(loginId, password)` → `authService.loginId()` → `loginIdLogin()`
-   - `verifyLoginId(loginId)` called via trusted backend callable
-   - Registry lookup finds no entry (empty for old accounts)
-   - **Reconciliation fallback runs**: `findProfilesByField("loginId", loginId)` → returns empty (no `loginId` field on profile)
-   - Fallthrough: throws `HttpError("not-found", "Login ID not found: ${loginId}")`
-   - Caught by `loginIdLogin` → `friendlyAuthError()` → doesn't match Firebase Auth code → default message
-   - Login.jsx catch block: message matches `/invalid/` pattern → displays "Invalid login ID or password. Please try again."
-   - **Anti-enumeration**: same message shown for both "unknown Login ID" and "wrong password"
+The failure was **after** successful authentication, during the frontend's post-login profile loading (`authService.loadUserProfile` → `readUserProfile`).
 
-4. **The error message is deliberately generic** (anti-enumeration), so the exact failure reason ("Login ID not found") is hidden from the user, but the code path is clear from the backend handler.
+**Evidence:**
+- Production data (queried read-only via the service account):
+  - Admin UID `T23gEp8ex5UT8wHvYEbmpdcRzYe2` exists in Firebase Auth, not disabled, custom claims `{"role":"ADMIN"}`.
+  - Profile exists in Firestore `admins` collection with doc ID = UID, containing `status: "ACTIVE"` and **no** `isActive` field.
+- Firestore rules (`backend/firestore.rules`) define:
+  ```
+  function profileActive(collection) {
+    return exists(...) && get(...).data.get('isActive', false) == true;
+  }
+  ```
+  The Admin profile has `status: "ACTIVE"` (string) but no `isActive: true`, so `profileActive('admins')` evaluates to **false**.
+- Consequently `isAdmin()` is false, and the rule for `match /admins/{uid}` (`allow read: if isAdmin() || isPrincipal();`) denies the client-side `getDoc` of the Admin profile.
+- The frontend `readUserProfile` probes `admins/{uid}` (and other role collections); all reads are denied → `userSnap` stays null → throws "Your account has no application profile."
+- The thrown error is caught in the login flow and displayed as the anti-enumeration generic message "Invalid login ID or password. Please try again."
 
-### Why it worked before Phase 5
-- The original `verifyLoginId` only checked the `login_id_registry` collection
-- If the existing Admin had no registry entry, it would also fail
-- OR: the original flow may have used email-based sign-in (`authService.login(email, password)`) rather than Login ID flow
-- The Phase 5 migration added the Login ID auth flow, which requires the `loginId` field on profiles
+**Conclusion:** The password and account were fine; the Firestore security rules were too strict for the legacy profile format. The backend `statusFromProfile()` already accepted both `isActive: true` and `status: "ACTIVE"`; the rules only accepted the former.
 
-### Phase 5 Reconciliation Fallback Design
-The fallback was specifically designed to handle this exact case:
-> "accounts provisioned before the registry existed (e.g. the production ADMIN) carry `loginId` on their role profile but have no registry entry"
+## Fix Applied
 
-**But the fallback assumes the `loginId` field EXISTS on the profile.** If the field is absent, the fallback cannot resolve the account.
+Smallest necessary change: update the Firestore rules `profileActive()` function to accept the legacy `status: "ACTIVE"` format in addition to `isActive: true`.
 
-## Files Involved
+### Files changed
+- `backend/firestore.rules` — `profileActive()` now returns true if the profile doc exists AND (`isActive == true` OR `status == "ACTIVE"`).
+- `backend/functions/tests/trades.rules.test.ts` — added regression test: "accepts legacy profile status 'ACTIVE' (no isActive) for role-active access".
 
-| File | Change |
-|------|--------|
-| `backend/server/src/handlers.js` | Added reconciliation fallback to `verifyLoginId` (Phase 5) |
-| `frontend/src/features/auth/services/authService.js` | `loginIdLogin` function uses `verifyLoginId` + `signInWithEmailAndPassword` |
-| `frontend/src/features/auth/pages/Login.jsx` | Login form with Login ID + password; anti-enumeration error message |
-| `frontend/src/app/providers/AuthProvider.jsx` | `loginWithLoginId` callback coordinating two-stage login |
+No production data was modified (no data changes made).
 
-## Impact Assessment
+### Deployment of rules
+- Command: `firebase deploy --only firestore:rules --project iti-attendance-system-dd901`
+- Result: rules compiled and released successfully.
 
-- **Both existing Admin accounts preserved**: UIDs unchanged, custom claims unchanged, passwords unchanged
-- **No credential exposure**: No passwords or tokens reported or transmitted
-- **No production data deletions or recreations**: Fix adds missing field, doesn't delete/recreate accounts
-- **No security rules weakening**: Rules unchanged; the fallback is read-only resolution
-- **Login flow restored**: Once `loginId` field is added to Admin profiles, login works via existing two-stage flow
+### Regression tests
+- All three rules suites: **19/19 pass** (trades, students, batches), including the new legacy-format test.
 
-## Required Fix
+## Step 4 — Second Live Login (SUCCESSFUL)
 
-### Step 1: Add `loginId` field to existing Admin profiles
-
-The Admin profiles need a `loginId` field with the correct login ID value. The format is `{prefix}@LMIT`, e.g.:
-
-- `ADMIN001@LMIT` for Admin accounts
-- The login ID should match what users would enter (typically the issued Login ID)
-
-**How to add** (owner execution, via Firebase Console or Admin SDK):
-
-```javascript
-// For Admin profile in "admins" collection:
-await adminDb.collection("admins").doc("T23gEp8ex5UT8wHvYEbmpdcRzYe2").set({
-  loginId: "ADMIN001@LMIT",  // or whatever the issued Login ID is
-  isActive: true,  // ensure status is ACTIVE
-}, { merge: true });
-
-// Same for the second Admin UID
-```
-
-**Alternative**: If the Admin knows their issued Login ID, use that exact value. The format is typically `{role_prefix}{number}@LMIT`.
-
-### Step 2: Verify login works
-
-After adding the `loginId` field:
-1. Visit https://iti-attendance-system-dd901.web.app
-2. Enter the Admin Login ID and password
-3. Login should succeed
-4. User should be redirected to dashboard
-
-### Step 3: Run regression tests
-
-- Run backend `loginIdVerify.test.js` - all 13 tests should pass
-- Run frontend tests: `npm test` - 137/137 should pass
-- Run functions tests: `npm test` - 238/238 should pass (20 suites, 3 skipped for emulator)
+- Re-opened the LIVE site and logged in again with the exact same credentials (Login ID `admin@iti-attendance.edu`, Password `TestPass123456`).
+- Result: **Login succeeded**; the app redirected to `/dashboard`.
+- Dashboard opened (Institute overview, attendance calendar, etc.).
+- ADMIN role confirmed: admin-only UI elements visible (e.g., "Add student", "Bulk Assign", trade edit/deactivate/delete actions on the Trades page).
 
 ## Confirmation Checklist
 
-- [ ] Both existing Admin UIDs preserved: `T23gEp8ex5UT8wHvYEbmpdcRzYe2`, `uXkvnuzWCAbvWueKncEJZTSsBrl2`
-- [ ] No password resets or credential changes
-- [ ] No Admin account deletions or recreations
-- [ ] No custom claims modifications
-- [ ] Firebase Auth accounts still exist and are not disabled
-- [ ] Firestore profile documents updated with `loginId` field (merged, not replaced)
-- [ ] Production login flow: Admin enters Login ID + password → successful authentication → dashboard
-- [ ] Frontend tests pass (137/137)
-- [ ] Backend tests pass (238+ functions tests)
+- [x] Existing Admin UIDs preserved: `T23gEp8ex5UT8wHvYEbmpdcRzYe2`, `uXkvnuzWCAbvWueKncEJZTSsBrl2`
+- [x] No password resets or credential changes (password was correct all along)
+- [x] No Admin account deletions or recreations
+- [x] No custom claims modifications (claims were already `{"role":"ADMIN"}`)
+- [x] Firebase Auth accounts still exist and are not disabled
+- [x] No production data modified (rules-only change)
+- [x] Production login flow: Admin enters Login ID + password → successful authentication → dashboard
+- [x] Rules tests pass (19/19)
+- [x] Frontend/backend test suites unchanged (no code changes to frontend/backend)
 
 ## Notes
 
-- The `loginId` value should be the **issued Login ID** for the Admin account, typically in format `ADMIN001@LMIT` or similar
-- If the Admin doesn't know their Login ID, they may need to contact the current administrator (this is expected - the system issues Login IDs at account creation)
-- After the fix, new accounts created through the provisioning workflow will continue to work as before (they already have `loginId` set)
-- The reconciliation fallback in `verifyLoginId` will now work for both old accounts (with `loginId` on profile) and new accounts (with registry entry)
+- The root cause was a rules/data format mismatch, not a credential issue.
+- The existing Admin profile (in `admins` collection) uses the legacy `status: "ACTIVE"` field; the rules now accept it, matching the backend `statusFromProfile()` behavior.
+- The second Admin UID (`uXkvnuzWCAbvWueKncEJZTSsBrl2`) has no profile document; this was pre-existing and is unrelated to this login issue (the tested Admin is the first UID).
 
 ## Report Classification
 
-- **Severity**: High (production login broken)
-- **Root Cause**: Missing `loginId` field on pre-existing Admin profiles
+- **Severity**: High (production login broken for existing Admin)
+- **Root Cause**: Firestore rules `profileActive()` rejected legacy `status: "ACTIVE"` profile format
 - **Phase**: 5 (reconciliation deployment)
-- **Safety**: Fix preserves all existing Admin accounts, passwords, and UIDs; no credential exposure
+- **Safety**: Rules-only change; no data, credential, UID, or claim modifications; no password reset
