@@ -45,11 +45,13 @@ describe('Issue 2 student trade visibility wiring', () => {
     assert.ok(src.includes("myTradeCodes.includes(String(trade.code).trim().toUpperCase())"));
   });
 
-  it('resolves the student enrollment trade via backend/cached profile, not students/{uid}', () => {
+  it('loads trades via the trusted backend listTrades callable (Task 6), not direct Firestore reads', () => {
     const src = read('src/services/tradeService.js');
-    assert.ok(!src.includes("doc(db, 'students', uid)"));
-    assert.ok(src.includes("callFunction('getStudent', { studentUid: uid })"));
-    assert.ok(src.includes('getCachedProfile()'));
+    assert.ok(src.includes("callFunction('listTrades'"));
+    assert.ok(!src.includes("from 'firebase/firestore'"));
+    assert.ok(!src.includes("collection(db, 'Trades')"));
+    assert.ok(!src.includes("collection(db, 'Students')"));
+    assert.ok(!src.includes('getTeacherScopeIds'));
   });
 
   it('guards TradeDetailPage for students and shows own attendance instead of a roster count', () => {
@@ -110,12 +112,12 @@ describe('Phase 7 Correction manual email + Login ID sign-in', () => {
     assert.ok(teacherForm.includes("'Email *'"));
   });
 
-  it('Login resolves only non-email identifiers via backend; emails sign in directly', () => {
+  it('Login is Login ID + password only (backend resolution, no email path)', () => {
     const login = read('src/features/auth/pages/Login.jsx');
-    assert.ok(login.includes('const looksLikeEmail ='));
-    assert.ok(login.includes('if (!looksLikeEmail)'));
-    assert.ok(login.includes("callFunction('resolveUsername', { username: identifier })"));
-    assert.ok(login.includes('Email, Login ID or username'));
+    assert.ok(login.includes('loginWithLoginId'));
+    assert.ok(!login.includes('const looksLikeEmail ='));
+    assert.ok(!login.includes("callFunction('resolveUsername'"));
+    assert.ok(login.includes('Sign in with your Login ID'));
   });
 });
 

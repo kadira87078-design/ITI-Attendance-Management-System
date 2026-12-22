@@ -30,7 +30,7 @@ async function getTeacherScope(teacherUid) {
   const tradeIds = new Set();
   const batchIds = new Set();
 
-  snapshot.forEach((doc) => {
+  (snapshot.docs || []).forEach((doc) => {
     const data = doc.data() || {};
     if (typeof data.tradeId === "string" && data.tradeId.trim().length > 0) {
       tradeIds.add(data.tradeId.trim());
@@ -66,7 +66,7 @@ async function listStudentsInScope(scope) {
 
   for (const group of chunk(scope.tradeIds)) {
     const snapshot = await adminDb
-      .collection("students")
+      .collection("Students")
       .where("tradeId", "in", group)
       .get();
     snapshot.forEach((doc) => {
@@ -76,7 +76,7 @@ async function listStudentsInScope(scope) {
 
   for (const group of chunk(scope.batchIds)) {
     const snapshot = await adminDb
-      .collection("students")
+      .collection("Students")
       .where("batchId", "in", group)
       .get();
     snapshot.forEach((doc) => {

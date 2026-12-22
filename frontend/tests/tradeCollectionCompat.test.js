@@ -37,20 +37,16 @@ describe('Phase 2 trade collection merge (canonical trades + legacy Trades)', ()
   });
 });
 
-describe('Phase 2 tradeService wiring', () => {
-  it('reads canonical trades, best-effort legacy Trades, merged', () => {
+describe('Phase 5 reconciled tradeService wiring', () => {
+  it('lists via backend listTrades callable (no direct Firestore reads)', () => {
     const src = read('src/services/tradeService.js');
-    assert.ok(src.includes('CANONICAL_TRADE_COLLECTION'));
-    assert.ok(src.includes('LEGACY_TRADE_COLLECTION'));
-    assert.ok(src.includes('mergeTradeCollections(canonicalTrades, legacyTrades)'));
-    // Legacy read is non-fatal (rules may deny capital collection).
-    assert.ok(src.includes('} catch {\n        legacyTrades = [];'));
+    assert.ok(src.includes("callFunction('listTrades'"));
+    assert.ok(!src.includes("from 'firebase/firestore'"));
   });
 
-  it('enrollment counts are non-fatal and never hide the list', () => {
-    const src = read('src/services/tradeService.js');
-    assert.ok(src.includes('Enrollment counts are enrichment only'));
-    assert.ok(src.includes("} catch {\n        // Non-fatal by design: counts fall back to 0 for every trade."));
+  it('merge util remains available for legacy collection handling', () => {
+    const src = read('src/utils/trades.js');
+    assert.ok(src.includes('mergeTradeCollections'));
   });
 });
 

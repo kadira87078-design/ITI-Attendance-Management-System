@@ -2,15 +2,14 @@ import { useEffect, useState } from 'react';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { Eye, EyeOff } from 'lucide-react';
 import { useAuth } from '../../../app/providers/AuthProvider';
-import { callFunction } from '../../../services/api';
 import { Button } from '../../../components/common/Button';
 import { Input } from '../../../components/common/Input';
 import { Loader } from '../../../components/common/Loader';
 
 export const Login = () => {
-  const { user, login, initializing, sessionError, setSessionError } = useAuth();
+  const { user, loginWithLoginId, initializing, sessionError, setSessionError } = useAuth();
   const navigate = useNavigate();
-  const [email, setEmail] = useState('');
+  const [loginId, setLoginId] = useState('');
   const [password, setPassword] = useState('');
   const [showPw, setShowPw] = useState(false);
   const [error, setError] = useState('');
@@ -31,7 +30,7 @@ export const Login = () => {
   const submit = async (e) => {
     e.preventDefault();
     const errs = {};
-    if (!email.trim()) errs.email = 'Email or username is required';
+    if (!loginId.trim()) errs.loginId = 'Login ID is required';
     if (!password) errs.password = 'Password is required';
     setFieldErrors(errs);
     if (Object.keys(errs).length) return;
@@ -40,55 +39,21 @@ export const Login = () => {
     setSessionError?.('');
     setLoading(true);
     try {
-      const identifier = email.trim();
-      let loginEmail = identifier;
-      // Phase 7 Correction: genuine email addresses (with a dot-TLD) sign
-      // in directly — this is the unchanged ADMIN/PRINCIPAL path and one
-      // of the two STUDENT/TEACHER paths. Login IDs (ROLL+TRADE@LMIT,
-      // TRADE@JOINING_YEAR — no dot in the domain part) and usernames are
-      // not emails: resolve them through the trusted backend first, which
-      // maps the Login ID to the account's real Auth email server-side.
-      // The Login ID itself is never passed to Firebase Auth as an email.
-      const looksLikeEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(identifier);
-      if (!looksLikeEmail) {
-        // Username login: resolve via the trusted backend. Genuine
-        // not-found keeps the generic invalid-credential message (no
-        // account enumeration), but transient unavailability (e.g. the
-        // free-tier backend waking from sleep) is retried and then
-        // reported honestly instead of masquerading as a bad password.
-        // normalizeFunctionError strips the `functions/` prefix, so accept
-        // both spellings plus the friendly "Cannot reach the backend" text.
-        const isUnavailable = (err) =>
-          err?.code === 'functions/unavailable' ||
-          err?.code === 'unavailable' ||
-          /unavailable|cannot reach the backend/i.test(String(err?.message || ''));
-        let resolved = null;
-        let resolveErr = null;
-        for (let attempt = 0; attempt < 3 && !resolved; attempt++) {
-          try {
-            resolved = await callFunction('resolveUsername', { username: identifier });
-          } catch (err) {
-            resolveErr = err;
-            if (!isUnavailable(err) || attempt === 2) break;
-            // eslint-disable-next-line no-await-in-loop
-            await new Promise((r) => setTimeout(r, (attempt + 1) * 2000));
-          }
-        }
-        if (!resolved) {
-          const unavailable = isUnavailable(resolveErr);
-          setError(
-            unavailable
-              ? 'Could not reach the sign-in server. Please wait a moment and try again.'
-              : 'Invalid email or password. Please try again.',
-          );
-          return;
-        }
-        loginEmail = resolved.email;
-      }
-      await login(loginEmail, password);
+      // Login ID + Password only (all roles). The backend resolves the
+      // Login ID to the account; Firebase Auth verifies the password.
+      // No email is ever entered or required by the user.
+      await loginWithLoginId(loginId.trim(), password);
       navigate('/dashboard', { replace: true });
     } catch (err) {
-      setError(err.message || 'Invalid email or password.');
+      const message = String(err?.message || '');
+      if (/not active|disabled|has been disabled/i.test(message)) {
+        setError('Your account is not active. Contact the administrator.');
+      } else if (/unavailable|network|cannot reach/i.test(message)) {
+        setError('Could not reach the sign-in server. Please wait a moment and try again.');
+      } else {
+        // Anti-enumeration: unknown Login ID and wrong password share one message.
+        setError('Invalid login ID or password. Please try again.');
+      }
     } finally {
       setLoading(false);
     }
@@ -99,7 +64,7 @@ export const Login = () => {
       <div className="card login-card">
         <img className="logo" src="/assets/logo.png" alt="Lalji Mehrotra Technical Institute logo" />
         <h1>Lalji Mehrotra Technical Institute Attendance System</h1>
-        <p className="login-sub">Sign in with your Login ID, email address or username</p>
+        <p className="login-sub">Sign in with your Login ID</p>
 
         {error && (
           <div className="error-banner" role="alert">
@@ -110,14 +75,14 @@ export const Login = () => {
         <form onSubmit={submit} noValidate>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 13 }}>
             <Input
-              label="Email, Login ID or username"
-              name="email"
+              label="Login ID"
+              name="loginId"
               type="text"
               autoComplete="username"
-              placeholder="e.g. 9601ELEC@LMIT or name@institute.edu"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              error={fieldErrors.email}
+              placeholder="e.g. 9601ELEC@LMIT"
+              value={loginId}
+              onChange={(e) => setLoginId(e.target.value)}
+              error={fieldErrors.loginId}
             />
             <div>
               <label className="field" htmlFor="password">
@@ -156,7 +121,7 @@ export const Login = () => {
         </div>
 
         <p style={{ margin: '14px 0 0', color: 'var(--muted)', fontSize: 12.5, textAlign: 'center' }}>
-          Accounts are created by the Administrator. Use the email address, Login ID or username issued to you.
+          Accounts are created by the Administrator. Use the Login ID issued to you.
         </p>
       </div>
     </div>

@@ -68,6 +68,20 @@ async function createRuleUser(role: string, label: string): Promise<RuleUser> {
     createdAt: new Date(),
     updatedAt: new Date(),
   });
+  // Reconciled rules: profileActive() reads the role collection.
+  const roleCollection = { ADMIN: "admins", PRINCIPAL: "Principals", TEACHER: "Teachers", STUDENT: "Students" }[role];
+  if (roleCollection) {
+    await adminDb.collection(roleCollection).doc(created.uid).set({
+      uid: created.uid,
+      email,
+      name: `Hybrid Rules ${role}`,
+      role,
+      isActive: true,
+      tradeId: "",
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+  }
   return { uid: created.uid, email, token: await signIn(email) };
 }
 
@@ -135,12 +149,14 @@ describeE("batches firestore.rules (emulator)", () => {
     await admin.app().delete();
   });
 
-  it("allows principal to list batches", async () => {
-    expect(await fsStatus("GET", "/batches", principal.token)).toBe(200);
+  // Reconciled rules: batches are a legacy collection with no client
+  // match block (deny by default); access is backend-only.
+  it("denies principal batch listing (backend-only collection)", async () => {
+    expect(await fsStatus("GET", "/batches", principal.token)).toBe(403);
   });
 
-  it("allows assigned teacher to read the batch, denies unassigned teacher", async () => {
-    expect(await fsStatus("GET", `/batches/${batchId}`, assignedTeacher.token)).toBe(200);
+  it("denies assigned and unassigned teachers direct batch reads", async () => {
+    expect(await fsStatus("GET", `/batches/${batchId}`, assignedTeacher.token)).toBe(403);
     expect(await fsStatus("GET", `/batches/${batchId}`, unassignedTeacher.token)).toBe(403);
   });
 

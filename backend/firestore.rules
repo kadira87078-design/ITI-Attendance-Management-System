@@ -1,347 +1,125 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-
-    // ------------------------------------------------------------------
-    // admins/{uid} - ADMIN application profiles
-    // ------------------------------------------------------------------
-    match /admins/{userId} {
-      // Admin can read all; a user can read only their own.
-      allow read: if request.auth != null 
-        && request.auth.token.role == 'ADMIN' 
-        && request.auth.uid == userId;
-
-      // Client-side creation is not allowed for ADMIN (backend only).
-      allow create: if false;
-
-      // Profile self-service (display name / phone / address) is routed
-      // through the trusted backend callable `updateOwnProfile`, which
-      // enforces role rules and phone normalization/uniqueness. Direct
-      // client updates are denied so those invariants cannot be bypassed.
-      allow update: if false;
-
-      allow delete: if false;
+    function isAuthenticated() { return request.auth != null; }
+    // Role from trusted custom claim; profile must exist AND isActive==true
+    // (map.get with default fails closed for legacy docs without the field).
+    function profileActive(collection) {
+      return exists(/databases/$(database)/documents/$(collection)/$(request.auth.uid))
+        && get(/databases/$(database)/documents/$(collection)/$(request.auth.uid)).data.get('isActive', false) == true;
     }
-
-    // ------------------------------------------------------------------
-    // principals/{uid} - PRINCIPAL application profiles
-    // ------------------------------------------------------------------
-    match /principals/{userId} {
-      // Principal can read all; a user can read only their own.
-      allow read: if request.auth != null 
-        && (request.auth.token.role == 'PRINCIPAL' || request.auth.token.role == 'ADMIN')
-        && request.auth.uid == userId;
-
-      // Client-side creation is limited to an ADMIN creating PRINCIPAL
-      // profiles (used when an Auth user already exists).
-      allow create: if request.auth != null 
-        && request.auth.token.role == 'ADMIN'
-        && request.resource.data.role == 'PRINCIPAL'
-        && request.resource.data.uid == userId
-        && request.resource.data.status in ['ACTIVE', 'INACTIVE', 'SUSPENDED']
-        && request.resource.data.createdAt != null
-        && request.resource.data.updatedAt != null;
-
-      // Profile self-service (display name / phone / address) is routed
-      // through the trusted backend callable `updateOwnProfile`, which
-      // enforces role rules and phone normalization/uniqueness. Direct
-      // client updates are denied so those invariants cannot be bypassed.
-      allow update: if false;
-
-      allow delete: if false;
+    function isAdmin() {
+      return isAuthenticated() && request.auth.token.role == "ADMIN" && profileActive('admins');
     }
-
-    // ------------------------------------------------------------------
-    // teachers/{uid} - TEACHER application profiles
-    // ------------------------------------------------------------------
-    match /teachers/{userId} {
-      // Principal can read all; a user can read only their own.
-      // Teachers read student data through scoped Cloud Functions instead of
-      // enumerating user documents.
-      allow read: if request.auth != null 
-        && (request.auth.token.role == 'PRINCIPAL' || request.auth.token.role == 'ADMIN' || request.auth.uid == userId);
-
-      // Client-side creation is limited to an ADMIN creating TEACHER
-      // profiles (used when an Auth user already exists).
-      allow create: if request.auth != null 
-        && request.auth.token.role == 'ADMIN'
-        && request.resource.data.role == 'TEACHER'
-        && request.resource.data.uid == userId
-        && request.resource.data.status in ['ACTIVE', 'INACTIVE', 'SUSPENDED']
-        && request.resource.data.createdAt != null
-        && request.resource.data.updatedAt != null;
-
-      // Profile self-service (display name / phone / address) is routed
-      // through the trusted backend callable `updateOwnProfile`, which
-      // enforces role rules and phone normalization/uniqueness. Direct
-      // client updates are denied so those invariants cannot be bypassed.
-      allow update: if false;
-
-      allow delete: if false;
+    function isPrincipal() {
+      return isAuthenticated() && request.auth.token.role == "PRINCIPAL" && profileActive('Principals');
     }
-
-    // ------------------------------------------------------------------
-    // students/{uid} - STUDENT application profiles
-    // ------------------------------------------------------------------
-    match /students/{userId} {
-      // Principal can read all; a user can read only their own.
-      // Teachers read student data through scoped Cloud Functions instead of
-      // enumerating user documents.
-      allow read: if request.auth != null 
-        && (request.auth.token.role == 'PRINCIPAL' || request.auth.token.role == 'ADMIN' || request.auth.uid == userId);
-
-      // Client-side creation is limited to an ADMIN creating STUDENT
-      // profiles (used when an Auth user already exists).
-      allow create: if request.auth != null 
-        && request.auth.token.role == 'ADMIN'
-        && request.resource.data.role == 'STUDENT'
-        && request.resource.data.uid == userId
-        && request.resource.data.status in ['ACTIVE', 'INACTIVE', 'SUSPENDED']
-        && request.resource.data.createdAt != null
-        && request.resource.data.updatedAt != null;
-
-      // Profile self-service (display name / phone / address) is routed
-      // through the trusted backend callable `updateOwnProfile`, which
-      // enforces role rules and phone normalization/uniqueness. Direct
-      // client updates are denied so those invariants cannot be bypassed.
-      allow update: if false;
-
-      allow delete: if false;
+    function isTeacher() {
+      return isAuthenticated() && request.auth.token.role == "TEACHER" && profileActive('Teachers');
     }
-
-    // ------------------------------------------------------------------
-    // login_id_registry/{loginId} - Login ID registry for unique identifiers
-    // ------------------------------------------------------------------
-    match /login_id_registry/{loginId} {
-      // Admin can read all; a user can read their own login ID.
-      allow read: if request.auth != null 
-        && (request.auth.token.role == 'ADMIN' || request.auth.uid == resource.data.uid);
-
-      // Only backend can create/update via Admin SDK (bypasses rules).
-      allow create: if false;
-      allow update: if false;
-      allow delete: if false;
+    function isStudent() {
+      return isAuthenticated() && request.auth.token.role == "STUDENT" && profileActive('Students');
     }
+    function isActive() { return isAdmin() || isPrincipal() || isTeacher() || isStudent(); }
+    function isOwner(uid) { return isAuthenticated() && request.auth.uid == uid; }
+    // Trusted trade membership from the caller's own Firestore profile only
+    // (never a client-supplied trade ID).
+    function callerTradeId() {
+      return isTeacher()
+        ? get(/databases/$(database)/documents/Teachers/$(request.auth.uid)).data.get('tradeId', '')
+        : isStudent()
+          ? get(/databases/$(database)/documents/Students/$(request.auth.uid)).data.get('tradeId', '')
+          : '';
+    }
+    function teacherTradeId() { return callerTradeId(); }
+    function canReadStudent(studentUid) {
+      return studentUid is string && studentUid != "" && (
+        isAdmin() || isPrincipal() ||
+        (isStudent() && studentUid == request.auth.uid) ||
+        (isTeacher() && exists(/databases/$(database)/documents/Students/$(studentUid))
+          && get(/databases/$(database)/documents/Students/$(studentUid)).data.get('tradeId', '') == teacherTradeId()
+          && teacherTradeId() != '')
+      );
+    }
+    function canReadHoliday() {
+      return isAdmin() || isPrincipal()
+        || (isActive() && resource.data.get('scope', 'GLOBAL') == 'GLOBAL')
+        || (isActive() && resource.data.scope == 'TRADE'
+            && callerTradeId() != ''
+            && callerTradeId() in resource.data.get('tradeIds', []));
+    }
+    // No catch-all: collections without a match below are denied by default.
 
-    // ------------------------------------------------------------------
-    // attendance_records - student attendance records
-    // ------------------------------------------------------------------
-    match /attendance_records/{recordId} {
-      // Principal/Admin: all. Student: own. Teacher: only records belonging
-      // to a student inside an assigned trade/batch (per-document check).
-      // NOTE: do NOT split this into get/list with a permissive list rule --
-      // list results are not filtered by the get rule, which would leak
-      // out-of-scope records (verified by client rules tests). Combined
-      // read relies on query-constraint substitution: queries that
-      // constrain studentUid evaluate per-student correctly, while
-      // unconstrained date-wide lists are denied. Teacher dashboards use
-      // the scoped backend report endpoint for date/range attendance.
-      allow read: if request.auth != null
-        && (
-          request.auth.token.role in ['PRINCIPAL', 'ADMIN']
-          || (request.auth.token.role == 'STUDENT' && resource.data.studentUid == request.auth.uid)
-        );
-
-      // All writes go through Cloud Functions (Admin SDK bypass).
+    match /admins/{uid} {
+      allow read: if isAdmin() || isPrincipal();
+      allow create, update, delete: if false; // backend (Admin SDK) only
+    }
+    match /Principals/{uid} {
+      allow read: if isAdmin() || (isPrincipal() && isOwner(uid));
       allow create, update, delete: if false;
     }
-
-    // ------------------------------------------------------------------
-    // device_registrations / device_sessions - IoT secrets
-    //
-    // These documents contain key hashes and short-lived session tokens. No
-    // client may read them. Cloud Functions use the Admin SDK.
-    // ------------------------------------------------------------------
-    match /device_registrations/{deviceId} {
-      allow read, write: if false;
-    }
-
-    match /device_sessions/{token} {
-      allow read, write: if false;
-    }
-
-    // ------------------------------------------------------------------
-    // reports - generated attendance reports
-    // ------------------------------------------------------------------
-    match /reports/{reportId} {
-      allow read: if request.auth != null 
-        && request.auth.token.role in ['PRINCIPAL', 'ADMIN', 'TEACHER'];
+    match /Teachers/{uid} {
+      allow read: if isAdmin() || isPrincipal() || (isTeacher() && isOwner(uid));
       allow create, update, delete: if false;
     }
-
-    // ------------------------------------------------------------------
-    // students - student records
-    // ------------------------------------------------------------------
-    match /students/{studentId} {
-      allow read: if request.auth != null
-        && (
-          request.auth.token.role in ['PRINCIPAL', 'ADMIN']
-          || (request.auth.token.role == 'STUDENT' && studentId == request.auth.uid)
-        );
-
-      // Created and updated only by trusted backend functions. Students
-      // cannot edit their own contact details or name (Fix E/F); profile
-      // updates go through the role-checked updateOwnProfile callable.
-      allow create: if false;
-      allow update: if false;
-
-      allow delete: if false;
-
-      // Lean daily attendance: students/{studentId}/attendance/{date}
-      // holding only inTime/outTime. Reads mirror parent-student
-      // visibility (owner via the document's uid field, scoped teachers
-      // via canReadStudent); all writes go through the trusted backend
-      // (Admin SDK bypass), exactly like attendance_records legacy docs.
+    match /Students/{uid} {
+      allow read: if canReadStudent(uid);
+      allow create, update, delete: if false;
+    }
+    match /Trades/{tradeId} {
+      allow read: if isActive();
+      allow create, update, delete: if false;
+    }
+    // Legacy lowercase mirrors (pre-canonicalization lineage): read-only
+    // compatibility so merged frontend/server reads keep working.
+    // Writes remain backend-only on the canonical collections above.
+    match /trades/{tradeId} {
+      allow read: if isActive();
+      allow create, update, delete: if false;
+    }
+    match /teachers/{uid} {
+      allow read: if isAdmin() || isPrincipal() || (isTeacher() && isOwner(uid));
+      allow create, update, delete: if false;
+    }
+    match /principals/{uid} {
+      allow read: if isAdmin() || (isPrincipal() && isOwner(uid));
+      allow create, update, delete: if false;
+    }
+    match /students/{uid} {
+      allow get: if canReadStudent(uid);
+      allow list: if isAdmin() || isPrincipal()
+        || (isStudent() && request.auth.uid == uid);
       match /attendance/{date} {
-        allow read: if request.auth != null
-          && (
-            request.auth.token.role in ['PRINCIPAL', 'ADMIN']
-            || (request.auth.token.role == 'STUDENT' && studentId == request.auth.uid)
-          );
+        allow read: if canReadStudent(uid);
         allow create, update, delete: if false;
       }
+      allow create, update, delete: if false;
     }
-
-    // ------------------------------------------------------------------
-    // teachers - teacher records
-    // ------------------------------------------------------------------
-    match /teachers/{teacherId} {
-      allow read: if request.auth != null 
-        && (request.auth.token.role in ['PRINCIPAL', 'ADMIN'] || request.auth.uid == teacherId);
-      // Teachers may edit only their own phone/address through the trusted
-      // updateOwnProfile callable (never their display name); direct client
-      // writes are denied so phone uniqueness stays server-enforced.
-      allow create: if false;
-      allow update: if false;
-      allow delete: if false;
-    }
-
-    // ------------------------------------------------------------------
-    // phone_index - global phone-uniqueness reservations.
-    // Document IDs are normalized phone numbers and each doc records the
-    // owning uid. Clients must NEVER read or write this collection: a read
-    // rule here would turn it into a phone-enumeration oracle. All access
-    // is via the trusted backend (Admin SDK bypass), which enforces
-    // normalization + uniqueness transactionally.
-    // ------------------------------------------------------------------
-    match /phone_index/{phoneId} {
-      allow read, write: if false;
-    }
-
-    // NOTE: there is intentionally no /subjects match block. The Subject
-    // feature was removed from the application; the subjects collection
-    // and its historical documents are preserved in Firestore but are no
-    // longer client-accessible (default deny; Admin SDK unaffected).
-
-    // ------------------------------------------------------------------
-    // trades - trade records (readable by every active user for reference)
-    // Create/update intentionally go through the trusted backend only:
-    // both operations write audit_logs, and audit integrity requires that
-    // clients cannot write audit entries (see audit_logs above). Admin SDK
-    // bypasses these rules; no direct client mutation is permitted.
-    // ------------------------------------------------------------------
-    match /trades/{tradeId} {
-      allow read: if request.auth != null;
-      allow create: if false;
-      allow update: if false;
-      allow delete: if false;
-    }
-
-    // Legacy capital collection holding pre-canonicalization trades.
-    // Read-only compatibility mirror of /trades (frontend merges both,
-    // canonical wins); writes stay backend-only on lowercase `trades`.
-    // Local change only — not deployed in Phase 2.
-    match /Trades/{tradeId} {
-      allow read: if request.auth != null;
-      allow create: if false;
-      allow update: if false;
-      allow delete: if false;
-    }
-
-    // Declared college holidays (canonical lowercase; legacy capital
-    // `Holidays` merged server-side on read). Reads via trusted backend
-    // listHolidays (Admin SDK); direct client reads allowed for any
-    // authenticated user, writes backend-only. Local — not deployed.
     match /holidays/{holidayId} {
-      allow read: if request.auth != null;
-      allow create: if false;
-      allow update: if false;
-      allow delete: if false;
+      allow get: if canReadHoliday();
+      allow list: if isAdmin() || isPrincipal();
+      allow create, update, delete: if false;
+    }
+    match /attendance_records/{recordId} {
+      allow read: if isAdmin() || isPrincipal()
+        || (isStudent() && resource.data.studentId == request.auth.uid)
+        || (isTeacher() && canReadStudent(resource.data.studentId));
+      allow create, update, delete: if false;
     }
     match /Holidays/{holidayId} {
-      allow read: if request.auth != null;
-      allow create: if false;
-      allow update: if false;
-      allow delete: if false;
-    }
-
-    // ------------------------------------------------------------------
-    // batches - class/batch records
-    // ------------------------------------------------------------------
-    match /batches/{batchId} {
-      allow read: if request.auth != null
-        && request.auth.token.role in ['PRINCIPAL', 'ADMIN'];
-      // Create/update are audited trusted-backend operations only
-      // (clients must not write audit entries); Admin bypass unaffected.
-      allow create: if false;
-      allow update: if false;
-      allow delete: if false;
-    }
-
-    // ------------------------------------------------------------------
-    // teacher_assignments - teacher trade/batch assignments
-    // ------------------------------------------------------------------
-    match /teacher_assignments/{assignmentId} {
-      // Principal/Admin see everything; a teacher may verify their own assignments
-      // (needed to render scoped navigation) but cannot enumerate others'.
-      allow read: if request.auth != null
-        && (request.auth.token.role in ['PRINCIPAL', 'ADMIN']
-          || (request.auth.token.role == 'TEACHER' && resource.data.teacherUid == request.auth.uid));
+      // Single-doc reads are trade-scoped. Unconstrained list queries are
+      // not provable from resource fields and fail closed; clients must use
+      // the backend listHolidays callable (which scopes server-side).
+      allow get: if canReadHoliday();
+      allow list: if isAdmin() || isPrincipal();
       allow create, update, delete: if false;
     }
-
-    // ------------------------------------------------------------------
-    // student_addition_requests - teacher-submitted student applications
-    // ------------------------------------------------------------------
-    match /student_addition_requests/{requestId} {
-      // PRINCIPAL reads all (approver); TEACHER reads own. No ADMIN access.
-      allow read: if request.auth != null
-        && (request.auth.token.role == 'PRINCIPAL'
-          || (request.auth.token.role == 'TEACHER' && resource.data.teacherUid == request.auth.uid));
+    match /login_id_registry/{loginId} {
+      allow read: if isAdmin() || isPrincipal();
       allow create, update, delete: if false;
     }
-
-    // ------------------------------------------------------------------
-    // attendance_permission_requests - teacher marking permissions
-    // ------------------------------------------------------------------
-    match /attendance_permission_requests/{requestId} {
-      allow read: if request.auth != null
-        && (request.auth.token.role in ['PRINCIPAL', 'ADMIN']
-          || (request.auth.token.role == 'TEACHER' && resource.data.teacherUid == request.auth.uid));
-      allow create, update, delete: if false;
-    }
-
-    // ------------------------------------------------------------------
-    // holiday_requests - TEACHER/STUDENT-submitted institute holiday requests
-    // PRINCIPAL (sole approver) reads all; a teacher/student reads only
-    // their own. ADMIN intentionally has NO read access here. All writes go
-    // through the trusted backend (Admin SDK bypass), mirroring
-    // student_addition_requests above.
-    // ------------------------------------------------------------------
-    match /holiday_requests/{requestId} {
-      // Owner clause is role-restricted so ADMIN (or PRINCIPAL-as-requester)
-      // can never read via UID match; only TEACHER/STUDENT owners can.
-      allow read: if request.auth != null
-        && (request.auth.token.role == 'PRINCIPAL'
-          || ((request.auth.token.role == 'TEACHER' || request.auth.token.role == 'STUDENT')
-            && resource.data.requesterUid == request.auth.uid));
-      allow create, update, delete: if false;
-    }
-
-    // Legacy Phase 1 class groups are not client-accessible. Teacher scoping
-    // uses teacher_assignments exclusively.
-    match /class_groups/{classGroupId} {
-      allow read, write: if false;
+    match /audit_logs/{logId} {
+      allow read, create, update, delete: if false;
     }
   }
 }

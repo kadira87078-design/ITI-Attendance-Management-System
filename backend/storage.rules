@@ -2,40 +2,29 @@ rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
 
-    // ------------------------------------------------------------------
-    // Helper functions (declared in this scope; visible to the nested
-    // match blocks below).
-    // ------------------------------------------------------------------
-
     function isAuthenticated() {
       return request.auth != null;
     }
-
-    // Role and status of the authenticated user, read from the authoritative
-    // users document. Errors (e.g. a missing profile) fail closed.
-    function userDoc() {
-      return firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data;
+    // Role from trusted custom claim; profile in the matching approved
+    // collection must exist with isActive == true (fails closed otherwise).
+    function profileActive(collection) {
+      return firestore.exists(/databases/(default)/documents/$(collection)/$(request.auth.uid))
+        && firestore.get(/databases/(default)/documents/$(collection)/$(request.auth.uid)).data.get('isActive', false) == true;
     }
-
     function isActive() {
-      return isAuthenticated() && userDoc().status == "ACTIVE";
+      return isAuthenticated() && (profileActive('admins') || profileActive('Principals') || profileActive('Teachers') || profileActive('Students'));
     }
-
     function isAdmin() {
-      return isActive() && userDoc().role == "ADMIN";
+      return isAuthenticated() && request.auth.token.role == "ADMIN" && profileActive('admins');
     }
-
     function isPrincipal() {
-      return isActive() && userDoc().role == "PRINCIPAL";
+      return isAuthenticated() && request.auth.token.role == "PRINCIPAL" && profileActive('Principals');
     }
-
     function isTeacher() {
-      return isActive() && userDoc().role == "TEACHER";
+      return isAuthenticated() && request.auth.token.role == "TEACHER" && profileActive('Teachers');
     }
 
-    // ------------------------------------------------------------------
-    // User profile pictures: owner-only read/write.
-    // ------------------------------------------------------------------
+    // User profile pictures: owner-only read/write (path uid == Auth UID).
     match /users/{userId}/profilePictures/{fileName} {
       allow read: if isActive() && request.auth.uid == userId;
       allow write: if isActive() && request.auth.uid == userId;

@@ -76,6 +76,21 @@ async function createRuleUser(
     createdAt: new Date(),
     updatedAt: new Date(),
   });
+  // Reconciled rules: profileActive() reads the role collection
+  // (admins/Principals/Teachers/Students) isActive boolean.
+  const roleCollection = { ADMIN: "admins", PRINCIPAL: "Principals", TEACHER: "Teachers", STUDENT: "Students" }[role];
+  if (roleCollection) {
+    await adminDb.collection(roleCollection).doc(created.uid).set({
+      uid: created.uid,
+      email,
+      name: `Hybrid Rules ${role}`,
+      role,
+      isActive: status === "ACTIVE",
+      tradeId: "",
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+  }
   return { uid: created.uid, email, token: await signIn(email, password) };
 }
 

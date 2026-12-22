@@ -64,9 +64,11 @@ async function logAudit(entry) {
   try {
     const sanitized = sanitizeDetails(entry.details);
     const record = {
-      actorUid: entry.actorUid,
-      targetUid: entry.targetUid || null,
       action: entry.action,
+      performedBy: entry.performedBy || entry.actorUid || null,
+      targetId: entry.targetId || entry.targetUid || null,
+      targetType: entry.targetType || null,
+      details: sanitized !== undefined ? sanitized : {},
       createdAt: admin.firestore.FieldValue.serverTimestamp(),
     };
     // The original stored `details: undefined` when sanitization left nothing;

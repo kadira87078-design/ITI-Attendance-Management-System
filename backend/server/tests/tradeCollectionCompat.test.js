@@ -50,25 +50,25 @@ function fakeDb(collections) {
   };
 }
 
-describe("trade collection compatibility (Phase 2)", () => {
-  it("declares lowercase trades canonical, legacy Trades second", () => {
-    assert.deepEqual(TRADE_COLLECTIONS, ["trades", "Trades"]);
+describe("trade collection compatibility (Phase 2/5 reconciled)", () => {
+  it("declares Trades canonical, legacy trades second", () => {
+    assert.deepEqual(TRADE_COLLECTIONS, ["Trades", "trades"]);
   });
 
-  it("finds a canonical lowercase trade first", async () => {
+  it("finds a canonical Trades trade first", async () => {
     const db = fakeDb({
-      trades: { ELEC: { code: "ELEC", name: "Electrician" } },
-      Trades: { ELEC: { code: "ELEC", name: "Legacy Electrician" } },
+      Trades: { ELEC: { code: "ELEC", name: "Electrician" } },
+      trades: { ELEC: { code: "ELEC", name: "Legacy Electrician" } },
     });
     const snap = await findTradeDocCompat("elec", db);
     assert.equal(snap.exists, true);
     assert.equal(snap.data().name, "Electrician");
   });
 
-  it("falls back to legacy capital Trades when canonical is empty", async () => {
+  it("falls back to legacy lowercase trades when canonical is empty", async () => {
     const db = fakeDb({
-      trades: {},
-      Trades: { PP: { code: "PP", name: "Python" } },
+      Trades: {},
+      trades: { PP: { code: "PP", name: "Python" } },
     });
     const snap = await findTradeDocCompat("PP", db);
     assert.equal(snap.exists, true);
@@ -83,8 +83,8 @@ describe("trade collection compatibility (Phase 2)", () => {
 
   it("duplicate guard sees legacy-only codes (prevents duplication)", async () => {
     const db = fakeDb({
-      trades: {},
-      Trades: { TESTT: { code: "TESTT", name: "Test Trade" } },
+      Trades: {},
+      trades: { TESTT: { code: "TESTT", name: "Test Trade" } },
     });
     assert.equal(await tradeCodeExistsCompat("TESTT", db), true);
     assert.equal(await tradeCodeExistsCompat("BRANDNEW", db), false);
@@ -92,8 +92,8 @@ describe("trade collection compatibility (Phase 2)", () => {
 
   it("duplicate guard also matches legacy docs by document ID", async () => {
     const db = fakeDb({
-      trades: {},
-      Trades: { VV: { name: "Electrician" } },
+      Trades: {},
+      trades: { VV: { name: "Electrician" } },
     });
     assert.equal(await tradeCodeExistsCompat("VV", db), true);
   });

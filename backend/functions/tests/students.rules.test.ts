@@ -63,6 +63,20 @@ async function createRuleUser(role: string, label: string): Promise<RuleUser> {
     createdAt: new Date(),
     updatedAt: new Date(),
   });
+  // Reconciled rules: profileActive() reads the role collection.
+  const roleCollection = { ADMIN: "admins", PRINCIPAL: "Principals", TEACHER: "Teachers", STUDENT: "Students" }[role];
+  if (roleCollection) {
+    await adminDb.collection(roleCollection).doc(created.uid).set({
+      uid: created.uid,
+      email,
+      name: `Hybrid Rules ${role} ${label}`,
+      role,
+      isActive: true,
+      tradeId: "",
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+  }
   return { uid: created.uid, email, token: await signIn(email) };
 }
 

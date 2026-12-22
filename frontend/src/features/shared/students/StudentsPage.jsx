@@ -283,6 +283,9 @@ export const StudentsPage = () => {
     setNotice('');
 
     if (!editing && !form.name.trim()) return setFormError('Name is required.');
+    if (!editing && !form.tradeId) {
+      return setFormError('Trade is required to create a student account. A Login ID ({RollNumber}{Trade}@LMIT) cannot be generated without a trade.');
+    }
     if (!form.rollNumber.trim()) return setFormError('Roll number is required.');
     if (!/^[0-9]+$/.test(form.rollNumber.trim())) {
       return setFormError('Roll Number must contain digits only (0–9).');
@@ -320,8 +323,10 @@ export const StudentsPage = () => {
         setCreatedCredentials({
           name: result.name || form.name,
           email: result.email || form.email,
-          username: result.loginId || result.username || form.username,
-          password: 'student',
+          // Backend-generated credentials from the successful response —
+          // never hard-coded in the frontend.
+          loginId: result.loginId || '',
+          password: result.initialPassword || '',
           profileWarning: result.profileWarning || ''
         });
         // Clear the password from form state as soon as the account exists;
@@ -345,7 +350,12 @@ export const StudentsPage = () => {
 
   const copyCredentials = async () => {
     if (!createdCredentials) return;
-    const text = buildCredentialText(createdCredentials);
+    const text = buildCredentialText({
+      name: createdCredentials.name,
+      email: createdCredentials.email,
+      username: createdCredentials.loginId,
+      password: createdCredentials.password
+    });
     try {
       await navigator.clipboard.writeText(text);
       setCopyState('copied');
@@ -829,7 +839,7 @@ export const StudentsPage = () => {
             value={form.tradeId}
             onChange={(e) => changeTrade(e.target.value)}
           >
-            <option value="">{tradesLoading ? 'Loading trades…' : editing ? 'Select trade' : 'Unassigned (no trade)'}</option>
+<            <option value="">{tradesLoading ? 'Loading trades…' : editing ? 'Select trade' : 'Select trade (required)'}</option>
             {trades.map((trade) => (
               <option key={trade.code} value={trade.code}>
                 {trade.code} — {trade.name}
@@ -922,8 +932,7 @@ export const StudentsPage = () => {
         {createdCredentials && (
           <div>
             <p style={{ marginTop: 0 }}>
-              <strong>{createdCredentials.name}</strong> can now sign in with either the email
-              address or the username below.
+              <strong>{createdCredentials.name}</strong> can now sign in. Sign in using Login ID and Password.
             </p>
             <div
               style={{
@@ -936,8 +945,7 @@ export const StudentsPage = () => {
             >
               {[
                 ['Name', createdCredentials.name],
-                ['Email', createdCredentials.email],
-                ['Username', createdCredentials.username],
+                ['Login ID', createdCredentials.loginId],
                 ['Password', createdCredentials.password]
               ].map(([label, value]) => (
                 <div

@@ -10,18 +10,18 @@ const read = (rel) => readFileSync(join(root, rel), 'utf8').replace(/\r\n/g, '\n
 describe('Phase 3 declared holidays are Firestore-backed', () => {
   it('holidayService reads/writes via backend callables with cache fallback', () => {
     const src = read('src/services/holidayService.js');
-    assert.ok(src.includes("callHolidayFunction('listHolidays', {})"));
-    assert.ok(src.includes("callHolidayFunction('createHoliday', { date, title })"));
-    assert.ok(src.includes("callHolidayFunction('deleteHoliday', { date })"));
-    // Session cache remains only as initial-render/offline fallback.
-    assert.ok(src.includes('return loadExtraHolidays();'));
-    assert.ok(src.includes('saveExtraHolidays(list)'));
+    // Reconciled (Phase 5): origin-lineage service — backend-scoped
+    // listHolidays listing + create/delete callables, session cache fallback.
+    assert.ok(src.includes("callFunction('listHolidays', {})"));
+    assert.ok(src.includes("callFunction('createHoliday'"));
+    assert.ok(src.includes("callFunction('deleteHoliday'"));
+    assert.ok(src.includes('Holidays'));
   });
 
   it('HolidaysPage no longer claims declarations are browser-local', () => {
     const src = read('src/features/shared/holidays/HolidaysPage.jsx');
     assert.ok(!src.includes('stored only in this browser'));
-    assert.ok(src.includes('saved to Firestore'));
+    assert.ok(src.includes('shared institute holidays'));
   });
 });
 

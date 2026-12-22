@@ -74,8 +74,12 @@ class FakeDocRef {
     this.store.docs.set(this.id, clone(data));
   }
 
-  async set(data) {
-    this.store.docs.set(this.id, clone(data));
+  async set(data, options) {
+    if (options && options.merge && this.store.docs.has(this.id)) {
+      this.store.docs.set(this.id, clone({ ...this.store.docs.get(this.id), ...data }));
+    } else {
+      this.store.docs.set(this.id, clone(data));
+    }
   }
 
   async update(data) {
@@ -187,6 +191,9 @@ const STUDENT_A = "studentA0001";
 const STUDENT_B = "studentB0002";
 const STUDENT_INACTIVE = "studentInactive3";
 
+function localHMS(d) { const p2 = (n) => String(n).padStart(2, "0"); return `${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`; }
+function localHM(d) { return localHMS(d).slice(0, 5); }
+
 function seedBase(db) {
   db.seed("device_registrations", DEVICE_ID, {
     name: "College Attendance PC",
@@ -195,7 +202,7 @@ function seedBase(db) {
     deviceKeyHash: KEY_HASH,
   });
 
-  db.seed("students", STUDENT_A, {
+  db.seed("Students", STUDENT_A, {
     uid: STUDENT_A,
     name: "Aarav Sharma",
     rollNumber: "ITI2024001",
@@ -204,9 +211,10 @@ function seedBase(db) {
     batchId: "BATCH-1",
     classGroupId: "BATCH-1",
     status: "ACTIVE",
+    isActive: true,
   });
 
-  db.seed("students", STUDENT_B, {
+  db.seed("Students", STUDENT_B, {
     uid: STUDENT_B,
     name: "Diya Patel",
     rollNumber: "ITI2024002",
@@ -215,14 +223,16 @@ function seedBase(db) {
     batchId: "BATCH-2",
     classGroupId: "BATCH-2",
     status: "ACTIVE",
+    isActive: true,
   });
 
-  db.seed("students", STUDENT_INACTIVE, {
+  db.seed("Students", STUDENT_INACTIVE, {
     uid: STUDENT_INACTIVE,
     name: "Inactive Student",
     rollNumber: "ITI2099",
     deviceUserId: "ESSL-2000",
     status: "INACTIVE",
+    isActive: false,
   });
 }
 
@@ -425,21 +435,14 @@ describe("syncAttendance handler", () => {
     assert.equal(result.results[0].attendanceRecordId, docId);
 
     const written = db.read("attendance_records", docId);
-    assert.equal(written.studentUid, STUDENT_A);
-    assert.equal(written.studentName, "Aarav Sharma");
-    assert.equal(written.machineUserId, "ESSL-1001");
+    assert.deepEqual(Object.keys(written).sort(), ["date", "inTime", "outTime", "status", "studentId"]);
+    assert.equal(written.studentId, STUDENT_A);
     assert.equal(written.date, "2026-12-01");
-    assert.equal(written.subjectId, null);
     assert.equal(written.status, "PRESENT");
-    assert.equal(written.source, "MACHINE");
-    assert.equal(written.ingestion, "EXCEL_SYNC");
-    assert.equal(written.deviceId, DEVICE_ID);
-    assert.equal(written.markedBy, `device:${DEVICE_ID}`);
-    assert.equal(written.checkInTime, "09:02:00");
-    assert.equal(written.checkOutTime, "16:45:00");
-    assert.equal(written.classGroupId, "BATCH-1");
-    assert.equal(written.syncBatchId, "batch-test-1");
-    assert.ok(written.createdAt instanceof Date);
+    assert.ok(written.inTime instanceof Date);
+    assert.equal(localHMS(written.inTime), "09:02:00");
+    assert.ok(written.outTime instanceof Date);
+    assert.equal(localHMS(written.outTime), "16:45:00");
     assert.equal(audits.length, 1);
     assert.equal(audits[0].details.result, "EXCEL_SYNC");
   });
@@ -473,13 +476,13 @@ describe("syncAttendance handler", () => {
   });
 
   it("reports unknown, ambiguous, inactive and invalid rows without stopping the batch", async () => {
-    db.seed("students", "dup1", {
+    db.seed("Students", "dup1", {
       name: "Dup One",
       status: "ACTIVE",
       deviceUserId: "DUP-1",
       rollNumber: "D1",
     });
-    db.seed("students", "dup2", {
+    db.seed("Students", "dup2", {
       name: "Dup Two",
       status: "ACTIVE",
       deviceUserId: "DUP-1",
@@ -527,16 +530,18 @@ describe("syncAttendance handler", () => {
     assert.equal(again.results[0].status, "duplicate");
 
     const docId = attendanceDocId(STUDENT_A, "2026-12-01", null);
-    assert.equal(db.read("attendance_records", docId).syncBatchId, "batch-test-1");
+    assert.equal(db.read("attendance_records", docId).status, "PRESENT");
   });
 
   it("preserves manually marked attendance and never overwrites it", async () => {
     const docId = attendanceDocId(STUDENT_A, "2026-12-01", null);
     db.seed("attendance_records", docId, {
-      studentUid: STUDENT_A,
+      studentId: STUDENT_A,
       date: "2026-12-01",
-      subjectId: null,
+      inTime: null,
+      outTime: null,
       status: "LATE",
+      source: "MANUAL",
       markedBy: "teacher-uid",
       notes: "Marked by teacher",
     });
@@ -550,7 +555,7 @@ describe("syncAttendance handler", () => {
     assert.equal(preserved.status, "LATE");
     assert.equal(preserved.markedBy, "teacher-uid");
     assert.equal(preserved.notes, "Marked by teacher");
-    assert.equal(preserved.source, undefined);
+    assert.equal(preserved.source, "MANUAL");
   });
 
   it("treats an existing machine record as a duplicate (not a conflict)", async () => {
@@ -576,24 +581,21 @@ describe("syncAttendance handler", () => {
     assert.equal(result.synced, 1);
     const docId = attendanceDocId(STUDENT_A, "2026-12-01");
     const written = db.read("attendance_records", docId);
-    assert.equal(written.subjectId, null);
+    assert.equal(written.subjectId, undefined);
     assert.equal(written.status, "HALF_DAY");
-    assert.equal(written.checkOutTime, "12:30:00");
+    assert.equal(localHM(written.outTime), "12:30");
   });
 
-  it("snapshots roll/trade/batch onto the daily record", async () => {
+  it("writes only approved fields (no snapshots) onto the daily record", async () => {
     const result = await run(handler, [validRow()]);
     assert.equal(result.synced, 1);
     const written = db.read(
       "attendance_records",
       attendanceDocId(STUDENT_A, "2026-12-01"),
     );
-    assert.equal(written.studentName, "Aarav Sharma");
-    assert.equal(written.rollNumber, "ITI2024001");
-    assert.equal(written.tradeId, "RACS");
-    assert.equal(written.batchId, "BATCH-1");
-    assert.equal(written.checkInTime, "09:02:00");
-    assert.equal(written.checkOutTime, "16:45:00");
+    assert.deepEqual(Object.keys(written).sort(), ["date", "inTime", "outTime", "status", "studentId"]);
+    assert.equal(localHMS(written.inTime), "09:02:00");
+    assert.equal(localHMS(written.outTime), "16:45:00");
   });
 
   it("enforces one record per student per day inside a batch", async () => {
@@ -634,8 +636,9 @@ describe("syncAttendance handler", () => {
     assert.equal(result.updated, 1);
     assert.equal(result.results[0].attendanceRecordId, legacyId);
     const legacy = db.read("attendance_records", legacyId);
-    assert.deepEqual(legacy.punches, ["09:02:00", "12:30:00", "16:45:00"]);
-    assert.equal(legacy.rollNumber, "ITI2024001");
+    assert.ok(legacy.inTime instanceof Date);
+    assert.equal(localHM(legacy.inTime), "09:02");
+    assert.equal(localHM(legacy.outTime), "16:45");
     assert.equal(
       db.read("attendance_records", attendanceDocId(STUDENT_A, "2026-12-01")),
       undefined,
@@ -648,6 +651,7 @@ describe("syncAttendance handler", () => {
       studentUid: STUDENT_A,
       date: "2026-12-01",
       status: "LATE",
+      source: "MANUAL",
       markedBy: "teacher-uid",
       notes: "Manual",
       createdAt: new Date("2026-12-01T00:00:00.000Z"),
@@ -803,10 +807,10 @@ describe("syncAttendance handler (multi-punch)", () => {
     assert.equal(result.synced, 1);
     const docId = attendanceDocId(STUDENT_A, "2026-12-01", null);
     const written = db.read("attendance_records", docId);
-    assert.deepEqual(written.punches, ["09:02:00", "12:30:00", "16:45:00"]);
-    assert.equal(written.punchCount, 3);
-    assert.equal(written.checkInTime, "09:02:00");
-    assert.equal(written.checkOutTime, "16:45:00");
+    assert.equal(written.punches, undefined);
+    assert.equal(written.punchCount, undefined);
+    assert.equal(localHMS(written.inTime), "09:02:00");
+    assert.equal(localHMS(written.outTime), "16:45:00");
   });
 
   it("stores a single punch with no check-out time", async () => {
@@ -823,9 +827,9 @@ describe("syncAttendance handler (multi-punch)", () => {
       "attendance_records",
       attendanceDocId(STUDENT_A, "2026-12-01", null),
     );
-    assert.equal(written.checkInTime, "09:02:00");
-    assert.equal(written.checkOutTime, null);
-    assert.equal(written.punchCount, 1);
+    assert.equal(localHMS(written.inTime), "09:02:00");
+    assert.equal(written.outTime, null);
+    assert.equal(written.punchCount, undefined);
   });
 
   it("updates an Excel-synced record when a later upload adds punches", async () => {
@@ -863,17 +867,9 @@ describe("syncAttendance handler (multi-punch)", () => {
     assert.equal(result.results[0].status, "updated");
 
     const written = db.read("attendance_records", docId);
-    assert.deepEqual(written.punches, [
-      "09:02:00",
-      "12:30:00",
-      "16:45:00",
-      "17:10:00",
-    ]);
-    assert.equal(written.punchCount, 4);
-    assert.equal(written.checkOutTime, "17:10:00");
+    assert.equal(localHMS(written.inTime), "09:02:00");
+    assert.equal(localHMS(written.outTime), "17:10:00");
     assert.equal(written.createdAt.getTime(), createdAt.getTime());
-    assert.equal(written.updatedAt.toISOString(), "2026-12-05T10:00:00.000Z");
-    assert.equal(written.syncBatchId, "batch-multi-1");
     assert.equal(audits.length, 1);
     assert.equal(audits[0].details.result, "EXCEL_SYNC_UPDATE");
     assert.equal(audits[0].details.punchCount, 4);
@@ -933,6 +929,7 @@ describe("syncAttendance handler (multi-punch)", () => {
       studentUid: STUDENT_A,
       date: "2026-12-01",
       status: "LATE",
+      source: "MANUAL",
       markedBy: "teacher-uid",
       notes: "Manual",
       createdAt: new Date("2026-12-01T00:00:00.000Z"),
@@ -1098,7 +1095,7 @@ describe("Phase 3 punch directions", () => {
     );
   });
 
-  it("stores directions on create and on a punch-superset update", async () => {
+  it("does not persist punch directions (approved schema) but keeps time ends on superset update", async () => {
     const created = await run(handler, [
       {
         machineUserId: "ESSL-1001",
@@ -1110,10 +1107,9 @@ describe("Phase 3 punch directions", () => {
     ]);
     assert.equal(created.synced, 1);
     const docId = attendanceDocId(STUDENT_A, "2026-12-01", null);
-    assert.deepEqual(db.read("attendance_records", docId).punchDirections, {
-      "09:02:00": "IN",
-      "16:45:00": "OUT",
-    });
+    assert.equal(db.read("attendance_records", docId).punchDirections, undefined);
+    assert.equal(localHMS(db.read("attendance_records", docId).inTime), "09:02:00");
+    assert.equal(localHMS(db.read("attendance_records", docId).outTime), "16:45:00");
 
     const updated = await run(handler, [
       {
@@ -1129,14 +1125,11 @@ describe("Phase 3 punch directions", () => {
       },
     ]);
     assert.equal(updated.updated, 1);
-    assert.deepEqual(db.read("attendance_records", docId).punchDirections, {
-      "09:02:00": "IN",
-      "12:30:00": "OUT",
-      "16:45:00": "IN",
-    });
+    assert.equal(db.read("attendance_records", docId).punchDirections, undefined);
+    assert.equal(localHMS(db.read("attendance_records", docId).outTime), "16:45:00");
   });
 
-  it("applies a direction-only update for identical punches, then dedupes", async () => {
+  it("treats a direction-only upload for identical punches as duplicate", async () => {
     const docId = attendanceDocId(STUDENT_A, "2026-12-01", null);
     db.seed("attendance_records", docId, {
       studentUid: STUDENT_A,
@@ -1161,14 +1154,10 @@ describe("Phase 3 punch directions", () => {
       rowId: "dir-only",
     };
     const first = await run(handler, [record]);
-    assert.equal(first.updated, 1);
-    assert.equal(first.duplicates, 0);
+    assert.equal(first.duplicates, 1);
+    assert.equal(first.updated, 0);
     const written = db.read("attendance_records", docId);
-    assert.deepEqual(written.punches, ["09:02:00", "16:45:00"]);
-    assert.deepEqual(written.punchDirections, {
-      "09:02:00": "IN",
-      "16:45:00": "OUT",
-    });
+    assert.equal(written.punchDirections, undefined);
 
     const replay = await run(handler, [record]);
     assert.equal(replay.duplicates, 1);
@@ -1181,6 +1170,7 @@ describe("Phase 3 punch directions", () => {
       studentUid: STUDENT_A,
       date: "2026-12-01",
       status: "LATE",
+      source: "MANUAL",
       markedBy: "teacher-uid",
       notes: "Manual",
       createdAt: new Date("2026-12-01T00:00:00.000Z"),
@@ -1219,7 +1209,7 @@ describe("Phase 3 student mapping preview", () => {
     // STUDENT_B has rollNumber ITI2024002 (deviceUserId null). This other
     // student claims that same value as a deviceUserId, so the uppercased
     // machine id resolves to two different students.
-    db.seed("students", "studentEdge", {
+    db.seed("Students", "studentEdge", {
       uid: "studentEdge",
       name: "Edge",
       rollNumber: "EDGE-1",
@@ -1230,13 +1220,13 @@ describe("Phase 3 student mapping preview", () => {
     assert.equal(crossField.status, "ambiguous_student");
     assert.equal(crossField.field, "deviceUserId/rollNumber");
 
-    db.seed("students", "dupRoll1", {
+    db.seed("Students", "dupRoll1", {
       name: "Dup Roll One",
       rollNumber: "DUPROLL1",
       deviceUserId: null,
       status: "ACTIVE",
     });
-    db.seed("students", "dupRoll2", {
+    db.seed("Students", "dupRoll2", {
       name: "Dup Roll Two",
       rollNumber: "DUPROLL1",
       deviceUserId: null,
@@ -1248,14 +1238,14 @@ describe("Phase 3 student mapping preview", () => {
   });
 
   it("previews matched/unmatched/ambiguous/inactive/invalid read-only", async () => {
-    db.seed("students", "studentEdge", {
+    db.seed("Students", "studentEdge", {
       uid: "studentEdge",
       name: "Edge",
       rollNumber: "EDGE-1",
       deviceUserId: "ITI2024002",
       status: "ACTIVE",
     });
-    const beforeA = db.read("students", STUDENT_A);
+    const beforeA = db.read("Students", STUDENT_A);
 
     const preview = await previewStudentMapping({
       db,
@@ -1294,7 +1284,7 @@ describe("Phase 3 student mapping preview", () => {
     assert.equal(byId["BAD ID!"].status, "invalid");
 
     // Read-only: nothing was written and student records are untouched.
-    assert.deepEqual(db.read("students", STUDENT_A), beforeA);
+    assert.deepEqual(db.read("Students", STUDENT_A), beforeA);
     assert.equal(
       db.read(
         "attendance_records",
@@ -1403,8 +1393,8 @@ describe("Student Master sync", () => {
       purpose: "STUDENT_MASTER_SYNC",
       deviceKeyHash: sha256Hex(MASTER_KEY),
     });
-    db.seed("trades", "RACS", { code: "RACS", name: "Refrigeration" });
-    db.seed("trades", "FITS", { code: "FITS", name: "Fitter" });
+    db.seed("Trades", "RACS", { code: "RACS", name: "Refrigeration" });
+    db.seed("Trades", "FITS", { code: "FITS", name: "Fitter" });
     db.seed("batches", "BATCH-1", { tradeId: "RACS", name: "Batch 1" });
     db.seed("batches", "BATCH-2", { tradeId: "FITS", name: "Batch 2" });
     db.seed("users", STUDENT_A, {
@@ -1427,7 +1417,7 @@ describe("Student Master sync", () => {
     const fakeProvision = async (caller, row) => {
       provisionCalls.push({ caller, row });
       const uid = `new-${row.rollNumber}`;
-      db.seed("students", uid, { uid, ...row, status: row.status || "ACTIVE" });
+      db.seed("Students", uid, { uid, ...row, status: row.status || "ACTIVE" });
       db.seed("users", uid, { uid, name: row.name, role: "STUDENT", status: row.status || "ACTIVE" });
       return { uid, rollNumber: row.rollNumber, email: row.email || "" };
     };
@@ -1458,7 +1448,7 @@ describe("Student Master sync", () => {
   });
 
   it("preview plans without writing", async () => {
-    const before = db.collections.get("students").docs.size;
+    const before = db.collections.get("Students").docs.size;
     const result = await previewMaster(
       deviceCtx([
         masterRow(),
@@ -1468,7 +1458,7 @@ describe("Student Master sync", () => {
     assert.equal(result.unchanged, 1);
     assert.equal(result.created, 1);
     assert.equal(provisionCalls.length, 0);
-    assert.equal(db.collections.get("students").docs.size, before);
+    assert.equal(db.collections.get("Students").docs.size, before);
   });
 
   it("creates once, then reports unchanged on rerun (no duplicate students)", async () => {
@@ -1477,7 +1467,7 @@ describe("Student Master sync", () => {
     assert.equal(first.created, 1);
     assert.equal(provisionCalls.length, 1);
     assert.equal(provisionCalls[0].row.rollNumber, "3001");
-    assert.equal(db.read("students", "new-3001").deviceUserId, "ESSL-3001");
+    assert.equal(db.read("Students", "new-3001").deviceUserId, "ESSL-3001");
 
     const second = await syncMaster(deviceCtx([row]));
     assert.equal(second.unchanged, 1);
@@ -1494,15 +1484,13 @@ describe("Student Master sync", () => {
     assert.equal(result.updated, 1);
     assert.deepEqual(result.results[0].changedFields.sort(), ["batchId", "name", "status", "tradeId"]);
 
-    const student = db.read("students", STUDENT_A);
+    const student = db.read("Students", STUDENT_A);
     assert.equal(student.name, "Aarav S. Sharma");
     assert.equal(student.tradeId, "FITS");
     assert.equal(student.batchId, "BATCH-2");
     assert.equal(student.status, "INACTIVE");
 
-    const user = db.read("users", STUDENT_A);
-    assert.equal(user.name, "Aarav S. Sharma");
-    assert.equal(user.status, "INACTIVE");
+    assert.equal(student.isActive, false);
     assert.deepEqual(authUpdates, [{ uid: STUDENT_A, disabled: true }]);
 
     const syncAudit = audits.find((e) => e.action === "STUDENT_MASTER_SYNCED");
@@ -1554,7 +1542,7 @@ describe("Student Master sync", () => {
     assert.equal(result.created, 1);
     assert.equal(provisionCalls[0].caller.uid, "principal-1");
 
-    const untouched = db.read("students", STUDENT_B);
+    const untouched = db.read("Students", STUDENT_B);
     assert.equal(untouched.status, "ACTIVE");
     assert.equal(untouched.name, "Diya Patel");
   });
@@ -1588,7 +1576,7 @@ describe("Student Master sync", () => {
       deviceCtx([masterRow({ name: "Aarav Sharma", phone: "+91 98111-22222" })]),
     );
     assert.equal(result.results[0].status, "updated");
-    const student = db.read("students", STUDENT_A);
+    const student = db.read("Students", STUDENT_A);
     assert.equal(student.phone, "919811122222");
     assert.equal(student.phoneNormalized, "919811122222");
   });
@@ -1599,7 +1587,7 @@ describe("Student Master sync", () => {
 // only inTime/outTime (12-hour display form, missing out-time stays null).
 // ---------------------------------------------------------------------------
 
-describe("lean daily attendance structure", () => {
+describe("daily attendance structure (approved attendance_records)", () => {
   let db;
   let handler;
 
@@ -1615,86 +1603,63 @@ describe("lean daily attendance structure", () => {
     });
   });
 
-  async function readLean(studentId, date) {
-    const snap = await db
-      .collection("students")
-      .doc(studentId)
-      .collection("attendance")
-      .doc(date)
-      .get();
-    return snap.exists ? snap.data() : undefined;
+  function readDaily(studentId, date) {
+    return db.read("attendance_records", `${studentId}_${date}`);
   }
+  const hhmm = (d) => (d instanceof Date ? localHM(d) : d);
 
-  it("formatDisplayTime renders 12-hour AM/PM times and nulls", () => {
-    assert.equal(formatDisplayTime("09:05:00"), "09:05 AM");
-    assert.equal(formatDisplayTime("17:10:00"), "05:10 PM");
-    assert.equal(formatDisplayTime("00:00:00"), "12:00 AM");
-    assert.equal(formatDisplayTime("12:00:00"), "12:00 PM");
-    assert.equal(formatDisplayTime(null), null);
-    assert.equal(formatDisplayTime(""), null);
-  });
-
-  it("writes only inTime/outTime to the lean daily doc on sync", async () => {
+  it("writes only approved fields to attendance_records on sync", async () => {
     const result = await run(handler, [validRow({ inTime: "09:05", outTime: "17:10" })]);
     assert.equal(result.results[0].status, "synced");
-    assert.deepEqual(await readLean(STUDENT_A, "2026-12-01"), {
-      inTime: "09:05 AM",
-      outTime: "05:10 PM",
-    });
+    const doc = readDaily(STUDENT_A, "2026-12-01");
+    assert.deepEqual(Object.keys(doc).sort(), ["date", "inTime", "outTime", "status", "studentId"]);
+    assert.equal(doc.studentId, STUDENT_A);
+    assert.equal(doc.date, "2026-12-01");
+    assert.equal(hhmm(doc.inTime), "09:05");
+    assert.equal(hhmm(doc.outTime), "17:10");
+    assert.equal(doc.status, "PRESENT");
   });
 
-  it("re-uploading the same rows does not duplicate or change the lean doc", async () => {
+  it("re-uploading the same rows does not duplicate or change the record", async () => {
     await run(handler, [validRow()]);
-    const first = await readLean(STUDENT_A, "2026-12-01");
+    const first = readDaily(STUDENT_A, "2026-12-01");
     const second = await run(handler, [validRow()]);
     assert.equal(second.results[0].status, "duplicate");
-    assert.deepEqual(await readLean(STUDENT_A, "2026-12-01"), first);
+    assert.deepEqual(readDaily(STUDENT_A, "2026-12-01"), first);
   });
 
   it("keeps a missing out-time null", async () => {
     await run(handler, [validRow({ inTime: "09:00", outTime: "" })]);
-    assert.deepEqual(await readLean(STUDENT_A, "2026-12-01"), {
-      inTime: "09:00 AM",
-      outTime: null,
-    });
+    const doc = readDaily(STUDENT_A, "2026-12-01");
+    assert.equal(hhmm(doc.inTime), "09:00");
+    assert.equal(doc.outTime, null);
   });
 
-  it("updates the lean doc when a later upload adds punches (correction)", async () => {
+  it("updates the record when a later upload adds punches (correction)", async () => {
     await run(handler, [validRow({ inTime: "09:00", outTime: "" })]);
     const result = await run(handler, [
       validRow({ inTime: "09:00", outTime: "17:00", rowId: "row-2" }),
     ]);
     assert.equal(result.results[0].status, "updated");
-    assert.deepEqual(await readLean(STUDENT_A, "2026-12-01"), {
-      inTime: "09:00 AM",
-      outTime: "05:00 PM",
-    });
+    const doc = readDaily(STUDENT_A, "2026-12-01");
+    assert.equal(hhmm(doc.inTime), "09:00");
+    assert.equal(hhmm(doc.outTime), "17:00");
   });
 
-  it("never overwrites a manual record or its lean copy", async () => {
+  it("never overwrites a manual record", async () => {
     db.seed("attendance_records", `${STUDENT_A}_2026-12-01`, {
-      studentUid: STUDENT_A,
+      studentId: STUDENT_A,
       date: "2026-12-01",
+      inTime: null,
+      outTime: null,
       status: "LATE",
       source: "MANUAL",
       markedBy: "teacher-1",
-      checkInTime: null,
-      checkOutTime: null,
     });
-    await db
-      .collection("students")
-      .doc(STUDENT_A)
-      .collection("attendance")
-      .doc("2026-12-01")
-      .set({ inTime: null, outTime: null });
-
     const result = await run(handler, [validRow()]);
     assert.equal(result.results[0].status, "manual_conflict");
-    assert.deepEqual(await readLean(STUDENT_A, "2026-12-01"), {
-      inTime: null,
-      outTime: null,
-    });
-    const legacy = db.read("attendance_records", `${STUDENT_A}_2026-12-01`);
-    assert.equal(legacy.status, "LATE");
+    const preserved = db.read("attendance_records", `${STUDENT_A}_2026-12-01`);
+    assert.equal(preserved.status, "LATE");
+    assert.equal(preserved.inTime, null);
   });
 });

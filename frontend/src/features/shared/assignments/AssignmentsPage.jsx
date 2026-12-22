@@ -15,6 +15,7 @@ import { Loader } from '../../../components/common/Loader';
 import { StatusPill } from '../../../components/common/StatusPill';
 import { TeacherFormModal } from '../teachers/TeacherFormModal';
 import { PrincipalFormModal } from '../principals/PrincipalFormModal';
+import { buildCredentialText } from '../../../utils/credentials';
 
 /**
  * Assign page: teacher-to-trade assignments plus creation of new
@@ -44,6 +45,8 @@ export const AssignmentsPage = () => {
   const [removeTarget, setRemoveTarget] = useState(null);
   const [showTeacherForm, setShowTeacherForm] = useState(false);
   const [showPrincipalForm, setShowPrincipalForm] = useState(false);
+  const [createdTeacherCredentials, setCreatedTeacherCredentials] = useState(null);
+  const [teacherCopyState, setTeacherCopyState] = useState('idle');
 
   const canCreateTeacher = can('teacher.create');
   const canManagePrincipal = can('principal.manage');
@@ -189,10 +192,18 @@ export const AssignmentsPage = () => {
 
   const handleCreateTeacher = async (values) => {
     setNotice('');
+    // Only reached with a credential dialog after the backend confirms
+    // creation; failures throw to the form and show no credentials.
     const result = await teacherService.createTeacher(values);
+    setCreatedTeacherCredentials({
+      name: result.name || values.name,
+      email: result.email || values.email,
+      loginId: result.loginId || '',
+      password: result.initialPassword || ''
+    });
+    setTeacherCopyState('idle');
     setNotice(
       [
-        `Teacher created. Login ID: ${result.loginId || '—'} (initial password policy: “teacher”).`,
         result.profileWarning,
         result.assignmentWarning
       ]
@@ -200,6 +211,27 @@ export const AssignmentsPage = () => {
         .join(' ')
     );
     load();
+  };
+
+  const closeTeacherCredentials = () => {
+    setCreatedTeacherCredentials(null);
+    setTeacherCopyState('idle');
+  };
+
+  const copyTeacherCredentials = async () => {
+    if (!createdTeacherCredentials) return;
+    const text = buildCredentialText({
+      name: createdTeacherCredentials.name,
+      email: createdTeacherCredentials.email,
+      username: createdTeacherCredentials.loginId,
+      password: createdTeacherCredentials.password
+    });
+    try {
+      await navigator.clipboard.writeText(text);
+      setTeacherCopyState('copied');
+    } catch {
+      setTeacherCopyState('failed');
+    }
   };
 
   const handleCreatePrincipal = async (values) => {
@@ -426,6 +458,71 @@ export const AssignmentsPage = () => {
         <p style={{ color: 'var(--muted)', fontSize: 12.5, margin: 0 }}>
           Assignments control which students a teacher can see. A teacher can have multiple trade assignments.
         </p>
+      </Modal>
+
+      <Modal
+        open={!!createdTeacherCredentials}
+        onClose={closeTeacherCredentials}
+        title="Teacher account created"
+        footer={
+          <>
+            <Button onClick={copyTeacherCredentials}>Copy credentials</Button>
+            <Button variant="primary" onClick={closeTeacherCredentials}>Done</Button>
+          </>
+        }
+      >
+        {createdTeacherCredentials && (
+          <div>
+            <p style={{ marginTop: 0 }}>
+              <strong>{createdTeacherCredentials.name}</strong> can now sign in. Sign in using Login ID and Password.
+            </p>
+            <div
+              style={{
+                border: '1px solid var(--border, #d9dee7)',
+                borderRadius: 10,
+                padding: '12px 14px',
+                display: 'grid',
+                gap: 8
+              }}
+            >
+              {[
+                ['Name', createdTeacherCredentials.name],
+                ['Login ID', createdTeacherCredentials.loginId],
+                ['Password', createdTeacherCredentials.password]
+              ].map(([label, value]) => (
+                <div
+                  key={label}
+                  style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}
+                >
+                  <span style={{ color: 'var(--muted)' }}>{label}</span>
+                  <strong
+                    style={{
+                      textAlign: 'right',
+                      wordBreak: 'break-all',
+                      fontFamily: label === 'Password' ? 'monospace' : 'inherit'
+                    }}
+                  >
+                    {value}
+                  </strong>
+                </div>
+              ))}
+            </div>
+            <p style={{ color: '#b45309', fontSize: 12.5, marginBottom: 0 }}>
+              This password is shown only once and is not stored in the database or in browser
+              storage. Give these details now; closing this dialog clears them from memory.
+            </p>
+            {teacherCopyState === 'copied' && (
+              <p role="status" style={{ fontSize: 12.5, marginBottom: 0 }}>
+                Copied to clipboard.
+              </p>
+            )}
+            {teacherCopyState === 'failed' && (
+              <p role="alert" style={{ fontSize: 12.5, marginBottom: 0 }}>
+                Could not copy automatically. Select the text above and copy it manually.
+              </p>
+            )}
+          </div>
+        )}
       </Modal>
 
       <Modal

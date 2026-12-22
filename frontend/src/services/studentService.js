@@ -1,6 +1,5 @@
 import { callFunction, fromBackendStatus, toBackendStatus } from './api';
 import { fetchAllPages } from './studentPaging';
-import { authService } from '../features/auth/services/authService';
 
 export const mapStudent = (student) => ({
   // Student document ID is now studentKey (studentname_rollnumber); the
@@ -69,6 +68,11 @@ export const studentService = {
     if (!clean(data.email)) {
       throw new Error('Email is required. Enter the student\u2019s email address.');
     }
+    // A Login ID ({RollNumber}{Trade}@LMIT) cannot be generated without a
+    // trade; the backend enforces the same rule before creating any account.
+    if (!clean(data.tradeId)) {
+      throw new Error('Trade is required to create a student account. The Login ID ({RollNumber}{Trade}@LMIT) cannot be generated without a trade.');
+    }
     const initialPassword = clean(data.password) || 'student';
     const payload = {
       name: clean(data.name),
@@ -88,23 +92,13 @@ export const studentService = {
 
     const result = await callFunction('createStudent', payload);
 
-    let profileWarning = '';
-    try {
-      await authService.ensureUserProfile({
-        uid: result.uid,
-        name: result.name,
-        email: result.email,
-        role: 'STUDENT',
-        status: result.status || 'ACTIVE'
-      });
-    } catch (err) {
-      profileWarning =
-        err.message ||
-        'The student was created, but their users profile could not be provisioned.';
-    }
+    const profileWarning = ''; // backend createStudent writes Students/{authUid}
 
     return {
       ...mapStudent(result),
+      // Backend-generated credentials for the one-time handoff dialog.
+      loginId: result.loginId || null,
+      initialPassword: result.initialPassword || '',
       notice: result.notice,
       profileWarning
     };

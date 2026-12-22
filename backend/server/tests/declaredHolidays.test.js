@@ -1,9 +1,9 @@
 "use strict";
 
 /**
- * Phase 3 declared-holidays backend:
- * - pure validation (date/title/scope/tradeIds normalization)
- * - deterministic document ID (the date itself)
+ * Declared-holidays validation (origin lineage, reconciled Phase 5):
+ * - validateHolidayInput: name/title, date, GLOBAL/TRADE scope semantics
+ * - holidayDocId(date, name): deterministic `${date}_${SLUG}` IDs
  * - handlers registered in the runtime dispatch table
  */
 
@@ -15,57 +15,39 @@ const assert = require("node:assert/strict");
 const handlersModule = require("../src/handlers");
 const { validateHolidayInput, holidayDocId } = handlersModule;
 
-describe("validateHolidayInput", () => {
-  it("normalizes a college holiday", () => {
+describe("validateHolidayInput (reconciled origin semantics)", () => {
+  it("normalizes a global holiday from title", () => {
     const holiday = validateHolidayInput({ date: "2026-08-15", title: "Independence Day" });
     assert.equal(holiday.date, "2026-08-15");
-    assert.equal(holiday.title, "Independence Day");
     assert.equal(holiday.name, "Independence Day");
-    assert.equal(holiday.scope, "COLLEGE");
-    assert.deepEqual(holiday.tradeIds, []);
+    assert.equal(holiday.scope, "GLOBAL");
+    assert.deepEqual(holiday.tradeIdsRaw, []);
   });
 
-  it("accepts name as title alias and upper-cases trade ids for TRADE scope", () => {
+  it("infers TRADE scope from tradeIds (raw ids preserved; trimmed downstream)", () => {
     const holiday = validateHolidayInput({
       date: "2026-09-01",
       name: "Trade Holiday",
-      scope: "trade",
-      tradeIds: ["elec", "ELEC", " fit "],
+      tradeIds: ["elec", " fit "],
     });
-    assert.equal(holiday.title, "Trade Holiday");
     assert.equal(holiday.scope, "TRADE");
-    assert.deepEqual(holiday.tradeIds, ["ELEC", "FIT"]);
+    assert.deepEqual(holiday.tradeIdsRaw, ["elec", " fit "]);
   });
 
-  it("drops tradeIds for COLLEGE scope", () => {
-    const holiday = validateHolidayInput({
-      date: "2026-09-02",
-      title: "College Holiday",
-      scope: "COLLEGE",
-      tradeIds: ["ELEC"],
-    });
-    assert.deepEqual(holiday.tradeIds, []);
-  });
-
-  it("rejects invalid dates and missing titles", () => {
-    assert.throws(() => validateHolidayInput({ date: "15-08-2026", title: "X" }), /valid holiday date/);
-    assert.throws(() => validateHolidayInput({ date: "2026-02-30", title: "X" }), /valid holiday date/);
-    assert.throws(() => validateHolidayInput({ date: "2026-08-15" }), /title is required/);
-    assert.throws(() => validateHolidayInput(null), /valid holiday date/);
-  });
-
-  it("rejects non-array tradeIds", () => {
+  it("rejects invalid scope, dates and missing names", () => {
     assert.throws(
-      () => validateHolidayInput({ date: "2026-08-15", title: "X", tradeIds: "ELEC" }),
-      /tradeIds must be an array/,
+      () => validateHolidayInput({ date: "2026-08-15", name: "X", scope: "OTHER" }),
+      /Holiday scope must be GLOBAL or TRADE/,
     );
+    assert.throws(() => validateHolidayInput({ date: "15-08-2026", name: "X" }), /valid YYYY-MM-DD/);
+    assert.throws(() => validateHolidayInput({ date: "2026-08-15" }), /name is required/);
   });
 });
 
 describe("holidayDocId", () => {
-  it("uses the trimmed date as the deterministic document ID", () => {
-    assert.equal(holidayDocId("2026-08-15"), "2026-08-15");
-    assert.equal(holidayDocId(" 2026-08-15 "), "2026-08-15");
+  it("builds deterministic date_slug IDs", () => {
+    assert.equal(holidayDocId("2026-08-15", "Independence Day"), "2026-08-15_INDEPENDENCE_DAY");
+    assert.equal(holidayDocId("2026-08-15", ""), "2026-08-15_HOLIDAY");
   });
 });
 

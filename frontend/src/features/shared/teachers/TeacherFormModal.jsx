@@ -52,7 +52,7 @@ export const TeacherFormModal = ({
     setError('');
     if (!form.name.trim()) return setError('Full name is required.');
     if (!editing && !form.tradeId) {
-      return setError('Trade is required to generate the teacher Login ID (TRADE@JOINING_YEAR).');
+      return setError('Trade is required to generate the teacher Login ID ({Trade}{DDMMYYYY}@LMIT).');
     }
     if (!editing && !parsedJoiningDate) {
       return setError('A valid joining date (DD-MM-YYYY, e.g. 15-07-2022) is required to generate the teacher Login ID.');
@@ -66,8 +66,10 @@ export const TeacherFormModal = ({
     if (form.phone.trim() && !isValidPhoneInput(form.phone)) {
       return setError(PHONE_INVALID_MESSAGE);
     }
-    // Phase 7 Correction: email is entered manually (never generated).
-    if (!form.email.trim()) return setError('Email is required. Enter the teacher\u2019s email address.');
+    // Phase 7 Correction: email is entered manually (never used for login; Login ID
+    // {Trade}{DDMMYYYY}@LMIT is used instead). Email is required for the Auth account
+    // but is not the login identifier.
+    if (!form.email.trim()) return setError('Email is required for the Auth account.');
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) {
       return setError('Enter a valid email address.');
     }
@@ -138,9 +140,9 @@ export const TeacherFormModal = ({
         onChange={(e) => setForm({ ...form, email: e.target.value })}
         placeholder="Teacher email address"
       />
-      {form.tradeId && joiningYear && (
+      {form.tradeId && parsedJoiningDate && (
         <p style={{ color: 'var(--muted)', fontSize: 12.5, margin: '0 0 10px' }}>
-          Login ID will be <strong>{`${form.tradeId.toUpperCase()}@${joiningYear}`}</strong> ·
+          Login ID will be <strong>{`${form.tradeId.toUpperCase()}${parsedJoiningDate.slice(8, 10)}${parsedJoiningDate.slice(5, 7)}${parsedJoiningDate.slice(0, 4)}@LMIT`}</strong> ·
           initial password policy: <strong>teacher</strong>
         </p>
       )}
@@ -183,8 +185,10 @@ export const TeacherFormModal = ({
         </p>
       ) : (
         <p style={{ color: 'var(--muted)', fontSize: 12.5, margin: 0 }}>
-          Login ID is generated as TRADE@JOINING_YEAR (year taken from the joining date) with initial
-          password policy “teacher”. One Login ID per trade + joining year — duplicates are rejected.
+          Login ID is generated as {`{Trade}{DDMMYYYY}@LMIT`} (joining date) with initial
+          password policy "teacher". One Login ID per trade + joining date — duplicates are
+          rejected by the login_id_registry. Email is stored in the Auth account profile
+          but is not used for login.
         </p>
       )}
     </Modal>

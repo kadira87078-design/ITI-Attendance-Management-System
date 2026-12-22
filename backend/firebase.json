@@ -1,9 +1,4 @@
 {
-  "functions": {
-    "source": "functions",
-    "codebase": "default",
-    "runtime": "nodejs20"
-  },
   "emulators": {
     "auth": {
       "port": 9099
@@ -30,7 +25,7 @@
     "rules": "storage.rules"
   },
   "hosting": {
-    "public": "hosting-public",
+    "public": "../frontend/dist",
     "ignore": [
       "firebase.json",
       "**/.*",
