@@ -1,17 +1,6 @@
-import { collection, getDocs, query, where } from 'firebase/firestore';
-import { db } from '../firebase/client';
-import { getSessionRole, getSessionUid, getCachedProfile } from '../firebase/session';
-import { getTeacherScopeIds } from '../utils/teacherScope';
 import { callFunction, fromBackendStatus, normalizeError } from './api';
 
 const VALID_STATUSES = ['ACTIVE', 'INACTIVE', 'SUSPENDED'];
-const IN_QUERY_LIMIT = 10;
-
-const chunk = (items, size = IN_QUERY_LIMIT) => {
-  const groups = [];
-  for (let i = 0; i < items.length; i += size) groups.push(items.slice(i, i + size));
-  return groups;
-};
 
 export const mapTrade = (trade) => ({
   id: trade.id || trade.code,
@@ -28,16 +17,14 @@ export const mapTrade = (trade) => ({
 });
 
 export const tradeService = {
-  // Hybrid migration: listing is a pure read with no audit side-effects, so
-  // it now uses the Client SDK directly (Firestore rules already allow
-  // reads for ACTIVE users and scope student visibility). Enrollment counts
-  // are computed from students readable by the caller (exact for PRINCIPAL,
-  // and for TEACHERs within their assigned trades; a STUDENT only sees
-  // their own record). Status filtering is PRINCIPAL-only, mirroring the
-  // former listTrades callable exactly.
-  // createTrade/updateTrade intentionally remain callable (trusted
-  // backend): they write audit_logs, which clients may not write without
-  // weakening audit integrity.
+  // Listing goes through the trusted backend `listTrades` callable
+  // (Phase 12B Task 6): the previous direct Client-SDK reads fail under
+  // the deny-by-default Firestore rules (list queries cannot be proven
+  // for Trades/Students), leaving dropdowns empty. The backend scopes
+  // enrollment counts per caller (exact for ADMIN/PRINCIPAL, assigned
+  // trades for TEACHER, own trade for STUDENT) and honors the status
+  // filter for ADMIN/PRINCIPAL only — behavior is unchanged, only the
+  // transport moved server-side. Mutations already used callables.
   async getTrades(status) {
     if (status && !VALID_STATUSES.includes(status)) {
       const err = new Error(
@@ -47,67 +34,10 @@ export const tradeService = {
       throw err;
     }
     try {
-      const role = await getSessionRole();
-      let tradesQuery = collection(db, 'trades');
-      if ((role === 'principal' || role === 'admin') && status) {
-        tradesQuery = query(tradesQuery, where('status', '==', status));
-      }
-      const snapshot = await getDocs(tradesQuery);
-      const trades = snapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
-
-      // Enrollment counts must respect what the caller may read under
-      // security rules (rules do not filter list queries): PRINCIPAL
-      // counts all trades; TEACHER counts only assigned trades; STUDENT
-      // counts only their own record. Unassigned trades report 0.
-      const countMap = {};
-      const listedTradeIds = trades.map((trade) => trade.id);
-      const countForTrades = async (tradeIds) => {
-        for (const group of chunk(tradeIds)) {
-          const studentsSnap = await getDocs(
-            query(collection(db, 'students'), where('tradeId', 'in', group))
-          );
-          studentsSnap.forEach((studentDoc) => {
-            const tradeId = studentDoc.data()?.tradeId;
-            if (typeof tradeId === 'string' && tradeId.length > 0) {
-              countMap[tradeId] = (countMap[tradeId] || 0) + 1;
-            }
-          });
-        }
-      };
-      if (role === 'principal' || role === 'admin') {
-        await countForTrades(listedTradeIds);
-      } else if (role === 'teacher') {
-        const scope = await getTeacherScopeIds(getSessionUid());
-        await countForTrades(listedTradeIds.filter((id) => scope.tradeIds.includes(id)));
-      } else if (role === 'student') {
-        // Student docs are keyed by studentKey (not the Auth UID), so a
-        // direct students/{uid} read misses current-format students. Use
-        // the cached profile tradeId first, then the backend getStudent
-        // lookup (which resolves by UID server-side) as fallback.
-        let ownTradeId = getCachedProfile()?.tradeId || null;
-        if (!ownTradeId) {
-          const uid = getSessionUid();
-          if (uid) {
-            try {
-              const own = await callFunction('getStudent', { studentUid: uid });
-              ownTradeId = own?.tradeId || null;
-            } catch {
-              ownTradeId = null;
-            }
-          }
-        }
-        // Phase 2.2 (B2): match case-insensitively against canonical IDs.
-        const ownTradeCode = ownTradeId ? String(ownTradeId).trim().toUpperCase() : '';
-        const listedMatch = listedTradeIds.find(
-          (id) => String(id).trim().toUpperCase() === ownTradeCode
-        );
-        if (listedMatch) {
-          countMap[listedMatch] = 1;
-        }
-      }
-
+      const data = await callFunction('listTrades', status ? { status } : {});
+      const trades = Array.isArray(data?.trades) ? data.trades : [];
       return trades.map((trade) =>
-        mapTrade({ ...trade, currentEnrollment: countMap[trade.id] || 0 })
+        mapTrade({ ...trade, currentEnrollment: Number(trade.currentEnrollment || 0) })
       );
     } catch (err) {
       throw normalizeError(err);

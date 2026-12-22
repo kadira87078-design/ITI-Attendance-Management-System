@@ -73,7 +73,10 @@ describe('Phase 2 profile self-service (frontend wiring)', () => {
 describe('Phase 2 student default password (Fix D)', () => {
   it('new/bulk student default password is "student" in UI and service', () => {
     const page = read('src/features/shared/students/StudentsPage.jsx');
-    assert.ok(page.includes("password: 'student'"));
+    // Task 4 (B2): the dialog displays the backend-returned initial
+    // password instead of hard-coding it in the page.
+    assert.ok(page.includes('result.initialPassword'));
+    assert.ok(!page.includes("password: 'student'"));
     assert.ok(!page.includes("password: 'students'"));
     const service = read('src/services/studentService.js');
     assert.ok(service.includes("'student'"));

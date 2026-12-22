@@ -2,7 +2,8 @@
 /**
  * One-time PRODUCTION Principal bootstrap (operator role only).
  *
- * Creates the first PRINCIPAL Auth user + custom claim + users/{uid} doc
+ * Creates the first PRINCIPAL Auth user + custom claim + Principals/{uid}
+ * doc + login_id_registry/{PRINCIPAL001@LMIT} entry (approved schema, Phase 8)
  * in the REAL project `iti-attendance-system-dd901`. Never commit the
  * values below; supply them only via the operator's shell environment:
  *
@@ -19,6 +20,17 @@
  */
 const fs = require("fs");
 const admin = require("firebase-admin");
+
+// Next sequential PRINCIPAL Login ID (PRINCIPAL001@LMIT, ...), allocated
+// against login_id_registry so an issued ID is never reused.
+async function nextPrincipalLoginId(db) {
+  for (let n = 1; n <= 999; n += 1) {
+    const candidate = `PRINCIPAL${String(n).padStart(3, "0")}@LMIT`;
+    const snap = await db.collection("login_id_registry").doc(candidate).get();
+    if (!snap.exists) return candidate;
+  }
+  throw new Error("Could not allocate a PRINCIPAL Login ID.");
+}
 
 async function main() {
   const projectId = process.env.FIREBASE_PROJECT_ID || "iti-attendance-system-dd901";
@@ -71,23 +83,33 @@ async function main() {
     emailVerified: true,
     displayName: name,
   });
+  let principalLoginId = null;
   try {
     await auth.setCustomUserClaims(user.uid, { role: "PRINCIPAL" });
     const now = new Date();
-    await db.collection("users").doc(user.uid).create({
-      uid: user.uid,
-      email,
+    principalLoginId = await nextPrincipalLoginId(db);
+    const batch = db.batch();
+    batch.create(db.collection("Principals").doc(user.uid), {
       name,
-      role: "PRINCIPAL",
-      status: "ACTIVE",
+      loginId: principalLoginId,
+      email,
+      phone: String(process.env.BOOTSTRAP_PRINCIPAL_PHONE || "").trim(),
+      isActive: true,
+      mustChangePassword: true,
       createdAt: now,
       updatedAt: now,
     });
+    batch.create(db.collection("login_id_registry").doc(principalLoginId), {
+      role: "PRINCIPAL",
+      accountUid: user.uid,
+      createdAt: now,
+    });
+    await batch.commit();
   } catch (err) {
     await auth.deleteUser(user.uid).catch(() => {});
     throw err;
   }
-  console.log(`Principal bootstrapped: uid=${user.uid} email=${email}`);
+  console.log(`Principal bootstrapped: uid=${user.uid} loginId=${principalLoginId} email=${email}`);
 }
 
 main()

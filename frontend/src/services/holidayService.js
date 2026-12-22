@@ -1,10 +1,12 @@
-// Browser-local ("sessionStorage") extra-holiday declarations only. This is
-// intentionally NOT a shared institute holiday calendar: entries never leave
-// this browser. Shared holiday *requests* live in the backend
-// `holiday_requests` workflow (teacher/student submit, principal decides).
-// TODO(firebase): replace with Firestore `holidays` collection if a shared
-// declared-holiday calendar is ever approved.
+// Extra holidays are shared via Firestore `Holidays/{YYYY-MM-DD_NAME}`
+// (approved schema). Writes go through trusted-backend callables
+// (createHoliday/deleteHoliday); reads use the Client SDK (rules: active
+// users read, scoped by the caller's trade for TRADE holidays). The
+// sessionStorage cache below is only an initial/offline fallback shape
+// ({date, title}) — Firestore is authoritative when reachable.
 import { todayKey, addDays, isRealDateKey } from '../utils/dateUtils.js';
+// Firebase imports are lazy (dynamic, inside methods) so this module stays
+// importable in plain Node unit tests (bank-holiday helpers are pure).
 
 const KEY = 'lmti-extra-holidays';
 
@@ -152,26 +154,79 @@ export const getBankHolidays = async () => {
   }
 };
 
+const mapFirestoreHoliday = (docSnap) => {
+  const d = docSnap.data() || {};
+  return {
+    id: docSnap.id,
+    date: d.date || '',
+    title: d.name || 'College holiday',
+    name: d.name || 'College holiday',
+    description: d.description || '',
+    scope: d.scope || 'GLOBAL',
+    tradeIds: Array.isArray(d.tradeIds) ? d.tradeIds : [],
+  };
+};
+
+const visibleToCaller = (h, profile) => {
+  if (!h.scope || h.scope === 'GLOBAL' || !h.tradeIds?.length) return true;
+  if (!profile) return true; // backend listHolidays enforces scoping; direct read is role-gated by rules
+  if (['admin', 'principal'].includes(profile.role)) return true;
+  const myTrade = String(profile.tradeId || '').toUpperCase();
+  return !!myTrade && h.tradeIds.map((t) => String(t).toUpperCase()).includes(myTrade);
+};
+
 export const holidayService = {
   async getExtraHolidays() {
-    return loadExtraHolidays();
-  },
-  async addHoliday(date, title = 'College holiday') {
-    const list = loadExtraHolidays();
-    if (!list.some((h) => h.date === date)) {
-      list.push({ date, title });
+    try {
+      const { callFunction } = await import('./api.js');
+      // Backend-scoped listing (trade holidays filtered server-side from the
+      // caller's trusted profile). Direct SDK list reads are admin/principal
+      // only under the hardened rules.
+      const data = await callFunction('listHolidays', {});
+      const list = (data.holidays || []).map((h) => ({
+        id: h.id, date: h.date || '', title: h.name || 'College holiday', name: h.name || 'College holiday',
+        description: h.description || '', scope: h.scope || 'GLOBAL', tradeIds: h.tradeIds || [],
+      })).filter((h) => h.date);
       list.sort((a, b) => a.date.localeCompare(b.date));
-      saveExtraHolidays(list);
+      saveExtraHolidays(list.map(({ date, title }) => ({ date, title })));
+      return list;
+    } catch {
+      try {
+        const [{ collection, getDocs }, { db }, { getCachedProfile }] = await Promise.all([
+          import('firebase/firestore'), import('../firebase/client.js'), import('../firebase/session.js'),
+        ]);
+        const profile = getCachedProfile();
+        const snap = await getDocs(collection(db, 'Holidays'));
+        const list = snap.docs.map(mapFirestoreHoliday).filter((h) => h.date && visibleToCaller(h, profile));
+        list.sort((a, b) => a.date.localeCompare(b.date));
+        return list;
+      } catch {
+        return loadExtraHolidays();
+      }
     }
-    return list;
+  },
+  async addHoliday(date, title = 'College holiday', scope = 'GLOBAL', tradeIds = []) {
+    const { callFunction } = await import('./api.js');
+    await callFunction('createHoliday', {
+      name: title, date, description: title, scope, tradeIds,
+    });
+    return this.getExtraHolidays();
   },
   async removeHoliday(date) {
-    const list = loadExtraHolidays().filter((h) => h.date !== date);
-    saveExtraHolidays(list);
-    return list;
+    const { callFunction } = await import('./api.js');
+    const current = await this.getExtraHolidays();
+    const targets = current.filter((h) => h.date === date && h.id);
+    await Promise.all(targets.map((h) => callFunction('deleteHoliday', { holidayId: h.id })));
+    if (!targets.length) {
+      saveExtraHolidays(loadExtraHolidays().filter((h) => h.date !== date));
+    }
+    return this.getExtraHolidays();
   },
   async clearAll() {
+    const { callFunction } = await import('./api.js');
+    const list = await this.getExtraHolidays();
+    await Promise.all(list.filter((h) => h.id).map((h) => callFunction('deleteHoliday', { holidayId: h.id })));
     saveExtraHolidays([]);
-    return [];
+    return this.getExtraHolidays();
   }
 };

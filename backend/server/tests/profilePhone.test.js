@@ -28,6 +28,9 @@ const {
   provisionStudent,
   provisionTeacher,
   provisionPrincipal,
+  createStudent,
+  listTrades,
+  listTeacherAssignments,
   resolveUsername,
   updateStudent,
   updateTeacher,
@@ -76,6 +79,7 @@ class FakeStore {
           id,
           exists: data !== undefined,
           data: () => (data === undefined ? undefined : clone(data)),
+          ref: store.makeDocRef(name, id),
         };
       },
       async update(patch) {
@@ -271,11 +275,15 @@ after(() => {
   adminAuth.getUserByEmail = original.getUserByEmail;
 });
 
+function readProfile(uid) {
+  const coll = uid === "admin-1" ? "admins" : uid.startsWith("principal") ? "Principals" : uid.startsWith("teacher") ? "Teachers" : "Students";
+  return store.read(coll, uid);
+}
 beforeEach(() => {
   store = new FakeStore();
   original.authDisplayNames.clear();
   if (original.createdUserParams) original.createdUserParams.length = 0;
-  store.seed("users", "admin-1", {
+  store.seed("admins", "admin-1", {
     uid: "admin-1",
     name: "Admin One",
     role: "ADMIN",
@@ -283,7 +291,7 @@ beforeEach(() => {
     phone: "",
     address: "",
   });
-  store.seed("users", "principal-1", {
+  store.seed("Principals", "principal-1", {
     uid: "principal-1",
     name: "Principal One",
     role: "PRINCIPAL",
@@ -291,7 +299,7 @@ beforeEach(() => {
     phone: "",
     address: "",
   });
-  store.seed("users", "teacher-1", {
+  store.seed("Teachers", "teacher-1", {
     uid: "teacher-1",
     name: "Teacher One",
     role: "TEACHER",
@@ -299,7 +307,7 @@ beforeEach(() => {
     phone: "",
     address: "",
   });
-  store.seed("teachers", "teacher-1", {
+  store.seed("Teachers", "teacher-1", {
     uid: "teacher-1",
     name: "Teacher One",
     role: "TEACHER",
@@ -307,7 +315,7 @@ beforeEach(() => {
     phone: "",
     address: "",
   });
-  store.seed("users", "student-1", {
+  store.seed("Students", "student-1", {
     uid: "student-1",
     name: "Student One",
     role: "STUDENT",
@@ -315,7 +323,7 @@ beforeEach(() => {
     phone: "9000000001",
     address: "Hostel",
   });
-  store.seed("students", "student-one-1", {
+  store.seed("Students", "student-one-1", {
     uid: "student-1",
     name: "Student One",
     role: "STUDENT",
@@ -419,7 +427,7 @@ describe("updateOwnProfile", () => {
     assert.equal(result.phone, "919876543210");
     assert.equal(result.address, "12 MG Road");
 
-    const saved = store.read("users", "admin-1");
+    const saved = store.read("admins", "admin-1");
     assert.equal(saved.name, "Admin Renamed");
     assert.equal(saved.phone, "919876543210");
     assert.equal(saved.phoneNormalized, "919876543210");
@@ -438,7 +446,7 @@ describe("updateOwnProfile", () => {
     await updateOwnProfile(
       makeCtx(principal, { name: "Principal Renamed", address: "Principal Home" }),
     );
-    const saved = store.read("users", "principal-1");
+    const saved = store.read("Principals", "principal-1");
     assert.equal(saved.name, "Principal Renamed");
     assert.equal(saved.address, "Principal Home");
   });
@@ -448,9 +456,9 @@ describe("updateOwnProfile", () => {
       ["admin-1", "ADMIN"],
       ["principal-1", "PRINCIPAL"],
     ]) {
-      const before = store.read("users", uid);
+      const before = readProfile(uid);
       await updateOwnProfile(makeCtx({ uid, role, status: "ACTIVE" }, { address: "  New Home Address  " }));
-      const saved = store.read("users", uid);
+      const saved = readProfile(uid);
       assert.equal(saved.address, "New Home Address");
       assert.equal(saved.phone, before.phone || "");
     }
@@ -462,13 +470,13 @@ describe("updateOwnProfile", () => {
       updateOwnProfile(makeCtx(teacher, { name: "Renamed Teacher" })),
       (err) => err.code === "permission-denied",
     );
-    assert.equal(store.read("users", "teacher-1").name, "Teacher One");
+    assert.equal(store.read("Teachers", "teacher-1").name, "Teacher One");
 
     await updateOwnProfile(
       makeCtx(teacher, { phone: "98765 43210", address: "Teacher Home" }),
     );
-    const user = store.read("users", "teacher-1");
-    const roleDoc = store.read("teachers", "teacher-1");
+    const user = store.read("Teachers", "teacher-1");
+    const roleDoc = store.read("Teachers", "teacher-1");
     assert.equal(user.phone, "9876543210");
     assert.equal(user.phoneNormalized, "9876543210");
     assert.equal(user.address, "Teacher Home");
@@ -491,7 +499,7 @@ describe("updateOwnProfile", () => {
         (err) => err.code === "permission-denied" && err.message === STUDENT_CONTACT_MESSAGE,
       );
     }
-    const saved = store.read("students", "student-one-1");
+    const saved = store.read("Students", "student-one-1");
     assert.equal(saved.phone, "9000000001");
     assert.equal(saved.address, "Hostel");
     assert.equal(saved.name, "Student One");
@@ -512,12 +520,12 @@ describe("updateOwnProfile", () => {
       updateOwnProfile({ ...makeCtx(admin, {}), data: ["bad"] }),
       /must be an object/,
     );
-    assert.equal(store.read("users", "admin-1").address, "");
+    assert.equal(store.read("admins", "admin-1").address, "");
   });
 
   it("rejects a phone matching another account's legacy raw (formatted) phone across roles", async () => {
     // Legacy record has only the raw formatted phone, no normalized field.
-    store.seed("users", "legacy-1", {
+    store.seed("admins", "legacy-1", {
       uid: "legacy-1",
       name: "Legacy User",
       role: "ADMIN",
@@ -529,7 +537,7 @@ describe("updateOwnProfile", () => {
       updateOwnProfile(makeCtx(admin, { phone: "919876543210" })),
       (err) => err.code === "already-exists" && /already registered/.test(err.message),
     );
-    assert.equal(store.read("users", "admin-1").phone, "");
+    assert.equal(store.read("admins", "admin-1").phone, "");
     assert.equal(store.read("phone_index", "919876543210"), undefined);
   });
 
@@ -553,7 +561,7 @@ describe("updateOwnProfile", () => {
     assert.equal(store.read("phone_index", "9876543210").uid, "admin-1");
 
     await updateOwnProfile(makeCtx(admin, { phone: "" }));
-    assert.equal(store.read("users", "admin-1").phone, "");
+    assert.equal(store.read("admins", "admin-1").phone, "");
     assert.equal(store.read("phone_index", "9876543210"), undefined);
 
     const principal = { uid: "principal-1", role: "PRINCIPAL", status: "ACTIVE" };
@@ -578,8 +586,8 @@ describe("updateOwnProfile", () => {
     const winnerUid = results[0].status === "fulfilled" ? "admin-1" : "principal-1";
     const loserUid = winnerUid === "admin-1" ? "principal-1" : "admin-1";
     assert.equal(owner, winnerUid);
-    assert.equal(store.read("users", winnerUid).phone, "919999988888");
-    assert.equal(store.read("users", loserUid).phone, "");
+    assert.equal(readProfile(winnerUid).phone, "919999988888");
+    assert.equal(readProfile(loserUid).phone, "");
   });
 });
 
@@ -599,7 +607,7 @@ describe("adminResetPassword validation", () => {
 
 describe("provisionStudent trade canonicalization (Phase 2.2 B2)", () => {
   it("stores the canonical trade document ID for lowercase/mixed-case input", async () => {
-    store.seed("trades", "RACS", { code: "RACS", name: "Refrigeration", status: "ACTIVE" });
+    store.seed("Trades", "RACS", { code: "RACS", name: "Refrigeration", status: "ACTIVE" });
     const caller = { uid: "admin-1", role: "ADMIN", status: "ACTIVE" };
     const result = await provisionStudent(
       caller,
@@ -613,13 +621,13 @@ describe("provisionStudent trade canonicalization (Phase 2.2 B2)", () => {
       { checkTradeBatchExists: true, requirePhone: true, useProvidedCredentials: false },
     );
     assert.equal(result.tradeId, "RACS");
-    const saved = store.read("students", result.studentDocId);
+    const saved = store.read("Students", result.studentDocId);
     assert.equal(saved.tradeId, "RACS");
     assert.equal(saved.loginId, "7001RACS@LMIT");
   });
 
   it("still requires a valid phone for new registrations (B3 companion)", async () => {
-    store.seed("trades", "RACS", { code: "RACS", name: "Refrigeration", status: "ACTIVE" });
+    store.seed("Trades", "RACS", { code: "RACS", name: "Refrigeration", status: "ACTIVE" });
     const caller = { uid: "admin-1", role: "ADMIN", status: "ACTIVE" };
     await assert.rejects(
       provisionStudent(
@@ -634,7 +642,7 @@ describe("provisionStudent trade canonicalization (Phase 2.2 B2)", () => {
 
 describe("Phase 7 email generation + ADMIN email management", () => {
   it("provisionStudent uses the manually entered email in Auth + Firestore (never generated)", async () => {
-    store.seed("trades", "RACS", { code: "RACS", name: "Refrigeration", status: "ACTIVE" });
+    store.seed("Trades", "RACS", { code: "RACS", name: "Refrigeration", status: "ACTIVE" });
     const caller = { uid: "admin-1", role: "ADMIN", status: "ACTIVE" };
     const result = await provisionStudent(
       caller,
@@ -650,12 +658,12 @@ describe("Phase 7 email generation + ADMIN email management", () => {
     const created = original.createdUserParams.at(-1);
     assert.equal(created.email, "manual.student@example.edu");
     assert.equal(created.password, "student");
-    assert.equal(store.read("students", result.studentDocId).email, "manual.student@example.edu");
-    assert.equal(store.read("users", "provisioned-student-1").email, "manual.student@example.edu");
+    assert.equal(store.read("Students", result.studentDocId).email, "manual.student@example.edu");
+    assert.equal(store.read("Students", "provisioned-student-1").email, "manual.student@example.edu");
   });
 
   it("provisionStudent rejects a missing/invalid manual email before creating Auth user", async () => {
-    store.seed("trades", "RACS", { code: "RACS", name: "Refrigeration", status: "ACTIVE" });
+    store.seed("Trades", "RACS", { code: "RACS", name: "Refrigeration", status: "ACTIVE" });
     const caller = { uid: "admin-1", role: "ADMIN", status: "ACTIVE" };
     await assert.rejects(
       provisionStudent(
@@ -669,7 +677,7 @@ describe("Phase 7 email generation + ADMIN email management", () => {
   });
 
   it("provisionTeacher uses the manually entered email in Auth + Firestore", async () => {
-    store.seed("trades", "ELEC", { code: "ELEC", name: "Electrician", status: "ACTIVE" });
+    store.seed("Trades", "ELEC", { code: "ELEC", name: "Electrician", status: "ACTIVE" });
     const caller = { uid: "admin-1", role: "ADMIN", status: "ACTIVE" };
     await provisionTeacher(
       caller,
@@ -685,8 +693,7 @@ describe("Phase 7 email generation + ADMIN email management", () => {
     const created = original.createdUserParams.at(-1);
     assert.equal(created.email, "manual.teacher@example.edu");
     assert.equal(created.password, "teacher");
-    assert.equal(store.read("teachers", "provisioned-student-1").email, "manual.teacher@example.edu");
-    assert.equal(store.read("users", "provisioned-student-1").email, "manual.teacher@example.edu");
+    assert.equal(store.read("Teachers", "provisioned-student-1").email, "manual.teacher@example.edu");
   });
 
   it("provisionPrincipal requires a manual email and stores it normalized", async () => {
@@ -704,9 +711,9 @@ describe("Phase 7 email generation + ADMIN email management", () => {
     });
     const created = original.createdUserParams.at(-1);
     assert.equal(created.email, "manual.principal@example.edu");
-    const doc = store.read("users", "provisioned-student-1");
+    const doc = store.read("Principals", "provisioned-student-1");
     assert.equal(doc.email, "manual.principal@example.edu");
-    assert.equal(doc.phoneNormalized, "9812345676");
+    assert.equal(doc.phone, "9812345676");
   });
 
   it("ADMIN email change syncs Auth + Firestore for a student", async () => {
@@ -715,13 +722,12 @@ describe("Phase 7 email generation + ADMIN email management", () => {
       makeCtx(admin, { studentUid: "student-1", email: "Phase7.Student@LMTI.edu" }),
     );
     assert.equal(result.email, "phase7.student@lmti.edu");
-    assert.equal(store.read("students", "student-one-1").email, "phase7.student@lmti.edu");
-    assert.equal(store.read("users", "student-1").email, "phase7.student@lmti.edu");
+    assert.equal(store.read("Students", "student-1").email, "phase7.student@lmti.edu");
     assert.equal(original.authDisplayNames.get("student-1").email, "phase7.student@lmti.edu");
   });
 
   it("duplicate email is rejected without touching existing records", async () => {
-    store.seed("users", "teacher-1", {
+    store.seed("Teachers", "teacher-1", {
       uid: "teacher-1", name: "Teacher One", role: "TEACHER", status: "ACTIVE",
       phone: "", address: "", email: "taken@lmti.edu",
     });
@@ -730,19 +736,19 @@ describe("Phase 7 email generation + ADMIN email management", () => {
       updateStudent(makeCtx(admin, { studentUid: "student-1", email: "taken@lmti.edu" })),
       (err) => err.code === "already-exists",
     );
-    assert.notEqual(store.read("students", "student-one-1").email, "taken@lmti.edu");
+    assert.notEqual(store.read("Students", "student-one-1").email, "taken@lmti.edu");
   });
 
   it("ADMIN email change syncs for teacher and principal", async () => {
     const admin = { uid: "admin-1", role: "ADMIN", status: "ACTIVE" };
     const t = await updateTeacher(makeCtx(admin, { teacherUid: "teacher-1", email: "NewTeacher@LMTI.edu" }));
     assert.equal(t.email, "newteacher@lmti.edu");
-    assert.equal(store.read("teachers", "teacher-1").email, "newteacher@lmti.edu");
-    assert.equal(store.read("users", "teacher-1").email, "newteacher@lmti.edu");
+    assert.equal(store.read("Teachers", "teacher-1").email, "newteacher@lmti.edu");
+    assert.equal(store.read("Teachers", "teacher-1").email, "newteacher@lmti.edu");
 
     const p = await updatePrincipal(makeCtx(admin, { principalUid: "principal-1", email: "NewPrincipal@LMTI.edu" }));
     assert.equal(p.email, "newprincipal@lmti.edu");
-    assert.equal(store.read("users", "principal-1").email, "newprincipal@lmti.edu");
+    assert.equal(store.read("Principals", "principal-1").email, "newprincipal@lmti.edu");
     assert.equal(original.authDisplayNames.get("principal-1").email, "newprincipal@lmti.edu");
   });
 
@@ -774,7 +780,7 @@ describe("Phase 7 principal deletion (ADMIN only)", () => {
   });
 
   it("ADMIN can permanently delete a non-last principal; PRINCIPAL caller cannot", async () => {
-    store.seed("users", "principal-2", {
+    store.seed("Principals", "principal-2", {
       uid: "principal-2", name: "Principal Two", role: "PRINCIPAL", status: "ACTIVE",
       email: "principal2@lmti.edu", loginId: "principal2@lmti.edu", phone: "9000000007", address: "",
     });
@@ -788,7 +794,7 @@ describe("Phase 7 principal deletion (ADMIN only)", () => {
       makeCtx(admin, { principalUid: "principal-2", loginId: "principal2@lmti.edu" }),
     );
     assert.equal(result.deleted, true);
-    assert.equal(store.read("users", "principal-2"), undefined);
+    assert.equal(store.read("Principals", "principal-2"), undefined);
     assert.equal(store.read("phone_index", "9000000007"), undefined);
     const audits = auditEntries();
     assert.ok(audits.some((a) => a.action === "USER_DELETED" && (a.details || {}).role === "PRINCIPAL"));
@@ -797,26 +803,29 @@ describe("Phase 7 principal deletion (ADMIN only)", () => {
 
 describe("Phase 7 Correction Login ID resolution (resolveUsername)", () => {
   const seedLoginUsers = () => {
-    store.seed("users", "student-1", {
+    store.seed("Students", "student-1", {
       uid: "student-1", name: "Student One", role: "STUDENT", status: "ACTIVE",
       email: "student.manual@example.edu", loginId: "9601ELEC@LMIT", username: "9601",
       phone: "9000000001", address: "Hostel",
     });
-    store.seed("users", "teacher-1", {
+    store.seed("Teachers", "teacher-1", {
       uid: "teacher-1", name: "Teacher One", role: "TEACHER", status: "ACTIVE",
       email: "teacher.manual@example.edu", loginId: "ELEC@2035", username: "teacher1",
       phone: "", address: "",
     });
-    store.seed("users", "principal-1", {
+    store.seed("Principals", "principal-1", {
       uid: "principal-1", name: "Principal One", role: "PRINCIPAL", status: "ACTIVE",
       email: "principal.current@example.edu", loginId: "principal.old@example.edu",
       phone: "", address: "",
     });
-    store.seed("users", "admin-1", {
+    store.seed("admins", "admin-1", {
       uid: "admin-1", name: "Admin One", role: "ADMIN", status: "ACTIVE",
       email: "admin.manual@example.edu", loginId: "ADMIN@LMIT",
       phone: "", address: "",
     });
+    store.seed("login_id_registry", "9601ELEC@LMIT", { role: "STUDENT", accountUid: "student-1", createdAt: new Date() });
+    store.seed("login_id_registry", "ELEC@2035", { role: "TEACHER", accountUid: "teacher-1", createdAt: new Date() });
+    store.seed("login_id_registry", "ADMIN@LMIT", { role: "ADMIN", accountUid: "admin-1", createdAt: new Date() });
   };
   const resolve = (identifier) => resolveUsername({ data: { username: identifier } });
 
@@ -859,5 +868,339 @@ describe("Phase 7 Correction Login ID resolution (resolveUsername)", () => {
   it("unknown Login IDs get the generic anti-enumeration error", async () => {
     seedLoginUsers();
     await assert.rejects(resolve("9999NOPE@LMIT"), (err) => err.code === "unauthenticated" && /Invalid username or password/.test(err.message));
+  });
+});
+
+describe("Phase 8 profile isActive transitions", () => {
+  const admin = { uid: "admin-1", role: "ADMIN", status: "ACTIVE" };
+
+  it("updateStudent INACTIVE writes isActive=false on Students/{uid}", async () => {
+    await updateStudent(makeCtx(admin, { studentUid: "student-1", status: "INACTIVE" }));
+    const saved = store.read("Students", "student-1");
+    assert.equal(saved.status, "INACTIVE");
+    assert.equal(saved.isActive, false);
+  });
+
+  it("updateStudent ACTIVE writes isActive=true on Students/{uid}", async () => {
+    await updateStudent(makeCtx(admin, { studentUid: "student-1", status: "ACTIVE" }));
+    const saved = store.read("Students", "student-1");
+    assert.equal(saved.status, "ACTIVE");
+    assert.equal(saved.isActive, true);
+  });
+
+  it("updateTeacher INACTIVE writes isActive=false on Teachers/{uid}", async () => {
+    await updateTeacher(makeCtx(admin, { teacherUid: "teacher-1", status: "INACTIVE" }));
+    const saved = store.read("Teachers", "teacher-1");
+    assert.equal(saved.status, "INACTIVE");
+    assert.equal(saved.isActive, false);
+  });
+
+  it("updatePrincipal INACTIVE writes isActive=false on Principals/{uid}", async () => {
+    await updatePrincipal(makeCtx(admin, { principalUid: "principal-1", status: "INACTIVE" }));
+    const saved = store.read("Principals", "principal-1");
+    assert.equal(saved.isActive, false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Phase 12B Task 4 (B1/B4): creation-workflow fixes — registry mapping,
+// rollback on Firestore failure, missing-trade rejection, duplicate
+// Login ID rejection, and backend-returned initial password.
+// ---------------------------------------------------------------------------
+describe("Task 4 creation workflow (B1/B4)", () => {
+  const caller = { uid: "admin-1", role: "ADMIN", status: "ACTIVE" };
+
+  it("student provisioning writes profile + registry with correct accountUid and returns initialPassword", async () => {
+    store.seed("Trades", "RACS", { code: "RACS", name: "Refrigeration", status: "ACTIVE" });
+    const result = await provisionStudent(
+      caller,
+      {
+        name: "Registry Student",
+        rollNumber: "7010",
+        tradeId: "RACS",
+        phone: "9812345680",
+        email: "registry.student@example.edu",
+      },
+      { checkTradeBatchExists: true, requirePhone: true, useProvidedCredentials: false },
+    );
+    assert.equal(result.loginId, "7010RACS@LMIT");
+    assert.equal(result.initialPassword, "student");
+    const profile = store.read("Students", result.uid);
+    assert.ok(profile, "profile doc must be keyed by Auth UID");
+    assert.equal(profile.loginId, "7010RACS@LMIT");
+    const registry = store.read("login_id_registry", "7010RACS@LMIT");
+    assert.ok(registry, "registry entry must exist");
+    assert.equal(registry.accountUid, result.uid);
+    assert.equal(registry.role, "STUDENT");
+  });
+
+  it("teacher provisioning writes profile + registry with correct accountUid and returns initialPassword", async () => {
+    store.seed("Trades", "ELEC", { code: "ELEC", name: "Electrician", status: "ACTIVE" });
+    const result = await provisionTeacher(
+      caller,
+      {
+        name: "Registry Teacher",
+        tradeId: "ELEC",
+        joiningDate: "2020-01-15",
+        email: "registry.teacher@example.edu",
+        phone: "9812345681",
+      },
+      { requirePhone: true },
+    );
+    assert.equal(result.loginId, "ELEC15012020@LMIT");
+    assert.equal(result.initialPassword, "teacher");
+    const profile = store.read("Teachers", result.uid);
+    assert.ok(profile, "profile doc must be keyed by Auth UID");
+    assert.equal(profile.loginId, "ELEC15012020@LMIT");
+    const registry = store.read("login_id_registry", "ELEC15012020@LMIT");
+    assert.ok(registry, "registry entry must exist");
+    assert.equal(registry.accountUid, result.uid);
+    assert.equal(registry.role, "TEACHER");
+  });
+
+  it("direct createStudent rejects a missing trade BEFORE creating any Auth account (B1)", async () => {
+    const before = original.createdUserParams.length;
+    await assert.rejects(
+      () =>
+        createStudent({
+          requireAdmin: async () => caller,
+          data: {
+            name: "No Trade Student",
+            rollNumber: "7011",
+            email: "notrade.student@example.edu",
+            phone: "9812345682",
+          },
+        }),
+      (err) => err.code === "invalid-argument" && /Trade is required/.test(err.message),
+    );
+    assert.equal(original.createdUserParams.length, before, "no Auth user may be created");
+    assert.equal(store.read("login_id_registry", "7011@LMIT"), undefined);
+  });
+
+  it("duplicate Login ID is rejected before Auth creation (registry conflict)", async () => {
+    store.seed("Trades", "RACS", { code: "RACS", name: "Refrigeration", status: "ACTIVE" });
+    store.seed("login_id_registry", "7012RACS@LMIT", {
+      role: "STUDENT",
+      accountUid: "someone-else",
+      createdAt: new Date(),
+    });
+    const before = original.createdUserParams.length;
+    await assert.rejects(
+      () =>
+        provisionStudent(
+          caller,
+          {
+            name: "Duplicate Login Student",
+            rollNumber: "7012",
+            tradeId: "RACS",
+            phone: "9812345683",
+            email: "dup.student@example.edu",
+          },
+          { checkTradeBatchExists: true, requirePhone: true, useProvidedCredentials: false },
+        ),
+      (err) => err.code === "already-exists",
+    );
+    assert.equal(original.createdUserParams.length, before, "no Auth user may be created");
+  });
+
+  it("duplicate teacher Login ID is rejected before Auth creation", async () => {
+    store.seed("Trades", "ELEC", { code: "ELEC", name: "Electrician", status: "ACTIVE" });
+    store.seed("login_id_registry", "ELEC15012021@LMIT", {
+      role: "TEACHER",
+      accountUid: "someone-else",
+      createdAt: new Date(),
+    });
+    const before = original.createdUserParams.length;
+    await assert.rejects(
+      () =>
+        provisionTeacher(
+          caller,
+          {
+            name: "Duplicate Login Teacher",
+            tradeId: "ELEC",
+            joiningDate: "2021-01-15",
+            email: "dup.teacher@example.edu",
+            phone: "9812345684",
+          },
+          { requirePhone: true },
+        ),
+      (err) => err.code === "already-exists",
+    );
+    assert.equal(original.createdUserParams.length, before, "no Auth user may be created");
+  });
+
+  it("student provisioning rolls back Auth user and phone reservation when the Firestore batch fails", async () => {
+    store.seed("Trades", "RACS", { code: "RACS", name: "Refrigeration", status: "ACTIVE" });
+    const realBatch = adminDb.batch;
+    let deletedUid = null;
+    const realDelete = adminAuth.deleteUser;
+    adminAuth.deleteUser = async (uid) => {
+      deletedUid = uid;
+    };
+    adminDb.batch = () => {
+      throw new Error("simulated batch failure");
+    };
+    try {
+      await assert.rejects(
+        () =>
+          provisionStudent(
+            caller,
+            {
+              name: "Rollback Student",
+              rollNumber: "7013",
+              tradeId: "RACS",
+              phone: "9812345685",
+              email: "rollback.student@example.edu",
+            },
+            { checkTradeBatchExists: true, requirePhone: true, useProvidedCredentials: false },
+          ),
+        (err) => err.code === "internal" && /rolled back/.test(err.message),
+      );
+    } finally {
+      adminDb.batch = realBatch;
+      adminAuth.deleteUser = realDelete;
+    }
+    assert.ok(deletedUid, "Auth rollback must delete the created user");
+    assert.equal(store.read("Students", deletedUid), undefined, "no profile may persist");
+    assert.equal(store.read("login_id_registry", "7013RACS@LMIT"), undefined, "no registry may persist");
+    assert.equal(store.read("phone_index", "9812345685"), undefined, "phone reservation must be released");
+  });
+
+  it("teacher provisioning rolls back Auth user when the Firestore batch fails", async () => {
+    store.seed("Trades", "ELEC", { code: "ELEC", name: "Electrician", status: "ACTIVE" });
+    const realBatch = adminDb.batch;
+    let deletedUid = null;
+    const realDelete = adminAuth.deleteUser;
+    adminAuth.deleteUser = async (uid) => {
+      deletedUid = uid;
+    };
+    adminDb.batch = () => {
+      throw new Error("simulated batch failure");
+    };
+    try {
+      await assert.rejects(
+        () =>
+          provisionTeacher(
+            caller,
+            {
+              name: "Rollback Teacher",
+              tradeId: "ELEC",
+              joiningDate: "2022-02-20",
+              email: "rollback.teacher@example.edu",
+              phone: "9812345686",
+            },
+            { requirePhone: true },
+          ),
+        (err) => err.code === "internal" && /rolled back/.test(err.message),
+      );
+    } finally {
+      adminDb.batch = realBatch;
+      adminAuth.deleteUser = realDelete;
+    }
+    assert.ok(deletedUid, "Auth rollback must delete the created user");
+    assert.equal(store.read("Teachers", deletedUid), undefined, "no profile may persist");
+    assert.equal(store.read("login_id_registry", "ELEC20022022@LMIT"), undefined, "no registry may persist");
+    assert.equal(store.read("phone_index", "9812345686"), undefined, "phone reservation must be released");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Phase 12B Task 6: trusted-backend Trade listing + assignment listing.
+// ---------------------------------------------------------------------------
+describe("Task 6 listTrades / listTeacherAssignments", () => {
+  const adminCaller = { uid: "admin-1", role: "ADMIN", status: "ACTIVE" };
+  const principalCaller = { uid: "principal-1", role: "PRINCIPAL", status: "ACTIVE" };
+  const teacherCaller = { uid: "teacher-1", role: "TEACHER", status: "ACTIVE" };
+
+  const seedTradesAndStudents = () => {
+    store.seed("Trades", "ELEC", { code: "ELEC", name: "Electrical", status: "ACTIVE", capacity: 50 });
+    store.seed("Trades", "RACS", { code: "RACS", name: "Refrigeration", status: "ACTIVE", capacity: 40 });
+    store.seed("Students", "stu-a", { uid: "stu-a", tradeId: "ELEC", isActive: true });
+    store.seed("Students", "stu-b", { uid: "stu-b", tradeId: "ELEC", isActive: true });
+    store.seed("Students", "stu-c", { uid: "stu-c", tradeId: "RACS", isActive: true });
+    store.seed("Students", "stu-d", { uid: "stu-d", tradeId: "", isActive: true });
+  };
+
+  it("admin lists trades with exact enrollment counts and response shape", async () => {
+    seedTradesAndStudents();
+    const result = await listTrades(makeCtx(adminCaller, {}));
+    assert.equal(result.total, 2);
+    const byId = Object.fromEntries(result.trades.map((t) => [t.id, t]));
+    assert.equal(byId.ELEC.currentEnrollment, 2);
+    assert.equal(byId.RACS.currentEnrollment, 1);
+    assert.equal(byId.ELEC.code, "ELEC");
+    assert.equal(byId.ELEC.name, "Electrical");
+  });
+
+  it("rejects unauthenticated listing", async () => {
+    await assert.rejects(
+      () => listTrades(makeCtx(null, {})),
+      (err) => err.code === "unauthenticated",
+    );
+  });
+
+  it("teacher counts only assigned trades", async () => {
+    seedTradesAndStudents();
+    store.seed("teacher_assignments", "trade_teacher-1_ELEC", { teacherUid: "teacher-1", tradeId: "ELEC" });
+    const result = await listTrades(makeCtx(teacherCaller, {}));
+    const byId = Object.fromEntries(result.trades.map((t) => [t.id, t]));
+    assert.equal(byId.ELEC.currentEnrollment, 2);
+    assert.equal(byId.RACS.currentEnrollment, 0);
+  });
+
+  it("student counts only their own trade (1), others 0", async () => {
+    seedTradesAndStudents();
+    store.seed("Students", "student-9", { uid: "student-9", tradeId: "RACS", isActive: true });
+    const studentCaller = { uid: "student-9", role: "STUDENT", status: "ACTIVE" };
+    const result = await listTrades(makeCtx(studentCaller, {}));
+    const byId = Object.fromEntries(result.trades.map((t) => [t.id, t]));
+    assert.equal(byId.RACS.currentEnrollment, 1);
+    assert.equal(byId.ELEC.currentEnrollment, 0);
+  });
+
+  it("status filter is honored for principal and ignored for student; invalid status rejected", async () => {
+    seedTradesAndStudents();
+    store.seed("Trades", "OLD", { code: "OLD", name: "Old Trade", status: "INACTIVE" });
+    const principalResult = await listTrades(makeCtx(principalCaller, { status: "INACTIVE" }));
+    assert.deepEqual(principalResult.trades.map((t) => t.id), ["OLD"]);
+
+    store.seed("Students", "student-9", { uid: "student-9", tradeId: "ELEC", isActive: true });
+    const studentCaller = { uid: "student-9", role: "STUDENT", status: "ACTIVE" };
+    const studentResult = await listTrades(makeCtx(studentCaller, { status: "INACTIVE" }));
+    assert.equal(studentResult.total, 3, "student status filter must be ignored");
+
+    await assert.rejects(
+      () => listTrades(makeCtx(adminCaller, { status: "BOGUS" })),
+      (err) => err.code === "invalid-argument",
+    );
+  });
+
+  it("empty collection returns an empty list; malformed trade docs are tolerated", async () => {
+    const empty = await listTrades(makeCtx(adminCaller, {}));
+    // beforeEach seeds no Trades, but may seed none — assert shape only.
+    assert.ok(Array.isArray(empty.trades));
+    store.seed("Trades", "WEIRD", {});
+    const result = await listTrades(makeCtx(adminCaller, {}));
+    const weird = result.trades.find((t) => t.id === "WEIRD");
+    assert.ok(weird);
+    assert.equal(weird.currentEnrollment, 0);
+  });
+
+  it("listTeacherAssignments: admin/principal allowed, teacher denied", async () => {
+    store.seed("teacher_assignments", "trade_teacher-1_ELEC", {
+      teacherUid: "teacher-1",
+      tradeId: "ELEC",
+      createdAt: new Date("2026-01-01T00:00:00Z"),
+    });
+    const asAdmin = await listTeacherAssignments(makeCtx(adminCaller, {}));
+    assert.equal(asAdmin.total, 1);
+    assert.equal(asAdmin.assignments[0].teacherUid, "teacher-1");
+    assert.equal(asAdmin.assignments[0].tradeId, "ELEC");
+    const asPrincipal = await listTeacherAssignments(makeCtx(principalCaller, {}));
+    assert.equal(asPrincipal.total, 1);
+    await assert.rejects(
+      () => listTeacherAssignments(makeCtx(teacherCaller, {})),
+      (err) => err.code === "permission-denied",
+    );
   });
 });

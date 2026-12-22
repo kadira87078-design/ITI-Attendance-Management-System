@@ -1,6 +1,7 @@
 import { auth, db } from './client';
 import { doc, getDoc } from 'firebase/firestore';
 import { normalizeRole } from '../constants/roles';
+import { PROFILE_COLLECTION_BY_ROLE } from './collections';
 
 let cachedProfile = null;
 
@@ -35,11 +36,11 @@ export const getSessionRole = async () => {
     // Fall through to the Firestore profile.
   }
 
-  try {
-    const snap = await getDoc(doc(db, 'users', firebaseUser.uid));
-    if (!snap.exists()) return null;
-    return normalizeRole(snap.data()?.role);
-  } catch {
-    return null;
+  for (const [roleName, collectionName] of Object.entries(PROFILE_COLLECTION_BY_ROLE)) {
+    try {
+      const snap = await getDoc(doc(db, collectionName, firebaseUser.uid));
+      if (snap.exists()) return roleName;
+    } catch { /* non-own collection denied; keep probing */ }
   }
+  return null;
 };

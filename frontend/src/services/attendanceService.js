@@ -1,7 +1,5 @@
 import {
   collection,
-  doc,
-  getDoc,
   getDocs,
   onSnapshot,
   query,
@@ -47,31 +45,6 @@ const aggregateRecords = (records) => {
 // attendanceRecord.js so it stays unit-testable without Firebase.
 const mapRecord = (record) => normalizeAttendanceRecord(record);
 
-// Lean daily doc (students/{id}/attendance/{date}, only inTime/outTime)
-// mapped onto the shared display shape. When a legacy record exists for
-// the same date it stays authoritative for status; only times come from
-// the lean doc. Lean-only docs derive Present (has in-time) / Absent.
-const mapLeanRecord = (docSnap, studentDocId, legacy) => {
-  const d = docSnap.data() || {};
-  const lean = mapRecord({
-    id: docSnap.id,
-    studentUid: studentDocId,
-    date: docSnap.id,
-    inTime: d.inTime,
-    outTime: d.outTime,
-    status: d.inTime ? 'PRESENT' : 'ABSENT'
-  });
-  return legacy
-    ? {
-        ...legacy,
-        inTime: lean.inTime,
-        outTime: lean.outTime,
-        inLabel: lean.inLabel,
-        outLabel: lean.outLabel
-      }
-    : lean;
-};
-
 const fetchStudentRecords = async (studentDocId, legacyUid) => {
   const byDate = new Map();
   let legacyError = null;
@@ -98,7 +71,7 @@ const fetchStudentRecords = async (studentDocId, legacyUid) => {
   for (const key of byDate.size === 0 ? legacyKeys : []) {
     try {
       const snapshot = await getDocs(
-        query(collection(db, 'attendance_records'), where('studentUid', '==', key))
+        query(collection(db, 'attendance_records'), where('studentId', '==', key))
       );
       snapshot.docs.forEach((docSnap) => {
         const rec = mapRecord({ id: docSnap.id, ...docSnap.data() });
@@ -109,15 +82,8 @@ const fetchStudentRecords = async (studentDocId, legacyUid) => {
       legacyError = err;
     }
   }
-  try {
-    const leanSnap = await getDocs(collection(db, 'students', studentDocId, 'attendance'));
-    leanSnap.docs.forEach((docSnap) => {
-      byDate.set(docSnap.id, mapLeanRecord(docSnap, studentDocId, byDate.get(docSnap.id)));
-    });
-  } catch (err) {
-    if (byDate.size === 0) {
-      throw normalizeError(legacyError || err, 'Could not load attendance records.');
-    }
+  if (byDate.size === 0 && legacyError) {
+    throw normalizeError(legacyError, 'Could not load attendance records.');
   }
   return Array.from(byDate.values());
 };
@@ -149,7 +115,7 @@ const fetchStudentDateRecords = async (studentDocId, date, legacyUid) => {
       const snapshot = await getDocs(
         query(
           collection(db, 'attendance_records'),
-          where('studentUid', '==', key),
+          where('studentId', '==', key),
           where('date', '==', date)
         )
       );
@@ -162,15 +128,8 @@ const fetchStudentDateRecords = async (studentDocId, date, legacyUid) => {
       legacyError = err;
     }
   }
-  try {
-    const leanSnap = await getDoc(doc(db, 'students', studentDocId, 'attendance', date));
-    if (leanSnap.exists()) {
-      byDate.set(date, mapLeanRecord(leanSnap, studentDocId, byDate.get(date)));
-    }
-  } catch (err) {
-    if (byDate.size === 0) {
-      throw normalizeError(legacyError || err, 'Could not load attendance for this date.');
-    }
+  if (byDate.size === 0 && legacyError) {
+    throw normalizeError(legacyError, 'Could not load attendance for this date.');
   }
   return Array.from(byDate.values());
 };
@@ -283,15 +242,14 @@ export const attendanceService = {
           // Lean subscription below still applies.
         }
         unsubscribe = onSnapshot(
-          collection(db, 'students', studentDocId, 'attendance'),
+          query(collection(db, 'attendance_records'), where('studentId', '==', expectedAuthUid || studentDocId)),
           (snapshot) => {
             const merged = new Map(legacyByDate);
             snapshot.docs.forEach((docSnap) => {
-              merged.set(
-                docSnap.id,
-                mapLeanRecord(docSnap, studentDocId, merged.get(docSnap.id))
-              );
+              const rec = mapRecord({ id: docSnap.id, ...docSnap.data() });
+              merged.set(rec.date, rec);
             });
+            // Drop stale dates no longer present in the live query only when snapshot is non-empty handled by caller merge semantics.
             if (onData) onData(Array.from(merged.values()));
           },
           (err) => fail(err)

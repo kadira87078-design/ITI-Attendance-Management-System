@@ -1,5 +1,4 @@
 import { callFunction, fromBackendStatus, toBackendStatus } from './api';
-import { authService } from '../features/auth/services/authService';
 import { joiningYearOf } from '../utils/dateUtils';
 
 export const mapTeacher = (teacher) => ({
@@ -7,9 +6,15 @@ export const mapTeacher = (teacher) => ({
   uid: teacher.uid,
   teacherId: teacher.teacherId || '',
   joiningYear: joiningYearOf(teacher),
+  // Display fallback only: the backend generates the authoritative Login
+  // ID ({Trade}{DDMMYYYY}@LMIT from the joining date).
   loginId:
     teacher.loginId ||
-    (teacher.tradeId && joiningYearOf(teacher) ? `${teacher.tradeId}@${joiningYearOf(teacher)}` : ''),
+    (teacher.tradeId &&
+    teacher.joiningDate &&
+    /^\d{4}-\d{2}-\d{2}$/.test(String(teacher.joiningDate).trim())
+      ? `${String(teacher.tradeId).trim().toUpperCase()}${String(teacher.joiningDate).trim().slice(8, 10)}${String(teacher.joiningDate).trim().slice(5, 7)}${String(teacher.joiningDate).trim().slice(0, 4)}@LMIT`
+      : ''),
   name: teacher.name || '',
   email: teacher.email || '',
   username: teacher.username || teacher.email || '',
@@ -79,7 +84,7 @@ export const teacherService = {
     if (joiningDate) payload.joiningDate = joiningDate;
     if (joiningYear) payload.joiningYear = joiningYear;
     // Phase 7 Correction: email is entered manually by ADMIN and is NEVER
-    // generated (Login ID TRADE@JOINING_YEAR is a separate identifier).
+    // generated (Login ID {Trade}{DDMMYYYY}@LMIT is a separate identifier).
     // The backend also enforces a valid, unique manual email.
     if (!clean(data.email)) {
       throw new Error('Email is required. Enter the teacher\u2019s email address.');
@@ -89,19 +94,7 @@ export const teacherService = {
     payload.confirmPassword = clean(data.confirmPassword) || payload.password;
     const result = await callFunction('createTeacher', payload);
 
-    let profileWarning = '';
-    try {
-      await authService.ensureUserProfile({
-        uid: result.uid,
-        name: result.name,
-        email: result.email,
-        role: 'TEACHER',
-        status: result.status || 'ACTIVE'
-      });
-    } catch (err) {
-      profileWarning =
-        err.message || 'Teacher created, but the users profile could not be provisioned.';
-    }
+    const profileWarning = ''; // backend createTeacher writes Teachers/{authUid}
 
     const assignmentWarnings = await assignInitialScope(
       result.uid,
@@ -110,6 +103,9 @@ export const teacherService = {
 
     return {
       ...mapTeacher({ ...result, tradeId: payload.tradeId }),
+      // Backend-generated credentials for the one-time handoff dialog.
+      loginId: result.loginId || null,
+      initialPassword: result.initialPassword || '',
       notice: result.notice,
       profileWarning,
       assignmentWarning: assignmentWarnings.join(' ')

@@ -33,7 +33,6 @@ const {
   createPreviewSyncMappingHandler,
   createStudentMasterSyncHandler,
   createPreviewStudentMasterSyncHandler,
-  dailyAttendanceRef,
   mirrorDailyAttendance,
 } = require("./attendanceSync");
 const {
@@ -44,6 +43,14 @@ const {
   tradeAssignmentId,
   batchAssignmentId,
 } = require("./scopes");
+const { findProfile, ALL_PROFILE_COLLECTIONS } = require("./collections");
+function statusFromProfile(data){ const d=data||{}; return typeof d.isActive==="boolean" ? (d.isActive?"ACTIVE":"INACTIVE") : (d.status||"INACTIVE"); }
+function registryRef(loginId){ return loginId ? adminDb.collection("login_id_registry").doc(String(loginId)) : null; }
+async function findProfilesByField(field,value){
+  const out=[];
+  for(const cn of ALL_PROFILE_COLLECTIONS){ const snap=await adminDb.collection(cn).where(field,"==",value).limit(5).get(); snap.docs.forEach(d=>out.push({id:d.id,collectionName:cn,data:d.data()||{}})); }
+  return out;
+}
 
 // ---------------------------------------------------------------------------
 // Small helpers
@@ -107,8 +114,8 @@ function validateDateField(value, label) {
 }
 
 async function assertUsernameAvailable(username, excludeUid) {
-  const snap = await adminDb.collection("users").where("username", "==", username).limit(5).get();
-  if (snap.docs.some((doc) => doc.id !== excludeUid)) {
+  const found = await findProfilesByField("username", username);
+  if (found.some((doc) => doc.id !== excludeUid)) {
     throw new HttpError("already-exists", `Username "${username}" is already taken.`);
   }
 }
@@ -143,7 +150,7 @@ async function assertEmailAvailable(normalizedEmail, excludeUid) {
       }
     }
   }
-  for (const collectionName of ["users", "students", "teachers"]) {
+  for (const collectionName of ALL_PROFILE_COLLECTIONS) {
     const snap = await adminDb.collection(collectionName).where("email", "==", normalizedEmail).limit(5).get();
     const conflict = snap.docs.some((doc) => {
       const data = doc.data() || {};
@@ -160,7 +167,11 @@ async function assertEmailAvailable(normalizedEmail, excludeUid) {
 // so a collision can never silently alias two students at sign-in.
 async function assertLoginIdAvailable(loginId, excludeDocId, excludeUid) {
   if (!loginId) return;
-  for (const collectionName of ["students", "users"]) {
+  const reg = await registryRef(loginId).get();
+  if (reg.exists && (reg.data() || {}).accountUid !== excludeUid && reg.id !== excludeDocId) {
+    throw new HttpError("already-exists", `Login ID ${loginId} already exists.`);
+  }
+  for (const collectionName of ALL_PROFILE_COLLECTIONS) {
     const snap = await adminDb.collection(collectionName).where("loginId", "==", loginId).limit(5).get();
     const conflict = snap.docs.some((doc) => {
       const data = doc.data() || {};
@@ -245,7 +256,7 @@ function phoneIndexId(normalizedPhone) {
 
 async function findPhoneConflict(normalizedPhone, excludeUid) {
   if (!normalizedPhone) return null;
-  const collections = ["users", "students", "teachers"];
+  const collections = ALL_PROFILE_COLLECTIONS;
   for (const collectionName of collections) {
     let snap;
     try {
@@ -415,15 +426,15 @@ async function updateOwnProfile(ctx) {
   const keys = assertSelfProfileFieldsAllowed(caller.role, data);
   const uid = caller.uid;
 
-  const userRef = adminDb.collection("users").doc(uid);
-  const userDoc = await userRef.get();
-  if (!userDoc.exists) {
+  const foundProfile = await findProfile(adminDb, uid, caller.role);
+  if (!foundProfile) {
     throw new HttpError("not-found", "User profile not found.");
   }
-  const currentUser = userDoc.data() || {};
-  if (currentUser.role && currentUser.role !== caller.role) {
+  if (foundProfile.role !== caller.role) {
     throw new HttpError("permission-denied", "Insufficient permissions for this operation.");
   }
+  const userRef = foundProfile.ref;
+  const currentUser = foundProfile.data || {};
 
   const updateData = { updatedAt: new Date() };
   const profileUpdates = {};
@@ -432,7 +443,7 @@ async function updateOwnProfile(ctx) {
   let authDisplayName = null;
 
   if (caller.role === "TEACHER") {
-    roleDocRef = adminDb.collection("teachers").doc(uid);
+    roleDocRef = adminDb.collection("Teachers").doc(uid);
     const teacherDoc = await roleDocRef.get();
     if (!teacherDoc.exists) {
       throw new HttpError("not-found", "Teacher record is missing.");
@@ -718,28 +729,15 @@ function attendanceDocId(studentUid, date) {
   return `${studentUid}_${date}`;
 }
 
-function studentSnapshotFields(student = {}) {
-  return {
-    studentName: typeof student.name === "string" ? student.name : null,
-    rollNumber: typeof student.rollNumber === "string" ? student.rollNumber : "",
-    tradeId: typeof student.tradeId === "string" ? student.tradeId : "",
-    batchId:
-      student.batchId !== undefined && student.batchId !== null
-        ? student.batchId
-        : student.classGroupId !== undefined && student.classGroupId !== null
-          ? student.classGroupId
-          : null,
-  };
-}
 
 // Replica of findDuplicateAttendance() in attendance/preventDuplicates.ts.
 async function findDuplicateAttendance(query) {
-  const baseQuery = adminDb
-    .collection("attendance_records")
-    .where("studentUid", "==", query.studentUid)
-    .where("date", "==", query.date);
-
-  const snapshot = await baseQuery.get();
+  const col = adminDb.collection("attendance_records");
+  const [byStudentId, byLegacy] = await Promise.all([
+    col.where("studentId", "==", query.studentUid).where("date", "==", query.date).get(),
+    col.where("studentUid", "==", query.studentUid).where("date", "==", query.date).get(),
+  ]);
+  const snapshot = { docs: [...byStudentId.docs, ...byLegacy.docs.filter((d) => !byStudentId.docs.some((x) => x.id === d.id))] };
 
   for (const doc of snapshot.docs) {
     if (query.excludeRecordId && doc.id === query.excludeRecordId) {
@@ -806,9 +804,9 @@ function studentKeyFromNameRoll(name, rollNumber) {
 async function resolveStudentDoc(identifier) {
   if (!isNonEmptyString(identifier)) return null;
   const id = identifier.trim();
-  const direct = await adminDb.collection("students").doc(id).get();
+  const direct = await adminDb.collection("Students").doc(id).get();
   if (direct.exists) return direct;
-  const studentsCol = adminDb.collection("students");
+  const studentsCol = adminDb.collection("Students");
   if (typeof studentsCol.where !== "function") return null;
   const byUid = await studentsCol.where("uid", "==", id).limit(1).get();
   if (!byUid.empty) return byUid.docs[0];
@@ -818,7 +816,7 @@ async function resolveStudentDoc(identifier) {
 async function resolveStudentRef(identifier) {
   const resolved = await resolveStudentDoc(identifier);
   const docId = resolved ? resolved.id : String(identifier || "").trim();
-  return adminDb.collection("students").doc(docId);
+  return adminDb.collection("Students").doc(docId);
 }
 
 function studentAuthUidFromDoc(studentDoc, fallback) {
@@ -826,45 +824,38 @@ function studentAuthUidFromDoc(studentDoc, fallback) {
   return data.uid || (studentDoc && studentDoc.id) || fallback || "";
 }
 
-async function mirrorDailyAttendanceForRecord(studentDocId, date, inTime, outTime) {
+async function mirrorDailyAttendanceForRecord(studentAuthUid, date, inTime, outTime) {
   try {
-    await mirrorDailyAttendance(adminDb, studentDocId, date, inTime, outTime);
+    await mirrorDailyAttendance(adminDb, studentAuthUid, date, inTime, outTime);
   } catch (err) {
-    console.error("Failed to mirror lean daily attendance record.", err);
+    console.error("Failed to mirror daily attendance record.", err);
   }
+}
+function attendanceTimeValue(date, value) {
+  if (!value) return null;
+  if (value instanceof Date) return value;
+  if (typeof value === "object" && typeof value.toDate === "function") return value;
+  const text = String(value);
+  const m = text.match(/(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+  if (!m) return null;
+  const dt = new Date(`${date}T${m[1].padStart(2, "0")}:${m[2]}:${(m[3] || "00").padStart(2, "0")}`);
+  return Number.isNaN(dt.getTime()) ? null : dt;
 }
 
 // Overlays lean students/{id}/attendance/{date} times (inTime/outTime)
 // onto legacy-shaped report/history records. Best effort per record: the
 // legacy attendance_records document stays authoritative for status and
 // is returned untouched when no lean copy exists.
-async function overlayDailyAttendance(records) {
-  const docIdByLegacyKey = new Map();
-  for (const record of records || []) {
-    try {
-      const legacyKey = record.studentUid;
-      if (!legacyKey || !record.date) continue;
-      if (!docIdByLegacyKey.has(legacyKey)) {
-        const resolved = await resolveStudentDoc(legacyKey);
-        docIdByLegacyKey.set(legacyKey, resolved ? resolved.id : legacyKey);
-      }
-      const daily = await dailyAttendanceRef(
-        adminDb,
-        docIdByLegacyKey.get(legacyKey),
-        record.date
-      ).get();
-      if (daily.exists) {
-        const d = daily.data() || {};
-        record.inTime = d.inTime !== undefined ? d.inTime : null;
-        record.outTime = d.outTime !== undefined ? d.outTime : null;
-        record.checkInTime = record.inTime;
-        record.checkOutTime = record.outTime;
-      }
-    } catch {
-      // Legacy record remains; overlay is best-effort during transition.
-    }
-  }
-  return records;
+function overlayDailyAttendance(records) {
+  return (records || []).map((record) => ({
+    ...record,
+    studentId: record.studentId || record.studentUid || "",
+    studentUid: record.studentUid || record.studentId || "",
+    inTime: record.inTime ?? record.checkInTime ?? null,
+    outTime: record.outTime ?? record.checkOutTime ?? null,
+    checkInTime: record.checkInTime ?? record.inTime ?? null,
+    checkOutTime: record.checkOutTime ?? record.outTime ?? null,
+  }));
 }
 
 // ---------------------------------------------------------------------------
@@ -872,17 +863,13 @@ async function overlayDailyAttendance(records) {
 // ---------------------------------------------------------------------------
 
 async function applyAccountStatus(targetUid, status, options = {}) {
-  const userRef = adminDb.collection("users").doc(targetUid);
+  const foundProfile = await findProfile(adminDb, targetUid);
   const studentRef = await resolveStudentRef(targetUid);
-  const teacherRef = adminDb.collection("teachers").doc(targetUid);
+  const teacherRef = adminDb.collection("Teachers").doc(targetUid);
 
-  const [userDoc, studentDoc, teacherDoc] = await Promise.all([
-    userRef.get(),
-    studentRef.get(),
-    teacherRef.get(),
-  ]);
+  const [studentDoc, teacherDoc] = await Promise.all([studentRef.get(), teacherRef.get()]);
 
-  if (!userDoc.exists && options.requireProfile !== false) {
+  if (!foundProfile && options.requireProfile !== false) {
     throw new HttpError("not-found", "User profile not found.");
   }
 
@@ -900,21 +887,17 @@ async function applyAccountStatus(targetUid, status, options = {}) {
   const now = new Date();
   const batch = adminDb.batch();
 
-  if (userDoc.exists) {
-    batch.update(userRef, { status, updatedAt: now });
-  }
-  if (studentDoc.exists) {
-    batch.update(studentRef, { status, updatedAt: now });
-  }
-  if (teacherDoc.exists) {
-    batch.update(teacherRef, { status, updatedAt: now });
-  }
-
-  if (userDoc.exists || studentDoc.exists || teacherDoc.exists) {
-    await batch.commit();
-  }
-
-  const role = userDoc.exists ? ((userDoc.data() || {}).role || null) : null;
+  const updatedPaths = new Set();
+  const queueStatusUpdate = (ref, exists) => {
+    if (!exists || updatedPaths.has(ref.path)) return;
+    updatedPaths.add(ref.path);
+    batch.update(ref, { isActive: status === "ACTIVE", updatedAt: now });
+  };
+  if (foundProfile) queueStatusUpdate(foundProfile.ref, true);
+  queueStatusUpdate(studentRef, studentDoc.exists);
+  queueStatusUpdate(teacherRef, teacherDoc.exists);
+  if (updatedPaths.size > 0) { await batch.commit(); }
+  const role = foundProfile ? foundProfile.role : null;
 
   return { uid: targetUid, status, role };
 }
@@ -981,6 +964,18 @@ async function provisionStudent(caller, row, options = {}) {
   const normalizedRollNumber = rollNumber.trim().toUpperCase();
   assertNumericRollNumber(normalizedRollNumber);
 
+  // Direct website creation requires a Trade: the approved Login ID format
+  // is {RollNumber}{Trade}@LMIT, so no valid Login ID (and no registry
+  // entry) can be produced without one. Enforced before any Auth account
+  // is created. Bulk/sync/update paths do not pass requireTrade and keep
+  // their existing unassigned-student behavior.
+  if (options && options.requireTrade && !hasTrade) {
+    throw new HttpError(
+      "invalid-argument",
+      "Trade is required to create a student account. A Login ID ({RollNumber}{Trade}@LMIT) cannot be generated without a trade.",
+    );
+  }
+
   if (deviceUserId && typeof deviceUserId !== "string") {
     throw new HttpError("invalid-argument", "Device user ID must be a string.");
   }
@@ -1029,7 +1024,7 @@ async function provisionStudent(caller, row, options = {}) {
   if (checkTradeBatchExists && (hasTrade || hasBatch)) {
     if (hasTrade) {
       const tradeDoc = await adminDb
-        .collection("trades")
+        .collection("Trades")
         .doc(tradeId.trim().toUpperCase())
         .get();
       if (!tradeDoc.exists) {
@@ -1046,7 +1041,7 @@ async function provisionStudent(caller, row, options = {}) {
   }
 
   const rollNumberSnapshot = await adminDb
-    .collection("students")
+    .collection("Students")
     .where("rollNumber", "==", normalizedRollNumber)
     .get();
 
@@ -1110,39 +1105,25 @@ async function provisionStudent(caller, row, options = {}) {
     const loginId = hasTrade
       ? `${normalizedRollNumber}${canonicalTradeId}@LMIT`
       : null;
-    studentDocId =
-      studentKeyFromNameRoll(normalizedName, normalizedRollNumber) || userRecord.uid;
-    batch.create(adminDb.collection("students").doc(studentDocId), {
-      uid: userRecord.uid,
-      studentKey: studentDocId,
+    studentDocId = userRecord.uid; // approved: doc ID = Auth UID
+    batch.create(adminDb.collection("Students").doc(studentDocId), {
       name: normalizedName,
-      username: normalizedUsername,
       loginId,
       email: normalizedEmail,
-      rollNumber: normalizedRollNumber,
+      phone: studentOptionalFields.phone || "",
       tradeId: canonicalTradeId,
-      batchId: hasBatch ? batchId.trim() : "",
-      status: userStatus,
-      deviceUserId: deviceUserId || null,
-      ...studentOptionalFields,
+      rollNumber: normalizedRollNumber,
+      isActive: userStatus === "ACTIVE",
       createdAt: now,
       updatedAt: now,
     });
-
-    batch.create(adminDb.collection("users").doc(userRecord.uid), {
-      uid: userRecord.uid,
-      name: normalizedName,
-      username: normalizedUsername,
-      loginId,
-      email: normalizedEmail,
-      role: "STUDENT",
-      status: userStatus,
-      ...(studentOptionalFields.phone ? { phone: studentOptionalFields.phone } : {}),
-      ...(studentOptionalFields.phoneNormalized ? { phoneNormalized: studentOptionalFields.phoneNormalized } : {}),
-      ...(studentOptionalFields.address ? { address: studentOptionalFields.address } : {}),
-      createdAt: now,
-      updatedAt: now,
-    });
+    if (loginId) {
+      batch.create(adminDb.collection("login_id_registry").doc(loginId), {
+        role: "STUDENT",
+        accountUid: userRecord.uid,
+        createdAt: now,
+      });
+    }
 
     await batch.commit();
   } catch (err) {
@@ -1189,6 +1170,10 @@ async function provisionStudent(caller, row, options = {}) {
     loginId: hasTrade
       ? `${normalizedRollNumber}${canonicalTradeId}@LMIT`
       : null,
+    // Returned only to the authenticated ADMIN caller that just created
+    // the account, for the one-time credential handoff dialog. Never
+    // persisted to Firestore.
+    initialPassword: passwordForAuth,
     name: normalizedName,
     rollNumber: normalizedRollNumber,
     tradeId: canonicalTradeId,
@@ -1198,16 +1183,18 @@ async function provisionStudent(caller, row, options = {}) {
   };
 }
 
-// Pure: derives the teacher Login ID TRADE@JOINING_YEAR (e.g.
-// ELECTRICAL@2022) from a provisioning row. The joining year comes from
-// the explicit joiningYear field, or is derived from joiningDate when
-// supplied. A manually entered email (Phase 7 Correction) plus trade +
-// joining year are mandatory for teacher creation so a Login ID can be
-// derived; the legacy no-trade flow is untouched and yields a null Login ID.
+// Pure: derives the teacher Login ID {Trade}{DDMMYYYY}@LMIT (e.g.
+// ELECTRICAL15062026@LMIT) from a provisioning row, using the joining
+// date (YYYY-MM-DD) stored on the record. The joining year is also
+// returned for profile bookkeeping. A manually entered email (Phase 7
+// Correction) plus trade + joining date are mandatory for teacher
+// creation so a Login ID can be derived; the legacy no-trade flow is
+// untouched and yields a null Login ID.
 function resolveTeacherLoginId(row) {
   const input = row || {};
   const canonicalTradeId = input.tradeId ? String(input.tradeId).trim().toUpperCase() : "";
   let joiningYear = null;
+  let joiningDateCompact = null;
   if (
     input.joiningYear !== undefined &&
     input.joiningYear !== null &&
@@ -1217,23 +1204,39 @@ function resolveTeacherLoginId(row) {
     if (!Number.isInteger(joiningYear) || joiningYear < 1900 || joiningYear > 2100) {
       throw new HttpError("invalid-argument", "Joining year must be a 4-digit year.");
     }
-  } else if (input.joiningDate && /^\d{4}-\d{2}-\d{2}$/.test(String(input.joiningDate).trim())) {
-    joiningYear = Number(String(input.joiningDate).trim().slice(0, 4));
   }
-  if (canonicalTradeId && !joiningYear) {
+  if (input.joiningDate && /^\d{4}-\d{2}-\d{2}$/.test(String(input.joiningDate).trim())) {
+    const iso = String(input.joiningDate).trim();
+    joiningYear = Number(iso.slice(0, 4));
+    joiningDateCompact = `${iso.slice(8, 10)}${iso.slice(5, 7)}${iso.slice(0, 4)}`;
+  }
+  if (canonicalTradeId && !joiningDateCompact) {
     throw new HttpError(
       "invalid-argument",
-      "Joining year is required to generate the teacher Login ID (TRADE@JOINING_YEAR).",
+      "Joining date is required to generate the teacher Login ID ({Trade}{DDMMYYYY}@LMIT).",
     );
   }
-  const loginId = canonicalTradeId && joiningYear ? `${canonicalTradeId}@${joiningYear}` : null;
+  const loginId = canonicalTradeId && joiningDateCompact ? `${canonicalTradeId}${joiningDateCompact}@LMIT` : null;
   if (input.email && input.password && !loginId) {
     throw new HttpError(
       "invalid-argument",
-      "Trade and joining year are required to generate the teacher Login ID (TRADE@JOINING_YEAR).",
+      "Trade and joining date are required to generate the teacher Login ID ({Trade}{DDMMYYYY}@LMIT).",
     );
   }
-  return { canonicalTradeId, joiningYear, loginId };
+  return { canonicalTradeId, joiningYear, joiningDateCompact, loginId };
+}
+
+// Generates the next sequential Login ID for PRINCIPAL/ADMIN accounts
+// (PRINCIPAL001@LMIT, PRINCIPAL002@LMIT, ... / ADMIN001@LMIT, ...).
+// Existence is checked against the login_id_registry so an already-issued
+// ID is never reused; creation callers are admin-gated and low-concurrency.
+async function nextSequentialLoginId(prefix) {
+  for (let n = 1; n <= 999; n += 1) {
+    const candidate = `${prefix}${String(n).padStart(3, "0")}@LMIT`;
+    const snap = await registryRef(candidate).get();
+    if (!snap.exists) return candidate;
+  }
+  throw new HttpError("internal", `Could not allocate a Login ID for prefix ${prefix}.`);
 }
 
 async function provisionTeacher(caller, row, options = {}) {
@@ -1256,39 +1259,35 @@ async function provisionTeacher(caller, row, options = {}) {
     throw invalidStatusError();
   }
 
-  // Teacher Login ID is TRADE@JOINING_YEAR (e.g. ELECTRICAL@2022). It is
-  // mandatory now: accounts without one (legacy no-trade flow) could never
-  // sign in by Login ID and blocked permanent deletion confirmation.
-  const { canonicalTradeId, joiningYear, loginId: teacherLoginId } = resolveTeacherLoginId(row);
+  // Teacher Login ID is {Trade}{DDMMYYYY}@LMIT (e.g. ELECTRICAL15062026@LMIT).
+  // It is mandatory now: accounts without one (legacy no-trade flow) could
+  // never sign in by Login ID and blocked permanent deletion confirmation.
+  const { canonicalTradeId, joiningDateCompact, loginId: teacherLoginId } = resolveTeacherLoginId(row);
   if (!teacherLoginId) {
     throw new HttpError(
       "invalid-argument",
-      "Trade and joining year are required to generate the teacher Login ID (TRADE@JOINING_YEAR).",
+      "Trade and joining date are required to generate the teacher Login ID ({Trade}{DDMMYYYY}@LMIT).",
     );
   }
   if (teacherLoginId) {
-    const byLoginSnap = await adminDb
-      .collection("users")
-      .where("loginId", "==", teacherLoginId)
-      .limit(1)
-      .get();
+    const byLoginSnap = await registryRef(teacherLoginId).get();
     // Also scan teachers of this trade: a teacher with the same joining
-    // year (stored field, or derived from joiningDate) would collide on
-    // the same Login ID even if their loginId field predates this format.
+    // date (derived from their stored joiningDate) would collide on the
+    // same Login ID even if their loginId field predates this format.
     const sameTradeSnap = await adminDb
-      .collection("teachers")
+      .collection("Teachers")
       .where("tradeId", "==", canonicalTradeId)
       .get();
     const duplicateTeacher = sameTradeSnap.docs.some((doc) => {
       const d = doc.data() || {};
       if (d.loginId && String(d.loginId).toUpperCase() === teacherLoginId) return true;
-      let existingYear = d.joiningYear != null ? Number(d.joiningYear) : null;
-      if (!Number.isInteger(existingYear) && d.joiningDate && /^\d{4}-\d{2}-\d{2}$/.test(String(d.joiningDate).trim())) {
-        existingYear = Number(String(d.joiningDate).trim().slice(0, 4));
+      if (d.joiningDate && /^\d{4}-\d{2}-\d{2}$/.test(String(d.joiningDate).trim())) {
+        const iso = String(d.joiningDate).trim();
+        return `${iso.slice(8, 10)}${iso.slice(5, 7)}${iso.slice(0, 4)}` === joiningDateCompact;
       }
-      return existingYear === joiningYear;
+      return false;
     });
-    if (!byLoginSnap.empty || duplicateTeacher) {
+    if (byLoginSnap.exists || duplicateTeacher) {
       throw new HttpError(
         "already-exists",
         `A teacher account with Login ID ${teacherLoginId} already exists.`,
@@ -1373,36 +1372,23 @@ async function provisionTeacher(caller, row, options = {}) {
     const now = new Date();
     const batch = adminDb.batch();
 
-    batch.create(adminDb.collection("teachers").doc(teacherId), {
-      uid: teacherId,
-      teacherId: teacherIdInput ? String(teacherIdInput).trim() : null,
-      joiningYear,
+    batch.create(adminDb.collection("Teachers").doc(teacherId), {
       name: normalizedName,
-      username: normalizedUsername,
       loginId: teacherLoginId,
       email: normalizedEmail,
+      phone: teacherOptionalFields.phone || "",
       tradeId: canonicalTradeId || (tradeId ? trimString(tradeId) : ""),
-      batchId: batchId ? batchId.trim() : "",
-      status: userStatus,
-      ...teacherOptionalFields,
+      isActive: userStatus === "ACTIVE",
       createdAt: now,
       updatedAt: now,
     });
-
-    batch.create(adminDb.collection("users").doc(teacherId), {
-      uid: teacherId,
-      name: normalizedName,
-      username: normalizedUsername,
-      loginId: teacherLoginId,
-      email: normalizedEmail,
-      role: "TEACHER",
-      status: userStatus,
-      ...(teacherOptionalFields.phone ? { phone: teacherOptionalFields.phone } : {}),
-      ...(teacherOptionalFields.phoneNormalized ? { phoneNormalized: teacherOptionalFields.phoneNormalized } : {}),
-      ...(teacherOptionalFields.address ? { address: teacherOptionalFields.address } : {}),
-      createdAt: now,
-      updatedAt: now,
-    });
+    if (teacherLoginId) {
+      batch.create(adminDb.collection("login_id_registry").doc(teacherLoginId), {
+        role: "TEACHER",
+        accountUid: teacherId,
+        createdAt: now,
+      });
+    }
 
     await batch.commit();
   } catch (err) {
@@ -1446,6 +1432,10 @@ async function provisionTeacher(caller, row, options = {}) {
     email: normalizedEmail,
     username: normalizedUsername,
     loginId: teacherLoginId,
+    // Returned only to the authenticated ADMIN caller that just created
+    // the account, for the one-time credential handoff dialog. Never
+    // persisted to Firestore.
+    initialPassword: passwordForAuth,
     name: normalizedName,
     status: userStatus,
     notice:
@@ -1456,6 +1446,98 @@ async function provisionTeacher(caller, row, options = {}) {
 // ---------------------------------------------------------------------------
 // Trades
 // ---------------------------------------------------------------------------
+
+// Trusted Trade listing (Phase 12B Task 6). Replaces the frontend's direct
+// Firestore reads, which fail under the deny-by-default rules. Any ACTIVE
+// authenticated user may list trades (same visibility as the previous
+// rules-based read: ACTIVE users could read Trades); the
+// optional status filter is honored only for ADMIN/PRINCIPAL, exactly as
+// the former hybrid frontend implementation behaved. Enrollment counts are
+// computed server-side and scoped per caller (admin/principal: exact;
+// teacher: assigned trades only; student: own trade only) so no student
+// information beyond counts is exposed.
+async function listTrades(ctx) {
+  const caller = await ctx.requireAnyAuthenticated();
+  const data = ctx.data || {};
+  let statusFilter = null;
+  if (data.status !== undefined && data.status !== null && String(data.status).trim() !== "") {
+    const normalized = String(data.status).trim().toUpperCase();
+    if (!["ACTIVE", "INACTIVE", "SUSPENDED"].includes(normalized)) {
+      throw new HttpError("invalid-argument", "Invalid status. Allowed values: ACTIVE, INACTIVE, SUSPENDED.");
+    }
+    if (caller.role === "ADMIN" || caller.role === "PRINCIPAL") {
+      statusFilter = normalized;
+    }
+  }
+
+  let tradesQuery = adminDb.collection("Trades");
+  if (statusFilter) {
+    tradesQuery = tradesQuery.where("status", "==", statusFilter);
+  }
+  const tradesSnap = await tradesQuery.get();
+  const trades = tradesSnap.docs.map((doc) => ({ id: doc.id, ...(doc.data() || {}) }));
+
+  const countMap = {};
+  const countForTrades = async (tradeIds) => {
+    if (!tradeIds.length) return;
+    const wanted = new Set(tradeIds);
+    const studentsSnap = await adminDb.collection("Students").get();
+    studentsSnap.docs.forEach((doc) => {
+      const tradeId = (doc.data() || {}).tradeId;
+      if (typeof tradeId === "string" && wanted.has(tradeId)) {
+        countMap[tradeId] = (countMap[tradeId] || 0) + 1;
+      }
+    });
+  };
+
+  if (caller.role === "ADMIN" || caller.role === "PRINCIPAL") {
+    await countForTrades(trades.map((t) => t.id));
+  } else if (caller.role === "TEACHER") {
+    const scope = await getTeacherScope(caller.uid);
+    await countForTrades(trades.map((t) => t.id).filter((id) => scope.tradeIds.includes(id)));
+  } else if (caller.role === "STUDENT") {
+    const found = await findProfile(adminDb, caller.uid, "STUDENT");
+    const ownTradeId = found && found.data ? String(found.data.tradeId || "").trim().toUpperCase() : "";
+    const own = trades.find((t) => String(t.id).trim().toUpperCase() === ownTradeId);
+    if (own) countMap[own.id] = 1;
+  }
+
+  return {
+    trades: trades.map((trade) => ({ ...trade, currentEnrollment: countMap[trade.id] || 0 })),
+    total: trades.length,
+  };
+}
+
+// Teacher-assignment listing for the Assign page (Phase 12B Task 6).
+// Replaces the frontend's direct read of the excluded legacy
+// `teacher_assignments` collection (denied by the current rules). Guard
+// mirrors the page's approved access (ADMIN/PRINCIPAL); mutations remain
+// ADMIN-only via assignTeacherToTrade. The collection itself is a
+// retained legacy workflow and is read here only through the backend.
+async function listTeacherAssignments(ctx) {
+  const caller = await ctx.requireAnyAuthenticated();
+  if (caller.role !== "ADMIN" && caller.role !== "PRINCIPAL") {
+    throw new HttpError("permission-denied", "Insufficient permissions for this operation.");
+  }
+  const snap = await adminDb.collection("teacher_assignments").get();
+  const assignments = snap.docs.map((doc) => {
+    const data = doc.data() || {};
+    let createdAt = null;
+    if (data.createdAt && typeof data.createdAt.toDate === "function") {
+      try { createdAt = data.createdAt.toDate().toISOString(); } catch { createdAt = null; }
+    } else if (typeof data.createdAt === "string") {
+      createdAt = data.createdAt;
+    }
+    return {
+      id: doc.id,
+      teacherUid: typeof data.teacherUid === "string" ? data.teacherUid : "",
+      tradeId: typeof data.tradeId === "string" ? data.tradeId : "",
+      batchId: typeof data.batchId === "string" ? data.batchId : "",
+      createdAt,
+    };
+  });
+  return { assignments, total: assignments.length };
+}
 
 async function createTrade(ctx) {
   const caller = await ctx.requireAdmin();
@@ -1472,7 +1554,7 @@ async function createTrade(ctx) {
   const normalizedName = name.trim();
 
   const tradeSnapshot = await adminDb
-    .collection("trades")
+    .collection("Trades")
     .where("code", "==", normalizedCode)
     .get();
   if (!tradeSnapshot.empty) {
@@ -1489,7 +1571,7 @@ async function createTrade(ctx) {
   const tradeId = normalizedCode;
   const now = new Date();
 
-  await adminDb.collection("trades").doc(tradeId).set({
+  await adminDb.collection("Trades").doc(tradeId).set({
     code: normalizedCode,
     name: normalizedName,
     fullName: fullName ? trimString(fullName) : normalizedName,
@@ -1501,7 +1583,7 @@ async function createTrade(ctx) {
   });
 
   const studentsInTrade = await adminDb
-    .collection("students")
+    .collection("Students")
     .where("tradeId", "==", normalizedCode)
     .get();
 
@@ -1545,7 +1627,7 @@ async function updateTrade(ctx) {
   }
   const normalizedTradeId = tradeId.trim().toUpperCase();
 
-  const tradeRef = adminDb.collection("trades").doc(normalizedTradeId);
+  const tradeRef = adminDb.collection("Trades").doc(normalizedTradeId);
   const tradeDoc = await tradeRef.get();
   if (!tradeDoc.exists) {
     throw new HttpError("not-found", "Trade not found.");
@@ -1582,7 +1664,7 @@ async function updateTrade(ctx) {
   let capacityWarning = "";
   if (capacity !== undefined) {
     const studentsInTrade = await adminDb
-      .collection("students")
+      .collection("Students")
       .where("tradeId", "==", normalizedTradeId)
       .get();
     currentEnrollment = studentsInTrade.size;
@@ -1652,7 +1734,7 @@ async function createBatch(ctx) {
   }
 
   if (normalizedTradeId) {
-    const tradeDoc = await adminDb.collection("trades").doc(normalizedTradeId).get();
+    const tradeDoc = await adminDb.collection("Trades").doc(normalizedTradeId).get();
     if (!tradeDoc.exists) {
       throw new HttpError("not-found", "Specified trade does not exist.");
     }
@@ -1736,7 +1818,7 @@ async function updateBatch(ctx) {
   }
   if (tradeId !== undefined && typeof tradeId === "string" && tradeId.trim().length > 0) {
     const tradeCheck = await adminDb
-      .collection("trades")
+      .collection("Trades")
       .doc(tradeId.trim().toUpperCase())
       .get();
     if (!tradeCheck.exists) {
@@ -1877,7 +1959,7 @@ async function permanentDeleteTrade(ctx) {
     throw new HttpError("invalid-argument", "Trade ID is required.");
   }
   const normalizedTradeId = rawTradeId.trim().toUpperCase();
-  const tradeRef = adminDb.collection("trades").doc(normalizedTradeId);
+  const tradeRef = adminDb.collection("Trades").doc(normalizedTradeId);
   const tradeDoc = await tradeRef.get();
   const tradeData = tradeDoc.exists ? tradeDoc.data() || {} : {};
 
@@ -2003,7 +2085,7 @@ async function assignTeacherToBatch(ctx) {
     throw new HttpError("not-found", "Batch not found.");
   }
 
-  const teacherRef = adminDb.collection("teachers").doc(normalizedTeacherUid);
+  const teacherRef = adminDb.collection("Teachers").doc(normalizedTeacherUid);
   const teacherDoc = await teacherRef.get();
   if (!teacherDoc.exists) {
     throw new HttpError("not-found", "Teacher not found.");
@@ -2073,12 +2155,12 @@ async function assignTeacherToTrade(ctx) {
   const normalizedTradeId = tradeId.trim().toUpperCase();
   const normalizedTeacherUid = teacherUid.trim();
 
-  const tradeDoc = await adminDb.collection("trades").doc(normalizedTradeId).get();
+  const tradeDoc = await adminDb.collection("Trades").doc(normalizedTradeId).get();
   if (!tradeDoc.exists) {
     throw new HttpError("not-found", "Trade not found.");
   }
 
-  const teacherRef = adminDb.collection("teachers").doc(normalizedTeacherUid);
+  const teacherRef = adminDb.collection("Teachers").doc(normalizedTeacherUid);
   const teacherDoc = await teacherRef.get();
   if (!teacherDoc.exists) {
     throw new HttpError("not-found", "Teacher not found.");
@@ -2143,7 +2225,7 @@ async function removeTeacherAssignment(ctx) {
   }
 
   const normalizedTeacherUid = teacherUid.trim();
-  const teacherRef = adminDb.collection("teachers").doc(normalizedTeacherUid);
+  const teacherRef = adminDb.collection("Teachers").doc(normalizedTeacherUid);
   const assignmentRef = adminDb.collection("teacher_assignments");
 
   const refsToDelete = [];
@@ -2247,8 +2329,17 @@ async function provisionPrincipal(caller, row) {
   if (!EMAIL_REGEX.test(normalizedEmail)) {
     throw new HttpError("invalid-argument", "A valid email is required.");
   }
-  if (!password || typeof password !== "string" || password.length < 12) {
-    throw new HttpError("invalid-argument", "Password must be at least 12 characters.");
+  // Initial-password policy: when no password is supplied the fixed
+  // initial password "principal" applies; a supplied password keeps the
+  // existing >= 12 characters rule.
+  let passwordForAuth;
+  if (password === undefined || password === null || password === "") {
+    passwordForAuth = "principal";
+  } else {
+    if (typeof password !== "string" || password.length < 12) {
+      throw new HttpError("invalid-argument", "Password must be at least 12 characters.");
+    }
+    passwordForAuth = password;
   }
   if (confirmPassword !== undefined && confirmPassword !== password) {
     throw new HttpError("invalid-argument", "Passwords do not match.");
@@ -2261,6 +2352,9 @@ async function provisionPrincipal(caller, row) {
   // Phase 2: every new registration (including PRINCIPAL) requires a valid,
   // globally unique phone number.
   const principalPhone = requirePhoneNumber(phone);
+  // Login ID is generated on the trusted backend (PRINCIPAL001@LMIT, ...);
+  // it is never derived from the email and never supplied by the frontend.
+  const principalLoginId = await nextSequentialLoginId("PRINCIPAL");
 
   let userRecord;
   try {
@@ -2268,7 +2362,7 @@ async function provisionPrincipal(caller, row) {
       email: normalizedEmail,
       emailVerified: false,
       displayName: normalizedName,
-      password,
+      password: passwordForAuth,
       disabled: userStatus !== "ACTIVE",
     });
   } catch (err) {
@@ -2284,17 +2378,20 @@ async function provisionPrincipal(caller, row) {
     await reservePhoneNumber(principalPhone, userRecord.uid);
     reservedPrincipalPhone = principalPhone;
     const now = new Date();
-    await adminDb.collection("users").doc(userRecord.uid).create({
-      uid: userRecord.uid,
+    await adminDb.collection("Principals").doc(userRecord.uid).create({
       name: normalizedName,
       email: normalizedEmail,
-      loginId: normalizedEmail,
+      loginId: principalLoginId,
       phone: principalPhone,
-      phoneNormalized: principalPhone,
-      role: "PRINCIPAL",
-      status: userStatus,
+      isActive: userStatus === "ACTIVE",
+      mustChangePassword: true,
       createdAt: now,
       updatedAt: now,
+    });
+    await adminDb.collection("login_id_registry").doc(principalLoginId).create({
+      role: "PRINCIPAL",
+      accountUid: userRecord.uid,
+      createdAt: now,
     });
   } catch (err) {
     try {
@@ -2314,13 +2411,13 @@ async function provisionPrincipal(caller, row) {
       actorUid: caller.uid,
       targetUid: userRecord.uid,
       action: AuditAction.USER_CREATED,
-      details: { email: normalizedEmail, role: "PRINCIPAL", createdBy: caller.uid },
+      details: { email: normalizedEmail, loginId: principalLoginId, role: "PRINCIPAL", createdBy: caller.uid },
     });
   } catch (err) {
     console.error("Failed to write audit log for createPrincipal.", err);
   }
 
-  return { uid: userRecord.uid, email: normalizedEmail, name: normalizedName, loginId: normalizedEmail, phone: principalPhone, status: userStatus };
+  return { uid: userRecord.uid, email: normalizedEmail, name: normalizedName, loginId: principalLoginId, phone: principalPhone, status: userStatus };
 }
 
 const createPrincipal = async (ctx) => {
@@ -2357,7 +2454,7 @@ async function listPrincipals(ctx) {
   if (caller.role !== "ADMIN" && caller.role !== "PRINCIPAL") {
     throw new HttpError("permission-denied", "Insufficient permissions for this operation.");
   }
-  const snapshot = await adminDb.collection("users").where("role", "==", "PRINCIPAL").get();
+  const snapshot = await adminDb.collection("Principals").get();
   const principals = snapshot.docs
     .map((doc) => {
       const d = doc.data() || {};
@@ -2367,7 +2464,7 @@ async function listPrincipals(ctx) {
         email: d.email || "",
         loginId: d.loginId || d.email || "",
         phone: d.phone || "",
-        status: d.status || "",
+        status: typeof d.isActive === "boolean" ? (d.isActive ? "ACTIVE" : "INACTIVE") : d.status || "",
       };
     })
     .sort((a, b) => String(a.name).localeCompare(String(b.name)));
@@ -2384,9 +2481,9 @@ async function updatePrincipal(ctx) {
   if (uid === caller.uid && status !== undefined && status !== "ACTIVE") {
     throw new HttpError("permission-denied", "You cannot deactivate your own account.");
   }
-  const userRef = adminDb.collection("users").doc(uid);
+  const userRef = adminDb.collection("Principals").doc(uid);
   const userDoc = await userRef.get();
-  if (!userDoc.exists || (userDoc.data() || {}).role !== "PRINCIPAL") {
+  if (!userDoc.exists) {
     throw new HttpError("not-found", "Principal not found.");
   }
   const updateData = { updatedAt: new Date() };
@@ -2398,7 +2495,7 @@ async function updatePrincipal(ctx) {
   }
   if (status !== undefined) {
     if (!isValidStatus(status)) throw invalidStatusError();
-    updateData.status = status;
+    updateData.isActive = status === "ACTIVE";
   }
   // Phase 7: ADMIN-only principal email change, synchronized Auth <->
   // Firestore with rollback on Auth failure (see updateStudent).
@@ -2464,7 +2561,7 @@ async function updatePrincipal(ctx) {
     console.error("Failed to write audit log for updatePrincipal.", err);
   }
   const updated = (await userRef.get()).data() || {};
-  return { uid, name: updated.name || "", email: updated.email || "", phone: updated.phone || "", status: updated.status || "" };
+  return { uid, name: updated.name || "", email: updated.email || "", phone: updated.phone || "", status: statusFromProfile(updated) };
 }
 
 // Phase 7: permanent Principal deletion (ADMIN only). Pure plan decides
@@ -2530,17 +2627,17 @@ async function permanentDeletePrincipal(ctx) {
   if (uid === caller.uid) {
     throw new HttpError("permission-denied", "You cannot delete your own account.");
   }
-  const userRef = adminDb.collection("users").doc(uid);
+  const userRef = adminDb.collection("Principals").doc(uid);
   const userDoc = await userRef.get();
   const snapshot = (userDoc.exists && userDoc.data()) || {};
-  const principalExists = Boolean(userDoc.exists && snapshot.role === "PRINCIPAL");
+  const principalExists = Boolean(userDoc.exists);
   if (userDoc.exists && !principalExists) {
     throw new HttpError("not-found", "Principal not found.");
   }
 
   let isLastPrincipal = false;
   if (principalExists) {
-    const principalsSnap = await adminDb.collection("users").where("role", "==", "PRINCIPAL").limit(5).get();
+    const principalsSnap = await adminDb.collection("Principals").limit(5).get();
     isLastPrincipal = principalsSnap.size <= 1;
   }
 
@@ -2561,7 +2658,7 @@ async function permanentDeletePrincipal(ctx) {
   });
 
   const batch = adminDb.batch();
-  if (plan.collectionsToDelete.includes("users")) batch.delete(userRef);
+  if (plan.collectionsToDelete.includes("users")) { batch.delete(userRef); const rr = registryRef(snapshot.loginId || snapshot.email); if (rr) batch.delete(rr); }
   if (plan.collectionsToDelete.length > 0) await batch.commit();
 
   let authAlreadyGone = false;
@@ -2640,11 +2737,11 @@ async function adminResetPassword(ctx) {
     throw new HttpError("invalid-argument", "New password must be at least 12 characters.");
   }
   const uid = String(targetUid).trim();
-  const userDoc = await adminDb.collection("users").doc(uid).get();
-  if (!userDoc.exists) {
+  const foundProfile = await findProfile(adminDb, uid);
+  if (!foundProfile) {
     throw new HttpError("not-found", "User not found.");
   }
-  assertAdminPasswordResetAllowed((userDoc.data() || {}).role);
+  assertAdminPasswordResetAllowed(foundProfile.role);
   await adminAuth.updateUser(uid, { password: newPassword });
   try {
     await logAudit({
@@ -2802,14 +2899,14 @@ async function getDatabaseOverview(ctx) {
     students, teachers, trades, batches, attendanceRecords, auditLogs,
     usersActive, usersInactive, studentsActive, studentsInactive, teachersActive, teachersInactive,
   ] = await Promise.all([
-    countOf("students"), countOf("teachers"), countOf("trades"), countOf("batches"),
+    countOf("Students"), countOf("Teachers"), countOf("Trades"), countOf("batches"),
     countOf("attendance_records"), countOf("audit_logs"),
-    countOf("users", ["status", "==", "ACTIVE"]),
-    countOf("users", ["status", "in", ["INACTIVE", "SUSPENDED"]]),
-    countOf("students", ["status", "==", "ACTIVE"]),
-    countOf("students", ["status", "in", ["INACTIVE", "SUSPENDED"]]),
-    countOf("teachers", ["status", "==", "ACTIVE"]),
-    countOf("teachers", ["status", "in", ["INACTIVE", "SUSPENDED"]]),
+    (async () => { let t=0; for (const c of ALL_PROFILE_COLLECTIONS) t += await countOf(c, ["isActive","==",true]); return t; })(),
+    (async () => { let t=0; for (const c of ALL_PROFILE_COLLECTIONS) t += await countOf(c, ["isActive","==",false]); return t; })(),
+    countOf("Students", ["isActive", "==", true]),
+    countOf("Students", ["isActive", "==", false]),
+    countOf("Teachers", ["isActive", "==", true]),
+    countOf("Teachers", ["isActive", "==", false]),
   ]);
   const latest = await adminDb
     .collection("audit_logs")
@@ -2864,7 +2961,7 @@ async function listDatabaseRecords(ctx) {
     // query attendance per UID chunk so the scan cap is never consumed by
     // other students' records.
     const studentSnap = await adminDb
-      .collection("students")
+      .collection("Students")
       .where("rollNumber", ">=", rollNumber)
       .where("rollNumber", "<=", `${rollNumber}\uf8ff`)
       .limit(25)
@@ -2872,7 +2969,7 @@ async function listDatabaseRecords(ctx) {
     const uids = studentSnap.docs.map((d) => d.id);
     const merged = [];
     for (let i = 0; i < uids.length; i += 10) {
-      let q = adminDb.collection("attendance_records").where("studentUid", "in", uids.slice(i, i + 10));
+      let q = adminDb.collection("attendance_records").where("studentId", "in", uids.slice(i, i + 10));
       if (date) q = q.where("date", "==", date);
       if (tradeId) q = q.where("tradeId", "==", tradeId);
       if (batchId) q = q.where("batchId", "==", batchId);
@@ -2984,14 +3081,14 @@ async function exportTradeCredentials(ctx) {
   if (!tradeInput) {
     throw new HttpError("invalid-argument", "Trade ID is required.");
   }
-  const tradeDoc = await adminDb.collection("trades").doc(tradeInput.toUpperCase()).get();
+  const tradeDoc = await adminDb.collection("Trades").doc(tradeInput.toUpperCase()).get();
   if (!tradeDoc.exists) {
     throw new HttpError("not-found", "Trade not found.");
   }
   const tradeId = tradeDoc.id;
 
   if (kind === "teacher") {
-    const snapshot = await adminDb.collection("teachers").where("tradeId", "==", tradeId).get();
+    const snapshot = await adminDb.collection("Teachers").where("tradeId", "==", tradeId).get();
     const rows = snapshot.docs
       .map((doc) => {
         const d = doc.data() || {};
@@ -3020,7 +3117,7 @@ async function exportTradeCredentials(ctx) {
     return { kind, tradeId, rows };
   }
 
-  const snapshot = await adminDb.collection("students").where("tradeId", "==", tradeId).get();
+  const snapshot = await adminDb.collection("Students").where("tradeId", "==", tradeId).get();
   const rows = snapshot.docs
     .map((doc) => {
       const d = doc.data() || {};
@@ -3054,6 +3151,7 @@ const createStudent = async (ctx) => {
   return provisionStudent(caller, data, {
     checkTradeBatchExists: true,
     requirePhone: true,
+    requireTrade: true,
     useProvidedCredentials: studentUsesProvidedCredentials(data),
   });
 };
@@ -3099,6 +3197,7 @@ async function updateExistingStudent(caller, existingDoc, row, normalizedRollNum
   if (row.status !== undefined && row.status !== null && String(row.status).trim() !== "") {
     if (!isValidStatus(row.status)) throw invalidStatusError();
     updates.status = row.status;
+    updates.isActive = row.status === "ACTIVE";
   }
   if (row.username !== undefined && row.username !== null && String(row.username).trim() !== "") {
     const normalizedUsername = normalizeUsername(row.username);
@@ -3115,7 +3214,7 @@ async function updateExistingStudent(caller, existingDoc, row, normalizedRollNum
   Object.assign(updates, profileFields);
 
   if (updates.tradeId) {
-    const tradeDoc = await adminDb.collection("trades").doc(updates.tradeId.toUpperCase()).get();
+    const tradeDoc = await adminDb.collection("Trades").doc(updates.tradeId.toUpperCase()).get();
     if (!tradeDoc.exists) {
       throw new HttpError("not-found", "Specified trade does not exist.");
     }
@@ -3143,19 +3242,9 @@ async function updateExistingStudent(caller, existingDoc, row, normalizedRollNum
 
   const now = new Date();
   const batch = adminDb.batch();
-  batch.update(adminDb.collection("students").doc(studentDocId), { ...updates, updatedAt: now });
+  batch.update(adminDb.collection("Students").doc(studentDocId), { ...updates, updatedAt: now });
 
-  const userUpdates = {};
-  if (updates.name) userUpdates.name = updates.name;
-  if (updates.username) userUpdates.username = updates.username;
-  if (updates.status) userUpdates.status = updates.status;
-  if (updates.phone !== undefined) userUpdates.phone = updates.phone;
-  if (updates.phoneNormalized !== undefined) userUpdates.phoneNormalized = updates.phoneNormalized;
-  if (updates.address) userUpdates.address = updates.address;
-  if (updates.loginId) userUpdates.loginId = updates.loginId;
-  if (Object.keys(userUpdates).length > 0) {
-    batch.update(adminDb.collection("users").doc(uid), { ...userUpdates, updatedAt: now });
-  }
+  // Profile mirror fields are already part of `updates` applied to Students/{uid} above; no separate users doc.
   try {
     await batch.commit();
   } catch (err) {
@@ -3280,7 +3369,7 @@ const bulkImportStudents = async (ctx) => {
     try {
       if (rowHasTrade) {
         const tradeDoc = await adminDb
-          .collection("trades")
+          .collection("Trades")
           .doc(row.tradeId.trim().toUpperCase())
           .get();
         tradeExists = tradeDoc.exists;
@@ -3333,7 +3422,7 @@ const bulkImportStudents = async (ctx) => {
     try {
       if (mode === "upsert") {
         const existingSnap = await adminDb
-          .collection("students")
+          .collection("Students")
           .where("rollNumber", "==", normalizedRoll)
           .limit(1)
           .get();
@@ -3419,18 +3508,27 @@ async function assignRole(ctx) {
     throw new HttpError("internal", "Failed to look up the target user.");
   }
 
-  const targetDoc = await adminDb.collection("users").doc(targetAuthUser.uid).get();
-  if (!targetDoc.exists) {
+  const foundProfile = await findProfile(adminDb, targetAuthUser.uid);
+  if (!foundProfile) {
     throw new HttpError("not-found", "Target user profile does not exist.");
   }
-
-  const previousRole = (targetDoc.data() || {}).role || null;
-
+  const previousRole = foundProfile.role || null;
   await adminAuth.setCustomUserClaims(targetAuthUser.uid, { role });
-  await targetDoc.ref.update({
-    role,
-    updatedAt: new Date(),
-  });
+  if (previousRole !== role) {
+    const d = foundProfile.data || {};
+    const now = new Date();
+    const base = { name: d.name || targetAuthUser.displayName || "", loginId: d.loginId || null, email: d.email || targetAuthUser.email || "", phone: d.phone || "", isActive: statusFromProfile(d) === "ACTIVE", createdAt: d.createdAt || now, updatedAt: now };
+    if (role === "TEACHER" || role === "STUDENT") base.tradeId = d.tradeId || "";
+    if (role === "STUDENT") base.rollNumber = d.rollNumber || "";
+    if (role === "PRINCIPAL") base.mustChangePassword = true;
+    const { profileCollectionForRole } = require("./collections");
+    const targetColl = profileCollectionForRole(role);
+    const batch = adminDb.batch();
+    batch.create(adminDb.collection(targetColl).doc(targetAuthUser.uid), base);
+    batch.delete(foundProfile.ref);
+    if (base.loginId) batch.set(registryRef(base.loginId), { role, accountUid: targetAuthUser.uid, createdAt: now }, { merge: true });
+    await batch.commit();
+  }
 
   await logAudit({
     actorUid: caller.uid,
@@ -3522,8 +3620,8 @@ async function softDeleteStudent(ctx) {
 
   const resolvedStudentDoc = await resolveStudentDoc(trimmedUid);
   const studentRef = resolvedStudentDoc
-    ? adminDb.collection("students").doc(resolvedStudentDoc.id)
-    : adminDb.collection("students").doc(trimmedUid);
+    ? adminDb.collection("Students").doc(resolvedStudentDoc.id)
+    : adminDb.collection("Students").doc(trimmedUid);
   const studentDoc = resolvedStudentDoc || (await studentRef.get());
   if (!studentDoc.exists) {
     throw new HttpError("not-found", "Student not found.");
@@ -3531,14 +3629,8 @@ async function softDeleteStudent(ctx) {
   const authUid = studentAuthUidFromDoc(studentDoc, trimmedUid);
 
   const now = new Date();
-  const userRef = adminDb.collection("users").doc(authUid);
-  const userDoc = await userRef.get();
-
   const batch = adminDb.batch();
-  batch.update(studentRef, { status: "INACTIVE", updatedAt: now });
-  if (userDoc.exists) {
-    batch.update(userRef, { status: "INACTIVE", updatedAt: now });
-  }
+  batch.update(studentRef, { isActive: false, updatedAt: now });
   await batch.commit();
 
   try {
@@ -3618,20 +3710,19 @@ async function permanentDeleteStudent(ctx) {
   }
   const trimmedUid = studentUid.trim();
 
-  let studentDoc = await adminDb.collection("students").doc(trimmedUid).get();
+  let studentDoc = await adminDb.collection("Students").doc(trimmedUid).get();
   if (!studentDoc.exists) {
     const byUid = await adminDb
-      .collection("students")
+      .collection("Students")
       .where("uid", "==", trimmedUid)
       .limit(1)
       .get();
     if (!byUid.empty) studentDoc = byUid.docs[0];
   }
-  const studentRef = adminDb.collection("students").doc(studentDoc.id);
+  const studentRef = adminDb.collection("Students").doc(studentDoc.id);
   const authUid = studentAuthUidFromDoc(studentDoc, trimmedUid);
-  const userRef = adminDb.collection("users").doc(authUid);
-  const userDoc = await userRef.get();
-  const snapshot = (studentDoc.exists && studentDoc.data()) || (userDoc.exists && userDoc.data()) || {};
+  const userDoc = studentDoc; // profile is Students/{authUid}; no separate users doc
+  const snapshot = (studentDoc.exists && studentDoc.data()) || {};
 
   const plan = planStudentPermanentDeletion({
     studentExists: studentDoc.exists,
@@ -3641,8 +3732,8 @@ async function permanentDeleteStudent(ctx) {
   });
 
   const batch = adminDb.batch();
-  if (plan.collectionsToDelete.includes("students")) batch.delete(studentRef);
-  if (plan.collectionsToDelete.includes("users")) batch.delete(userRef);
+  if (plan.collectionsToDelete.includes("students") || plan.collectionsToDelete.includes("users")) batch.delete(studentRef);
+  if (snapshot.loginId) { const rr = registryRef(snapshot.loginId); if (rr) batch.delete(rr); }
   if (plan.collectionsToDelete.length > 0) await batch.commit();
 
   let authAlreadyGone = false;
@@ -3709,21 +3800,15 @@ async function softDeleteTeacher(ctx) {
   }
   const trimmedUid = teacherUid.trim();
 
-  const teacherRef = adminDb.collection("teachers").doc(trimmedUid);
+  const teacherRef = adminDb.collection("Teachers").doc(trimmedUid);
   const teacherDoc = await teacherRef.get();
   if (!teacherDoc.exists) {
     throw new HttpError("not-found", "Teacher not found.");
   }
 
   const now = new Date();
-  const userRef = adminDb.collection("users").doc(trimmedUid);
-  const userDoc = await userRef.get();
-
   const batch = adminDb.batch();
-  batch.update(teacherRef, { status: "INACTIVE", updatedAt: now });
-  if (userDoc.exists) {
-    batch.update(userRef, { status: "INACTIVE", updatedAt: now });
-  }
+  batch.update(teacherRef, { isActive: false, updatedAt: now });
   await batch.commit();
 
   try {
@@ -3830,10 +3915,10 @@ async function permanentDeleteTeacher(ctx) {
   }
   const trimmedUid = teacherUid.trim();
 
-  const teacherRef = adminDb.collection("teachers").doc(trimmedUid);
-  const userRef = adminDb.collection("users").doc(trimmedUid);
-  const [teacherDoc, userDoc] = await Promise.all([teacherRef.get(), userRef.get()]);
-  const snapshot = (teacherDoc.exists && teacherDoc.data()) || (userDoc.exists && userDoc.data()) || {};
+  const teacherRef = adminDb.collection("Teachers").doc(trimmedUid);
+  const teacherDoc = await teacherRef.get();
+  const userDoc = teacherDoc; // profile is Teachers/{uid}
+  const snapshot = (teacherDoc.exists && teacherDoc.data()) || {};
   const snapshotLoginId =
     snapshot.loginId ||
     (snapshot.tradeId && snapshot.joiningYear ? `${snapshot.tradeId}@${snapshot.joiningYear}` : null);
@@ -3868,8 +3953,8 @@ async function permanentDeleteTeacher(ctx) {
   });
 
   const batch = adminDb.batch();
-  if (plan.collectionsToDelete.includes("teachers")) batch.delete(teacherRef);
-  if (plan.collectionsToDelete.includes("users")) batch.delete(userRef);
+  if (plan.collectionsToDelete.includes("teachers") || plan.collectionsToDelete.includes("users")) batch.delete(teacherRef);
+  if (snapshot.loginId) { const rr = registryRef(snapshot.loginId); if (rr) batch.delete(rr); }
   if (plan.collectionsToDelete.length > 0) await batch.commit();
 
   let authAlreadyGone = false;
@@ -4033,19 +4118,21 @@ async function getStudentAttendanceHistory(ctx) {
     }
   }
 
-  // Legacy records were keyed by Auth UID for pre-existing students and by
-  // student document ID for new-format students; read both keys and dedupe.
   const legacyRecords = [];
   const seenLegacyIds = new Set();
   const seenLegacyKeys = new Set();
-  for (const legacyKey of [studentDoc.id, ownerUid]) {
+  for (const legacyKey of [ownerUid, studentDoc.id]) {
     if (!legacyKey || seenLegacyKeys.has(legacyKey)) continue;
     seenLegacyKeys.add(legacyKey);
     const snapshot = await adminDb
       .collection("attendance_records")
+      .where("studentId", "==", legacyKey)
+      .get();
+    const legacySnap = await adminDb
+      .collection("attendance_records")
       .where("studentUid", "==", legacyKey)
       .get();
-    for (const doc of snapshot.docs) {
+    for (const doc of [...snapshot.docs, ...legacySnap.docs]) {
       if (seenLegacyIds.has(doc.id)) continue;
       seenLegacyIds.add(doc.id);
       legacyRecords.push(normalizeFirestoreValue({ id: doc.id, ...(doc.data() || {}) }));
@@ -4057,39 +4144,6 @@ async function getStudentAttendanceHistory(ctx) {
       String(a.id).localeCompare(String(b.id))
   );
   records = await overlayDailyAttendance(records);
-  // Append lean-only daily records (students/{id}/attendance/{date}) that
-  // have no legacy counterpart yet.
-  try {
-    const dailySnap = await adminDb
-      .collection("students")
-      .doc(studentDoc.id)
-      .collection("attendance")
-      .get();
-    const legacyDates = new Set(records.map((r) => r.date));
-    for (const doc of dailySnap.docs) {
-      if (legacyDates.has(doc.id)) continue;
-      const d = doc.data() || {};
-      records.push({
-        id: `${studentDoc.id}_${doc.id}`,
-        studentUid: studentDoc.id,
-        date: doc.id,
-        status: d.inTime ? "PRESENT" : "ABSENT",
-        inTime: d.inTime !== undefined ? d.inTime : null,
-        outTime: d.outTime !== undefined ? d.outTime : null,
-        checkInTime: d.inTime !== undefined ? d.inTime : null,
-        checkOutTime: d.outTime !== undefined ? d.outTime : null,
-        source: "DAILY_ATTENDANCE",
-      });
-    }
-    records.sort(
-      (a, b) =>
-        String(a.date || "").localeCompare(String(b.date || "")) ||
-        String(a.id).localeCompare(String(b.id))
-    );
-  } catch {
-    // Lean daily collection unavailable (older fake/test DBs): legacy only.
-  }
-
   return { studentUid: ownerUid, studentDocId: studentDoc.id, records };
 }
 
@@ -4139,11 +4193,11 @@ async function getAttendanceReportData(ctx) {
     .get();
   let records = snapshot.docs
     .map((doc) => normalizeFirestoreValue({ id: doc.id, ...(doc.data() || {}) }))
-    .filter((record) => !allowedUids || allowedUids.has(record.studentUid))
+    .filter((record) => !allowedUids || allowedUids.has(record.studentId || record.studentUid))
     .sort(
       (a, b) =>
         String(a.date || "").localeCompare(String(b.date || "")) ||
-        String(a.studentUid || "").localeCompare(String(b.studentUid || "")) ||
+        String((a.studentId || a.studentUid) || "").localeCompare(String((b.studentId || b.studentUid) || "")) ||
         String(a.id || "").localeCompare(String(b.id || "")),
     );
   records = await overlayDailyAttendance(records);
@@ -4218,7 +4272,7 @@ async function listStudents(ctx) {
   let records = [];
 
   if (caller.role === "PRINCIPAL" || caller.role === "ADMIN") {
-    let query = adminDb.collection("students");
+    let query = adminDb.collection("Students");
     if (tradeId === "__unassigned__") {
       // Student Section view: only students with no trade assigned.
       query = query.where("tradeId", "==", "");
@@ -4323,14 +4377,14 @@ async function listTeachers(ctx) {
   let teachers;
 
   if (caller.role === "PRINCIPAL" || caller.role === "ADMIN") {
-    let query = adminDb.collection("teachers");
+    let query = adminDb.collection("Teachers");
     if (status) {
       query = query.where("status", "==", status);
     }
     const snapshot = await query.get();
     teachers = snapshot.docs.map((doc) => teacherToRecord(doc.id, doc.data()));
   } else if (caller.role === "TEACHER") {
-    const doc = await adminDb.collection("teachers").doc(caller.uid).get();
+    const doc = await adminDb.collection("Teachers").doc(caller.uid).get();
     teachers = doc.exists ? [teacherToRecord(doc.id, doc.data() || {})] : [];
   } else {
     throw new HttpError("permission-denied", "Students cannot list teachers.");
@@ -4499,7 +4553,8 @@ async function processAttendance(ctx) {
     });
 
     const resolvedStudentDocId = studentDocIds.get(record.studentUid) || record.studentUid;
-    const docId = attendanceDocId(resolvedStudentDocId, record.date);
+    const authUidForRecord = (studentSnapshots.get(record.studentUid) || {}).uid || resolvedStudentDocId;
+    const docId = attendanceDocId(authUidForRecord, record.date);
 
     if (duplicate || seenDocIds.has(docId)) {
       skipped.push({
@@ -4514,20 +4569,11 @@ async function processAttendance(ctx) {
 
     const docRef = adminDb.collection("attendance_records").doc(docId);
     const docData = {
-      studentUid: resolvedStudentDocId,
-      ...studentSnapshotFields(studentSnapshots.get(record.studentUid) || {}),
+      studentId: authUidForRecord,
       date: record.date,
-      subjectId: null,
+      inTime: null,
+      outTime: null,
       status: record.status,
-      checkInTime: null,
-      checkOutTime: null,
-      source: "MANUAL",
-      // FIX: always the authenticated caller, never client-supplied.
-      markedBy: caller.uid,
-      classGroupId: record.classGroupId || null,
-      notes: record.notes || null,
-      createdAt: new Date(),
-      updatedAt: new Date(),
     };
     batch.create(docRef, docData);
 
@@ -4578,18 +4624,6 @@ async function processAttendance(ctx) {
       processed.length = 0;
       processed.push(...succeeded);
     }
-  }
-
-  // Mirror successful manual writes into the lean daily structure
-  // (students/{id}/attendance/{date} with only inTime/outTime).
-  for (const pending of pendingWrites) {
-    if (!processed.includes(pending.processedEntry)) continue;
-    await mirrorDailyAttendanceForRecord(
-      studentDocIds.get(pending.processedEntry.studentUid) || pending.processedEntry.studentUid,
-      pending.processedEntry.date,
-      pending.docData.checkInTime,
-      pending.docData.checkOutTime
-    );
   }
 
   const today = new Date().toISOString().slice(0, 10);
@@ -4663,7 +4697,7 @@ async function attendancePermissionRequest(ctx) {
     );
   }
 
-  const teacherDoc = await adminDb.collection("teachers").doc(teacherUid).get();
+  const teacherDoc = await adminDb.collection("Teachers").doc(teacherUid).get();
   if (!teacherDoc.exists) {
     throw new HttpError("not-found", "Teacher record not found.");
   }
@@ -4938,7 +4972,7 @@ async function resolveUsername(ctx) {
   //    returned as-is for Firebase sign-in (all roles; ADMIN/PRINCIPAL
   //    email login is unchanged and needs no lookup).
   //  - Login ID forms (STUDENT ROLL+TRADE@LMIT e.g. 9601ELEC@LMIT; TEACHER
-  //    TRADE@JOINING_YEAR e.g. ELECTRICAL@2022): resolved through the
+  //    {Trade}{DDMMYYYY}@LMIT e.g. ELECTRICAL15062026@LMIT): resolved through the
   //    stored loginId field to the account's real Auth email — the Login
   //    ID itself is never treated as an email or passed to Firebase Auth.
   //    PRINCIPAL is refused here (generic error): principals sign in by
@@ -4950,16 +4984,14 @@ async function resolveUsername(ctx) {
     const lowerInput = rawInput.trim().toLowerCase();
     const isEmailShaped = EMAIL_REGEX.test(lowerInput);
     if (!isEmailShaped) {
-      const loginSnap = await adminDb
-        .collection("users")
-        .where("loginId", "==", rawInput.trim().toUpperCase())
-        .limit(1)
-        .get();
-      if (!loginSnap.empty) {
-        const found = loginSnap.docs[0].data() || {};
+      const regSnap = await registryRef(rawInput.trim().toUpperCase()).get();
+      if (regSnap.exists) {
+        const reg = regSnap.data() || {};
+        const foundProfile = reg.accountUid ? await findProfile(adminDb, reg.accountUid, reg.role) : null;
+        const found = foundProfile ? foundProfile.data : {};
         const loginEmail = found.email;
-        const role = typeof found.role === "string" ? found.role.trim().toUpperCase() : "";
-        const statusOk = !found.status || String(found.status).toUpperCase() === "ACTIVE";
+        const role = foundProfile ? foundProfile.role : "";
+        const statusOk = statusFromProfile(found) === "ACTIVE";
         if (
           loginEmail && typeof loginEmail === "string" && loginEmail.trim() !== "" &&
           statusOk && (role === "STUDENT" || role === "TEACHER" || role === "ADMIN")
@@ -4978,9 +5010,9 @@ async function resolveUsername(ctx) {
     return { email: raw };
   }
   if (!USERNAME_REGEX.test(raw)) generic();
-  const snap = await adminDb.collection("users").where("username", "==", raw).limit(1).get();
-  if (snap.empty) generic();
-  const email = snap.docs[0].data()?.email;
+  const foundByUsername = await findProfilesByField("username", raw);
+  if (!foundByUsername.length) generic();
+  const email = foundByUsername[0].data?.email;
   if (!email || typeof email !== "string" || email.trim() === "") generic();
   return { email: email.trim().toLowerCase() };
 }
@@ -5162,17 +5194,124 @@ function serializeHolidayRequest(docSnap) {
   };
 }
 
+
+// ---------------------------------------------------------------------------
+// Holidays: approved schema Holidays/{YYYY-MM-DD_HOLIDAYNAME}
+// Fields only: name, date, description, scope, tradeIds, createdBy, createdAt
+// ---------------------------------------------------------------------------
+function holidayDocId(date, name) {
+  const slug = String(name || "Holiday").trim().toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_+|_+$/g, "") || "HOLIDAY";
+  return `${date}_${slug}`;
+}
+function serializeHoliday(docSnap) {
+  const x = docSnap.data() || {};
+  return {
+    id: docSnap.id,
+    name: x.name || "",
+    date: x.date || "",
+    description: x.description || "",
+    scope: x.scope || "GLOBAL",
+    tradeIds: Array.isArray(x.tradeIds) ? x.tradeIds : [],
+    createdBy: x.createdBy || "",
+    createdAt: x.createdAt && typeof x.createdAt.toDate === "function" ? x.createdAt.toDate().toISOString() : (x.createdAt || null),
+  };
+}
+async function validateHolidayTradeIds(scope, tradeIds) {
+  const ids = [...new Set((tradeIds || []).map((t) => String(t || "").trim().toUpperCase()).filter(Boolean))];
+  if (scope === "TRADE" && ids.length === 0) {
+    throw new HttpError("invalid-argument", "Trade-specific holidays require at least one trade.");
+  }
+  for (const tid of ids) {
+    const td = await adminDb.collection("Trades").doc(tid).get();
+    if (!td.exists) throw new HttpError("not-found", `Specified trade does not exist: ${tid}.`);
+  }
+  return scope === "TRADE" ? ids : [];
+}
+function validateHolidayInput(data) {
+  const name = trimString((data || {}).name || (data || {}).title);
+  if (!name) throw new HttpError("invalid-argument", "Holiday name is required.");
+  const date = trimString((data || {}).date);
+  if (!isValidDateString(date)) throw new HttpError("invalid-argument", "Holiday date must be a valid YYYY-MM-DD date.");
+  const rawTradeIds = Array.isArray((data || {}).tradeIds) ? data.tradeIds : ((data || {}).tradeId ? [data.tradeId] : []);
+  let scope = trimString((data || {}).scope).toUpperCase();
+  if (!scope) scope = rawTradeIds.length ? "TRADE" : "GLOBAL";
+  if (!["GLOBAL", "TRADE"].includes(scope)) throw new HttpError("invalid-argument", "Holiday scope must be GLOBAL or TRADE.");
+  const description = trimString((data || {}).description || name).slice(0, 500);
+  return { name: name.slice(0, 120), date, description, scope, tradeIdsRaw: rawTradeIds };
+}
+async function createHoliday(ctx) {
+  const caller = await ctx.requireRole(["ADMIN", "PRINCIPAL"]);
+  const v = validateHolidayInput(ctx.data || {});
+  const tradeIds = await validateHolidayTradeIds(v.scope, v.tradeIdsRaw);
+  const docId = holidayDocId(v.date, v.name);
+  const ref = adminDb.collection("Holidays").doc(docId);
+  const existing = await ref.get();
+  if (existing.exists) throw new HttpError("already-exists", `Holiday already exists for ${v.date}: ${v.name}.`);
+  const now = new Date();
+  await ref.create({ name: v.name, date: v.date, description: v.description, scope: v.scope, tradeIds, createdBy: caller.uid, createdAt: now });
+  await logAudit({ actorUid: caller.uid, targetUid: docId, action: AuditAction.HOLIDAY_CREATED, details: { holidayId: docId, date: v.date, scope: v.scope } });
+  return { id: docId, name: v.name, date: v.date, description: v.description, scope: v.scope, tradeIds, createdBy: caller.uid, createdAt: now.toISOString() };
+}
+async function listHolidays(ctx) {
+  const caller = await ctx.requireAnyAuthenticated();
+  const snap = await adminDb.collection("Holidays").orderBy("date", "asc").get();
+  let holidays = snap.docs.map(serializeHoliday);
+  if (caller.role === "TEACHER" || caller.role === "STUDENT") {
+    const found = await findProfile(adminDb, caller.uid, caller.role);
+    const myTrade = String((found && found.data.tradeId) || "").toUpperCase();
+    holidays = holidays.filter((h) => h.scope !== "TRADE" || !h.tradeIds.length || (myTrade && h.tradeIds.map((t) => String(t).toUpperCase()).includes(myTrade)));
+  }
+  return { holidays };
+}
+async function deleteHoliday(ctx) {
+  const caller = await ctx.requireRole(["ADMIN", "PRINCIPAL"]);
+  const holidayId = trimString((ctx.data || {}).holidayId || (ctx.data || {}).id);
+  if (!holidayId) throw new HttpError("invalid-argument", "Holiday ID is required.");
+  const ref = adminDb.collection("Holidays").doc(holidayId);
+  const snap = await ref.get();
+  if (!snap.exists) throw new HttpError("not-found", "Holiday not found.");
+  await ref.delete();
+  await logAudit({ actorUid: caller.uid, targetUid: holidayId, action: AuditAction.HOLIDAY_DELETED, details: { holidayId } });
+  return { id: holidayId, deleted: true };
+}
+async function updateHoliday(ctx) {
+  const caller = await ctx.requireRole(["ADMIN", "PRINCIPAL"]);
+  const data = ctx.data || {};
+  const holidayId = trimString(data.holidayId || data.id);
+  if (!holidayId) throw new HttpError("invalid-argument", "Holiday ID is required.");
+  const ref = adminDb.collection("Holidays").doc(holidayId);
+  const snap = await ref.get();
+  if (!snap.exists) throw new HttpError("not-found", "Holiday not found.");
+  const cur = snap.data() || {};
+  const v = validateHolidayInput({ ...cur, ...data, name: data.name || cur.name, date: data.date || cur.date, description: data.description !== undefined ? data.description : cur.description, scope: data.scope || cur.scope, tradeIds: data.tradeIds !== undefined ? data.tradeIds : cur.tradeIds });
+  const tradeIds = await validateHolidayTradeIds(v.scope, v.tradeIdsRaw);
+  const newId = holidayDocId(v.date, v.name);
+  const fields = { name: v.name, date: v.date, description: v.description, scope: v.scope, tradeIds };
+  if (newId === holidayId) {
+    await ref.update(fields);
+  } else {
+    const newRef = adminDb.collection("Holidays").doc(newId);
+    if ((await newRef.get()).exists) throw new HttpError("already-exists", `Holiday already exists for ${v.date}: ${v.name}.`);
+    const batch = adminDb.batch();
+    batch.create(newRef, { ...fields, createdBy: cur.createdBy || caller.uid, createdAt: cur.createdAt || new Date() });
+    batch.delete(ref);
+    await batch.commit();
+  }
+  await logAudit({ actorUid: caller.uid, targetUid: newId, action: AuditAction.HOLIDAY_UPDATED, details: { holidayId: newId } });
+  return { id: newId, ...fields };
+}
+
 async function submitHolidayRequest(ctx) {
   const caller = await ctx.requireTeacherOrStudent();
   const { fromDate, toDate, reason, tradeId } = validateHolidayRequestInput(ctx.data || {});
   if (tradeId) {
-    const tradeDoc = await adminDb.collection("trades").doc(tradeId).get();
+    const tradeDoc = await adminDb.collection("Trades").doc(tradeId).get();
     if (!tradeDoc.exists) {
       throw new HttpError("not-found", "Specified trade does not exist.");
     }
   }
-  const callerDoc = await adminDb.collection("users").doc(caller.uid).get();
-  const requesterName = (callerDoc.exists && (callerDoc.data() || {}).name) || caller.email || "";
+  const foundCaller = await findProfile(adminDb, caller.uid, caller.role);
+  const requesterName = (foundCaller && foundCaller.data.name) || caller.email || "";
   const now = new Date();
   const ref = await adminDb.collection("holiday_requests").add({
     requesterUid: caller.uid,
@@ -5242,6 +5381,17 @@ async function decideHolidayRequest(ctx) {
     if (req.status !== "PENDING") {
       throw new HttpError("failed-precondition", "Holiday request is not pending.");
     }
+    // All transaction reads first (Firestore requires reads before writes).
+    const holidayWrites = [];
+    if (decision === "APPROVED") {
+      const holName = String(req.reason || "Holiday").trim().slice(0, 120) || "Holiday";
+      for (let d = new Date(`${req.fromDate}T00:00:00Z`); d <= new Date(`${req.toDate}T00:00:00Z`); d = new Date(d.getTime() + 86400000)) {
+        const dateStr = d.toISOString().slice(0, 10);
+        const hRef = adminDb.collection("Holidays").doc(holidayDocId(dateStr, holName));
+        const hs = await tx.get(hRef);
+        if (!hs.exists) holidayWrites.push({ hRef, dateStr, holName });
+      }
+    }
     tx.update(ref, {
       status: decision,
       decidedBy: caller.uid,
@@ -5249,6 +5399,17 @@ async function decideHolidayRequest(ctx) {
       decisionRemark: remark || null,
       updatedAt: new Date(),
     });
+    for (const { hRef, dateStr, holName } of holidayWrites) {
+      tx.create(hRef, {
+        name: holName,
+        date: dateStr,
+        description: String(req.reason || holName).slice(0, 500),
+        scope: req.tradeId ? "TRADE" : "GLOBAL",
+        tradeIds: req.tradeId ? [String(req.tradeId).toUpperCase()] : [],
+        createdBy: caller.uid,
+        createdAt: new Date(),
+      });
+    }
   });
   await logAudit({
     actorUid: caller.uid,
@@ -5406,8 +5567,7 @@ async function receiveRfidEvent(ctx) {
   }
 
   const studentsSnapshot = await adminDb
-    .collection("users")
-    .where("role", "==", "STUDENT")
+    .collection("Students")
     .where("cardId", "==", trimmedCardUid)
     .limit(1)
     .get();
@@ -5434,8 +5594,9 @@ async function receiveRfidEvent(ctx) {
     return { accepted: false, duplicate: false };
   }
 
+  const studentAuthUid = student.uid || studentDoc.id;
   const duplicate = await hasDuplicateAttendance({
-    studentUid: studentDoc.id,
+    studentUid: studentAuthUid,
     date: eventDate,
   });
 
@@ -5451,23 +5612,15 @@ async function receiveRfidEvent(ctx) {
 
   // FIX: deterministic document ID with create() semantics. An already-exists
   // race is reported as the duplicate outcome instead of failing the scan.
-  const docId = attendanceDocId(studentDoc.id, eventDate);
+  const docId = attendanceDocId(studentAuthUid, eventDate);
   const attendanceRef = adminDb.collection("attendance_records").doc(docId);
   try {
     await attendanceRef.create({
-      studentUid: studentDoc.id,
-      ...studentSnapshotFields(student),
+      studentId: studentAuthUid,
       date: eventDate,
-      subjectId: null,
+      inTime: null,
+      outTime: null,
       status: "PRESENT",
-      checkInTime: null,
-      checkOutTime: null,
-      markedBy: `device:${trimmedDeviceId}`,
-      source: "RFID",
-      deviceId: trimmedDeviceId,
-      classGroupId: student.classGroupId || null,
-      createdAt: new Date(),
-      updatedAt: new Date(),
     });
   } catch (err) {
     if (isAlreadyExistsError(err)) {
@@ -5674,8 +5827,7 @@ async function processMachineAttendance(ctx) {
   const trimmedCardUid = cardUid.trim();
 
   const studentsSnapshot = await adminDb
-    .collection("users")
-    .where("role", "==", "STUDENT")
+    .collection("Students")
     .where("cardId", "==", trimmedCardUid)
     .limit(1)
     .get();
@@ -5791,26 +5943,12 @@ async function processMachineAttendance(ctx) {
 
   try {
     await attendanceRef.create({
-      studentUid: validated.studentUid,
-      ...studentSnapshotFields(student),
+      studentId: validated.studentUid,
       date: validated.date,
-      subjectId: null,
+      inTime: attendanceTimeValue(validated.date, validated.checkInTime),
+      outTime: attendanceTimeValue(validated.date, validated.checkOutTime),
       status: validated.status,
-      markedBy: validated.markedBy,
-      classGroupId: validated.classGroupId,
-      notes: validated.notes,
-      source: "MACHINE",
-      checkInTime: validated.checkInTime,
-      checkOutTime: validated.checkOutTime,
-      createdAt: new Date(),
-      updatedAt: new Date(),
     });
-    await mirrorDailyAttendanceForRecord(
-      validated.studentUid,
-      validated.date,
-      validated.checkInTime,
-      validated.checkOutTime
-    );
   } catch (err) {
     if (isAlreadyExistsError(err)) {
       await logAudit({
@@ -5920,8 +6058,8 @@ async function updateStudent(ctx) {
   const uid = String(studentUid).trim();
   const resolvedStudentDoc = await resolveStudentDoc(uid);
   const studentRef = resolvedStudentDoc
-    ? adminDb.collection("students").doc(resolvedStudentDoc.id)
-    : adminDb.collection("students").doc(uid);
+    ? adminDb.collection("Students").doc(resolvedStudentDoc.id)
+    : adminDb.collection("Students").doc(uid);
   const studentDoc = resolvedStudentDoc || (await studentRef.get());
   if (!studentDoc.exists) {
     throw new HttpError("not-found", "Student not found.");
@@ -5932,7 +6070,7 @@ async function updateStudent(ctx) {
   const updateData = { updatedAt: new Date() };
   const usersSync = {};
   if (tradeId !== undefined && isNonEmptyString(tradeId)) {
-    const tradeCheck = await adminDb.collection("trades").doc(String(tradeId).trim().toUpperCase()).get();
+    const tradeCheck = await adminDb.collection("Trades").doc(String(tradeId).trim().toUpperCase()).get();
     if (!tradeCheck.exists) throw new HttpError("not-found", "Trade not found.");
     // Phase 2.2 (B2): store the canonical trade document ID, not caller case.
     updateData.tradeId = tradeCheck.id;
@@ -5968,7 +6106,7 @@ async function updateStudent(ctx) {
     assertNumericRollNumber(String(rollNumber).trim());
     const normalizedRollNumber = String(rollNumber).trim().toUpperCase();
     const rollSnapshot = await adminDb
-      .collection("students")
+      .collection("Students")
       .where("rollNumber", "==", normalizedRollNumber)
       .get();
     if (!rollSnapshot.empty && rollSnapshot.docs[0].id !== studentDoc.id) {
@@ -5982,7 +6120,9 @@ async function updateStudent(ctx) {
   if (status !== undefined) {
     if (!isValidStatus(status)) throw invalidStatusError();
     updateData.status = status;
+    updateData.isActive = status === "ACTIVE";
     usersSync.status = status;
+    usersSync.isActive = status === "ACTIVE";
   }
   if (deviceUserId !== undefined && typeof deviceUserId === "string") {
     updateData.deviceUserId = deviceUserId;
@@ -6055,8 +6195,8 @@ async function updateStudent(ctx) {
     if (wasDerived) {
       const derived = deriveStudentUsername(updateData.rollNumber);
       if (derived !== existingStudent.username) {
-        const clashSnap = await adminDb.collection("users").where("username", "==", derived).limit(1).get();
-        if (clashSnap.empty || clashSnap.docs[0].id === authUid) {
+        const clashSnap = await adminDb.collection("Students").where("username", "==", derived).limit(1).get();
+        if (clashSnap.empty || clashSnap.docs[0].id === authUid || clashSnap.docs[0].id === studentRef.id) {
           updateData.username = derived;
           usersSync.username = derived;
         }
@@ -6065,17 +6205,8 @@ async function updateStudent(ctx) {
   }
 
   try {
-    if (Object.keys(usersSync).length > 0) {
-      const batch = adminDb.batch();
-      batch.update(studentRef, updateData);
-      batch.update(adminDb.collection("users").doc(authUid), {
-        ...usersSync,
-        updatedAt: updateData.updatedAt,
-      });
-      await batch.commit();
-    } else {
-      await studentRef.update(updateData);
-    }
+    // usersSync fields are merged into the Students doc update (no separate users doc).
+    await studentRef.update({ ...updateData, ...usersSync });
     if (pendingStudentEmailChange) {
       try {
         await changeAuthEmail(authUid, pendingStudentEmailChange.newEmail);
@@ -6085,10 +6216,6 @@ async function updateStudent(ctx) {
         try {
           const rollbackBatch = adminDb.batch();
           rollbackBatch.update(studentRef, { email: pendingStudentEmailChange.oldEmail, updatedAt: new Date() });
-          rollbackBatch.update(adminDb.collection("users").doc(authUid), {
-            email: pendingStudentEmailChange.oldEmail,
-            updatedAt: new Date(),
-          });
           await rollbackBatch.commit();
         } catch (rollbackErr) {
           console.error("Failed to roll back student email in Firestore after Auth email failure.", rollbackErr);
@@ -6155,7 +6282,7 @@ async function resolveAssignmentTarget(data) {
   if (!isNonEmptyString(tradeIdRaw)) {
     throw new HttpError("invalid-argument", "Trade is required for assignment.");
   }
-  const tradeDoc = await adminDb.collection("trades").doc(String(tradeIdRaw).trim().toUpperCase()).get();
+  const tradeDoc = await adminDb.collection("Trades").doc(String(tradeIdRaw).trim().toUpperCase()).get();
   if (!tradeDoc.exists) throw new HttpError("not-found", "Trade not found.");
   // Batch is optional: when supplied it must exist and belong to the trade.
   let batchId = "";
@@ -6185,11 +6312,9 @@ async function assignStudentToTrade(ctx) {
   const target = await resolveAssignmentTarget(data);
   const resolvedStudentDoc = await resolveStudentDoc(uid);
   const studentRef = resolvedStudentDoc
-    ? adminDb.collection("students").doc(resolvedStudentDoc.id)
-    : adminDb.collection("students").doc(uid);
-  const userRef = adminDb
-    .collection("users")
-    .doc(resolvedStudentDoc ? studentAuthUidFromDoc(resolvedStudentDoc, uid) : uid);
+    ? adminDb.collection("Students").doc(resolvedStudentDoc.id)
+    : adminDb.collection("Students").doc(uid);
+  const studentAuthUid = resolvedStudentDoc ? studentAuthUidFromDoc(resolvedStudentDoc, uid) : uid;
   // Phase 7: refuse assignment if the resulting Login ID is already taken.
   const preSnap = resolvedStudentDoc || (await studentRef.get());
   if (preSnap && preSnap.exists) {
@@ -6223,7 +6348,7 @@ async function assignStudentToTrade(ctx) {
       loginId,
       updatedAt: now,
     });
-    tx.set(userRef, { loginId, updatedAt: now }, { merge: true });
+    if (loginId) tx.set(registryRef(loginId), { role: "STUDENT", accountUid: studentAuthUid, createdAt: now }, { merge: true });
   });
   await logAudit({
     actorUid: caller.uid,
@@ -6258,11 +6383,9 @@ async function unassignStudent(ctx) {
   const uid = String(data.studentUid).trim();
   const resolvedStudentDoc = await resolveStudentDoc(uid);
   const studentRef = resolvedStudentDoc
-    ? adminDb.collection("students").doc(resolvedStudentDoc.id)
-    : adminDb.collection("students").doc(uid);
-  const userRef = adminDb
-    .collection("users")
-    .doc(resolvedStudentDoc ? studentAuthUidFromDoc(resolvedStudentDoc, uid) : uid);
+    ? adminDb.collection("Students").doc(resolvedStudentDoc.id)
+    : adminDb.collection("Students").doc(uid);
+  const studentAuthUid = resolvedStudentDoc ? studentAuthUidFromDoc(resolvedStudentDoc, uid) : uid;
   let previousTrade = "";
   let previousBatch = "";
   let roll = "";
@@ -6278,7 +6401,7 @@ async function unassignStudent(ctx) {
     roll = d.rollNumber || "";
     const now = new Date();
     tx.update(studentRef, { tradeId: "", batchId: "", loginId: null, updatedAt: now });
-    tx.set(userRef, { loginId: null, updatedAt: now }, { merge: true });
+    if (d.loginId) tx.delete(registryRef(d.loginId));
   });
   await logAudit({
     actorUid: caller.uid,
@@ -6320,8 +6443,8 @@ function rollInRange(rollNumber, start, end) {
 }
 
 async function computeBulkAssignCandidates({ start, end }) {
-  const unassignedSnap = await adminDb.collection("students").where("tradeId", "==", "").limit(2000).get();
-  const allSnap = await adminDb.collection("students").limit(2000).get();
+  const unassignedSnap = await adminDb.collection("Students").where("tradeId", "==", "").limit(2000).get();
+  const allSnap = await adminDb.collection("Students").limit(2000).get();
   const truncated = unassignedSnap.size >= 2000 || allSnap.size >= 2000;
   const matched = [];
   const skipped = [];
@@ -6396,8 +6519,8 @@ async function assignStudentsByRollRange(ctx) {
   const assigned = [];
   const lateSkipped = [...skipped];
   for (const candidate of matched) {
-    const studentRef = adminDb.collection("students").doc(candidate.uid);
-    const userRef = adminDb.collection("users").doc(candidate.authUid || candidate.uid);
+    const studentRef = adminDb.collection("Students").doc(candidate.uid);
+    const candAuthUid = candidate.authUid || candidate.uid;
     try {
       await adminDb.runTransaction(async (tx) => {
         const snap = await tx.get(studentRef);
@@ -6420,7 +6543,7 @@ async function assignStudentsByRollRange(ctx) {
         const loginId = loginIdForAssignment(d.rollNumber, target.tradeId);
         const now = new Date();
         tx.update(studentRef, { tradeId: target.tradeId, batchId: target.batchId, loginId, updatedAt: now });
-        tx.set(userRef, { loginId, updatedAt: now }, { merge: true });
+        if (loginId) tx.set(registryRef(loginId), { role: "STUDENT", accountUid: candAuthUid, createdAt: now }, { merge: true });
       });
       assigned.push(candidate.uid);
     } catch (err) {
@@ -6467,7 +6590,7 @@ async function updateTeacher(ctx) {
     throw new HttpError("invalid-argument", "Teacher UID is required.");
   }
   const uid = String(teacherUid).trim();
-  const teacherRef = adminDb.collection("teachers").doc(uid);
+  const teacherRef = adminDb.collection("Teachers").doc(uid);
   const teacherDoc = await teacherRef.get();
   if (!teacherDoc.exists) {
     throw new HttpError("not-found", "Teacher not found.");
@@ -6475,7 +6598,7 @@ async function updateTeacher(ctx) {
 
   const updateData = { updatedAt: new Date() };
   if (tradeId !== undefined && isNonEmptyString(tradeId)) {
-    const tradeCheck = await adminDb.collection("trades").doc(String(tradeId).trim().toUpperCase()).get();
+    const tradeCheck = await adminDb.collection("Trades").doc(String(tradeId).trim().toUpperCase()).get();
     if (!tradeCheck.exists) throw new HttpError("not-found", "Trade not found.");
     // Phase 2.2 (B2): store the canonical trade document ID, not caller case.
     updateData.tradeId = tradeCheck.id;
@@ -6488,13 +6611,14 @@ async function updateTeacher(ctx) {
   if (status !== undefined) {
     if (!isValidStatus(status)) throw invalidStatusError();
     updateData.status = status;
+    updateData.isActive = status === "ACTIVE";
   }
 
   const usersSync = {};
 
   // Teacher ID / Joining Year profile fields. When the teacher already has
-  // a Login ID (TRADE@JOINING_YEAR), keep it in sync with the effective
-  // trade + joining year after an edit, rejecting collisions. Teachers
+  // a Login ID ({Trade}{DDMMYYYY}@LMIT), keep it in sync with the effective
+  // trade + joining date after an edit, rejecting collisions. Teachers
   // without a Login ID (legacy accounts) are never renamed by an edit.
   const currentTeacher = teacherDoc.data() || {};
   let joiningYearUpdate = null;
@@ -6509,23 +6633,20 @@ async function updateTeacher(ctx) {
     updateData.teacherId = String(teacherIdInput).trim() || null;
   }
   if (currentTeacher.loginId) {
-    const effectiveYear =
-      joiningYearUpdate != null
-        ? joiningYearUpdate
-        : currentTeacher.joiningYear != null
-          ? Number(currentTeacher.joiningYear)
-          : null;
+    const effectiveDateRaw =
+      joiningDate !== undefined && joiningDate !== null && String(joiningDate).trim() !== ""
+        ? String(joiningDate).trim()
+        : String(currentTeacher.joiningDate || "").trim();
+    const effectiveDateCompact = /^\d{4}-\d{2}-\d{2}$/.test(effectiveDateRaw)
+      ? `${effectiveDateRaw.slice(8, 10)}${effectiveDateRaw.slice(5, 7)}${effectiveDateRaw.slice(0, 4)}`
+      : null;
     const effectiveTrade = String(updateData.tradeId || currentTeacher.tradeId || "").trim().toUpperCase();
-    const nextLoginId = effectiveTrade && effectiveYear ? `${effectiveTrade}@${effectiveYear}` : null;
+    const nextLoginId = effectiveTrade && effectiveDateCompact ? `${effectiveTrade}${effectiveDateCompact}@LMIT` : null;
     if (nextLoginId && nextLoginId !== String(currentTeacher.loginId).toUpperCase()) {
-      const byLoginSnap = await adminDb
-        .collection("users")
-        .where("loginId", "==", nextLoginId)
-        .limit(5)
-        .get();
-      const loginClash = byLoginSnap.docs.some((doc) => doc.id !== uid);
+      const regSnap = await registryRef(nextLoginId).get();
+      const loginClash = regSnap.exists && (regSnap.data() || {}).accountUid !== uid;
       const sameTradeSnap = await adminDb
-        .collection("teachers")
+        .collection("Teachers")
         .where("tradeId", "==", effectiveTrade)
         .get();
       const teacherClash = sameTradeSnap.docs.some((doc) => {
@@ -6582,17 +6703,7 @@ async function updateTeacher(ctx) {
   }
 
   try {
-    if (Object.keys(usersSync).length > 0) {
-      const batch = adminDb.batch();
-      batch.update(teacherRef, updateData);
-      batch.update(adminDb.collection("users").doc(uid), {
-        ...usersSync,
-        updatedAt: updateData.updatedAt,
-      });
-      await batch.commit();
-    } else {
-      await teacherRef.update(updateData);
-    }
+    await teacherRef.update({ ...updateData, ...usersSync });
     if (pendingTeacherEmailChange) {
       try {
         await changeAuthEmail(uid, pendingTeacherEmailChange.newEmail);
@@ -6600,7 +6711,7 @@ async function updateTeacher(ctx) {
         try {
           const rollbackBatch = adminDb.batch();
           rollbackBatch.update(teacherRef, { email: pendingTeacherEmailChange.oldEmail, updatedAt: new Date() });
-          rollbackBatch.update(adminDb.collection("users").doc(uid), {
+          rollbackBatch.update(teacherRef, {
             email: pendingTeacherEmailChange.oldEmail,
             updatedAt: new Date(),
           });
@@ -6682,6 +6793,68 @@ const previewStudentMasterSync = createPreviewStudentMasterSyncHandler({
   HttpError,
 });
 
+// ---------------------------------------------------------------------------
+// Login ID verification (pre-login, unauthenticated): resolves a Login ID
+// to its account (uid, role, email) using the login_id_registry and the
+// active profile. This is stage 1 of the Login ID login flow: the caller
+// then signs in with the resolved email + password via Firebase Auth
+// (client-side signInWithEmailAndPassword), which performs the actual
+// password verification. No password is ever stored or compared here.
+// ---------------------------------------------------------------------------
+async function verifyLoginId(ctx) {
+  const data = ctx.data || {};
+  const raw = data.loginId;
+  if (typeof raw !== "string" || !raw.trim()) {
+    throw new HttpError("invalid-argument", "loginId is required.");
+  }
+  const loginId = raw.trim();
+  // Normalize consistently: Login IDs are stored upper-case, so an exact
+  // lookup is tried first and the upper-case form second. If both forms
+  // exist and point at different accounts the mapping is conflicting and
+  // is rejected instead of silently picking one.
+  const candidates = [...new Set([loginId, loginId.toUpperCase()])];
+  let regSnap = null;
+  let canonicalLoginId = loginId;
+  for (const candidate of candidates) {
+    const snap = await registryRef(candidate).get();
+    if (!snap.exists) continue;
+    if (regSnap && (snap.data() || {}).accountUid !== (regSnap.data() || {}).accountUid) {
+      throw new HttpError("already-exists", `Login ID ${loginId} has conflicting registry mappings.`);
+    }
+    if (!regSnap) {
+      regSnap = snap;
+      canonicalLoginId = candidate;
+    }
+  }
+  if (!regSnap) {
+    throw new HttpError("not-found", `Login ID not found: ${loginId}`);
+  }
+  const reg = regSnap.data() || {};
+  const accountUid = reg.accountUid;
+  if (!accountUid || typeof accountUid !== "string") {
+    throw new HttpError("internal", "Registry entry is missing accountUid.");
+  }
+  const foundProfile = await findProfile(adminDb, accountUid, reg.role);
+  if (!foundProfile) {
+    throw new HttpError("not-found", `No profile found for account uid ${accountUid}.`);
+  }
+  // The role is resolved from the authoritative profile collection, never
+  // from a frontend-supplied value; a registry/profile role disagreement
+  // is a conflicting mapping and is rejected.
+  if (reg.role && foundProfile.role !== String(reg.role).toUpperCase()) {
+    throw new HttpError(
+      "failed-precondition",
+      `Registry role ${reg.role} does not match profile role ${foundProfile.role} for Login ID ${canonicalLoginId}.`,
+    );
+  }
+  const status = statusFromProfile(foundProfile.data);
+  if (status !== "ACTIVE") {
+    throw new HttpError("failed-precondition", `Account for Login ID ${canonicalLoginId} is not active (status: ${status}).`);
+  }
+  const email = typeof foundProfile.data.email === "string" ? foundProfile.data.email : null;
+  return { uid: accountUid, role: foundProfile.role, loginId: canonicalLoginId, email };
+}
+
 // Re-exported so server.js can resolve callers without importing authz twice.
 module.exports = {
   handlers: null, // populated below
@@ -6708,6 +6881,8 @@ module.exports = {
   resolveStudentDoc,
   healthCheck,
   createTrade,
+  listTrades,
+  listTeacherAssignments,
   updateTrade,
   createBatch,
   updateBatch,
@@ -6716,6 +6891,11 @@ module.exports = {
   planTradePermanentDeletion,
   planBatchPermanentDeletion,
   submitHolidayRequest,
+  createHoliday,
+  listHolidays,
+  updateHoliday,
+  deleteHoliday,
+  holidayDocId,
   listHolidayRequests,
   decideHolidayRequest,
   validateHolidayRequestInput,
@@ -6749,6 +6929,7 @@ module.exports = {
   attendancePermissionRequest,
   studentAdditionRequest,
   resolveUsername,
+  verifyLoginId,
   listStudentAdditionRequests,
   approveStudentAdditionRequest,
   rejectStudentAdditionRequest,
@@ -6786,6 +6967,8 @@ module.exports = {
 // specified bulkImportStudents name so both transports work.
 module.exports.handlers = {
   createTrade,
+  listTrades,
+  listTeacherAssignments,
   updateTrade,
   createBatch,
   updateBatch,
@@ -6794,6 +6977,11 @@ module.exports.handlers = {
   planTradePermanentDeletion,
   planBatchPermanentDeletion,
   submitHolidayRequest,
+  createHoliday,
+  listHolidays,
+  updateHoliday,
+  deleteHoliday,
+  holidayDocId,
   listHolidayRequests,
   decideHolidayRequest,
   validateHolidayRequestInput,
@@ -6828,6 +7016,7 @@ module.exports.handlers = {
   attendancePermissionRequest,
   studentAdditionRequest,
   resolveUsername,
+  verifyLoginId,
   listStudentAdditionRequests,
   approveStudentAdditionRequest,
   rejectStudentAdditionRequest,

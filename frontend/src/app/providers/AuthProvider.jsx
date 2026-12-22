@@ -87,6 +87,35 @@ export const AuthProvider = ({ children }) => {
     }
   }, []);
 
+  // Login ID + password login: stage 1 resolves the Login ID via the
+  // backend (verifyLoginId), stage 2 verifies the password through
+  // Firebase Auth (authService.loginId). Role comes from the verified
+  // profile/claims, never from the frontend.
+  const loginWithLoginId = useCallback(async (loginId, password) => {
+    setSessionError('');
+    try {
+      await authService.loginId(loginId, password);
+      const firebaseUser = auth.currentUser;
+      if (!firebaseUser) throw new Error('Invalid login ID or password. Please try again.');
+      const profile = await authService.loadUserProfile(firebaseUser);
+      profileUidRef.current = firebaseUser.uid;
+      setSessionProfile(profile);
+      setUser(profile);
+      setSessionError('');
+      return profile;
+    } catch (err) {
+      clearSessionProfile();
+      profileUidRef.current = null;
+      setUser(null);
+      try {
+        await authService.logout();
+      } catch {
+        /* ignore */
+      }
+      throw err;
+    }
+  }, []);
+
   const logout = useCallback(async () => {
     try {
       await authService.logout();
@@ -117,6 +146,7 @@ export const AuthProvider = ({ children }) => {
         sessionError,
         setSessionError,
         login,
+        loginWithLoginId,
         logout,
         refreshUser,
         can

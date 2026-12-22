@@ -143,22 +143,24 @@ async function getCallerUser(uid) {
     return null;
   }
 
-  const doc = await adminDb.collection("users").doc(uid).get();
-  if (!doc.exists) {
-    return null;
-  }
-  const data = doc.data() || {};
-  const roleFromClaims = isValidRole(authUser.customClaims && authUser.customClaims.role)
+  const { findProfile } = require("./collections");
+  const claimRole = isValidRole(authUser.customClaims && authUser.customClaims.role)
     ? authUser.customClaims.role
     : undefined;
-  const roleFromDoc = isValidRole(data.role) ? data.role : undefined;
-
-  const role = roleFromClaims || roleFromDoc;
-  if (!isValidRole(role)) {
-    return null;
-  }
-
-  const status = isValidStatus(data.status) ? data.status : "INACTIVE";
+  const found = await findProfile(adminDb, uid, claimRole);
+  if (!found) return null;
+  const data = found.data || {};
+  const role = claimRole || found.role;
+  if (!isValidRole(role)) return null;
+  // Approved schema uses isActive Boolean; legacy status string tolerated on read only.
+  const status =
+    typeof data.isActive === "boolean"
+      ? data.isActive
+        ? "ACTIVE"
+        : "INACTIVE"
+      : isValidStatus(data.status)
+        ? data.status
+        : "INACTIVE";
 
   return {
     uid,

@@ -88,24 +88,13 @@ function studentKeyOf(student) {
 
 const DEMO_STUDENT_A_KEY = studentKeyOf(STUDENTS[0]);
 
-async function clearAttendance(studentKeyValue, legacyUid) {
+async function clearAttendance(studentAuthUid) {
   const batch = adminDb.batch();
-  const seen = new Set();
-  for (const key of [studentKeyValue, legacyUid]) {
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
-    const snapshot = await adminDb
-      .collection("attendance_records")
-      .where("studentUid", "==", key)
-      .get();
-    snapshot.docs.forEach((doc) => batch.delete(doc.ref));
-  }
-  const dailySnap = await adminDb
-    .collection("students")
-    .doc(studentKeyValue)
-    .collection("attendance")
+  const snapshot = await adminDb
+    .collection("attendance_records")
+    .where("studentId", "==", studentAuthUid)
     .get();
-  dailySnap.docs.forEach((doc) => batch.delete(doc.ref));
+  snapshot.docs.forEach((doc) => batch.delete(doc.ref));
   await batch.commit();
 }
 
@@ -126,37 +115,28 @@ async function main() {
     });
 
   for (const student of STUDENTS) {
-    const key = studentKeyOf(student);
+    // Approved: Students/{authUid}; deviceUserId kept (emulator sync matching input).
     await adminDb
-      .collection("students")
-      .doc(key)
-      .set({ ...student, studentKey: key });
-    await clearAttendance(key, student.uid);
+      .collection("Students")
+      .doc(student.uid)
+      .set({ ...student, isActive: student.status === "ACTIVE" });
+    await clearAttendance(student.uid);
   }
 
   // Pre-existing manual attendance: the sample workbook has a row for this
   // student/date, which must be reported as a conflict and left untouched.
   await adminDb
     .collection("attendance_records")
-    .doc(`${DEMO_STUDENT_A_KEY}_2026-12-02_GENERAL`)
+    .doc(`${STUDENTS[0].uid}_2026-12-02`)
     .set({
-      studentUid: DEMO_STUDENT_A_KEY,
+      studentId: STUDENTS[0].uid,
       date: "2026-12-02",
-      subjectId: null,
+      inTime: null,
+      outTime: null,
       status: "LATE",
-      markedBy: "teacher-demo-uid",
-      notes: "Manual record created before the Excel sync (must be preserved).",
-      createdAt: new Date(),
-      updatedAt: new Date(),
+      // Legacy manual marker so sync treats this emulator fixture as manual-owned.
+      source: "MANUAL",
     });
-
-  // Lean daily copy of the manual record (status-only mark: both times null).
-  await adminDb
-    .collection("students")
-    .doc(DEMO_STUDENT_A_KEY)
-    .collection("attendance")
-    .doc("2026-12-02")
-    .set({ inTime: null, outTime: null });
 
   console.log(
     `Seeded ${STUDENTS.length} students, sync device "${DEVICE_ID}" and 1 manual record.`,

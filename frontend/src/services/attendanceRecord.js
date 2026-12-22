@@ -109,11 +109,12 @@ export const attendanceStatusLabel = (status) => {
  */
 export const normalizeAttendanceRecord = (record = {}) => {
   const backendStatus = record.status ?? record.backendStatus ?? '';
-  const inTime = normalizeClockTime(record.checkInTime ?? record.inTime ?? null);
-  const outTime = normalizeClockTime(record.checkOutTime ?? record.outTime ?? null);
+  const inTime = normalizeClockTime(record.inTime ?? record.checkInTime ?? null);
+  const outTime = normalizeClockTime(record.outTime ?? record.checkOutTime ?? null);
   return {
     id: record.id || '',
-    studentUid: record.studentUid || '',
+    studentId: record.studentId || record.studentUid || '',
+    studentUid: record.studentId || record.studentUid || '',
     studentName: record.studentName || '',
     date: recordDate(record),
     status: attendanceStatusLabel(backendStatus),

@@ -1,3 +1,10 @@
+// RETIRED (Phase 8): legacy divergent backend script. It writes the legacy
+// `users` collection and must never run. Use
+// backend/server/scripts/bootstrap-principal.cjs (approved schema) instead.
+throw new Error(
+  "RETIRED: backend/functions/bootstrap-principal.cjs is disabled. " +
+  "Use backend/server/scripts/bootstrap-principal.cjs.",
+);
 
 const admin = require("firebase-admin");
 

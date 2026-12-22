@@ -1,7 +1,7 @@
 "use strict";
 
 /**
- * Unit tests for the teacher Login ID format TRADE@JOINING_YEAR.
+ * Unit tests for the teacher Login ID format {Trade}{DDMMYYYY}@LMIT.
  * resolveTeacherLoginId is pure; no Firestore/Auth calls are made.
  */
 
@@ -15,68 +15,68 @@ const assert = require("node:assert/strict");
 const { resolveTeacherLoginId } = require("../src/handlers");
 
 describe("resolveTeacherLoginId", () => {
-  it("builds TRADE@JOINING_YEAR from trade and joining year", () => {
+  it("builds {Trade}{DDMMYYYY}@LMIT from trade and joining date", () => {
     assert.deepEqual(
-      resolveTeacherLoginId({ tradeId: "ELECTRICAL", joiningYear: "2022" }),
-      { canonicalTradeId: "ELECTRICAL", joiningYear: 2022, loginId: "ELECTRICAL@2022" },
+      resolveTeacherLoginId({ tradeId: "ELECTRICAL", joiningDate: "2026-06-15" }),
+      {
+        canonicalTradeId: "ELECTRICAL",
+        joiningYear: 2026,
+        joiningDateCompact: "15062026",
+        loginId: "ELECTRICAL15062026@LMIT",
+      },
     );
     assert.equal(
-      resolveTeacherLoginId({ tradeId: " engineering ", joiningYear: 2000 }).loginId,
-      "ENGINEERING@2000",
+      resolveTeacherLoginId({ tradeId: " engineering ", joiningDate: "2000-01-05" }).loginId,
+      "ENGINEERING05012000@LMIT",
     );
     assert.equal(
-      resolveTeacherLoginId({ tradeId: "FITTER", joiningYear: "2024" }).loginId,
-      "FITTER@2024",
+      resolveTeacherLoginId({ tradeId: "FITTER", joiningDate: "2024-12-31" }).loginId,
+      "FITTER31122024@LMIT",
     );
   });
 
-  it("derives the joining year from joiningDate when no year is given", () => {
+  it("derives the joining year from joiningDate", () => {
     const result = resolveTeacherLoginId({
       tradeId: "ELECTRICAL",
       joiningDate: "2022-07-15",
     });
     assert.equal(result.joiningYear, 2022);
-    assert.equal(result.loginId, "ELECTRICAL@2022");
+    assert.equal(result.loginId, "ELECTRICAL15072022@LMIT");
   });
 
-  it("prefers the explicit joining year over joiningDate", () => {
-    const result = resolveTeacherLoginId({
-      tradeId: "ELECTRICAL",
-      joiningYear: "2020",
-      joiningDate: "2022-07-15",
-    });
-    assert.equal(result.loginId, "ELECTRICAL@2020");
-  });
-
-  it("rejects a trade without a joining year", () => {
+  it("rejects a trade without a valid joining date (year alone cannot form DDMMYYYY)", () => {
     assert.throws(
       () => resolveTeacherLoginId({ tradeId: "ELECTRICAL" }),
-      /Joining year is required/,
+      /Joining date is required/,
     );
     assert.throws(
       () => resolveTeacherLoginId({ tradeId: "ELECTRICAL", joiningDate: "15-07-2022" }),
-      /Joining year is required/,
+      /Joining date is required/,
+    );
+    assert.throws(
+      () => resolveTeacherLoginId({ tradeId: "ELECTRICAL", joiningYear: "2022" }),
+      /Joining date is required/,
     );
   });
 
-  it("rejects malformed joining years", () => {
+  it("rejects malformed joining years when supplied", () => {
     for (const joiningYear of ["22", "20222", "abcd", "1899", "2101"]) {
       assert.throws(
-        () => resolveTeacherLoginId({ tradeId: "ELECTRICAL", joiningYear }),
+        () => resolveTeacherLoginId({ tradeId: "ELECTRICAL", joiningYear, joiningDate: "2022-07-15" }),
         /4-digit year/,
         `joiningYear=${joiningYear}`,
       );
     }
   });
 
-  it("requires trade and year when credentials are supplied", () => {
+  it("requires trade and joining date when credentials are supplied", () => {
     assert.throws(
       () =>
         resolveTeacherLoginId({
           email: "electrical2022@lmit.edu",
           password: "teacher",
         }),
-      /Trade and joining year are required/,
+      /Trade and joining date are required/,
     );
     assert.throws(
       () =>
@@ -85,7 +85,7 @@ describe("resolveTeacherLoginId", () => {
           email: "electrical2022@lmit.edu",
           password: "teacher",
         }),
-      /Trade and joining year are required/,
+      /Trade and joining date are required/,
     );
   });
 
@@ -93,11 +93,13 @@ describe("resolveTeacherLoginId", () => {
     assert.deepEqual(resolveTeacherLoginId({}), {
       canonicalTradeId: "",
       joiningYear: null,
+      joiningDateCompact: null,
       loginId: null,
     });
     assert.deepEqual(resolveTeacherLoginId(null), {
       canonicalTradeId: "",
       joiningYear: null,
+      joiningDateCompact: null,
       loginId: null,
     });
   });

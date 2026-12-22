@@ -81,9 +81,9 @@ export const HolidaysPage = () => {
         date, one reason wins (Sunday, then bank holiday, then college holiday, then Saturday) — no
         duplicates are created.
         <br />
-        <strong>Note:</strong> Declarations made on this page are stored only in this browser (session-local) —
-        they are not shared institute holidays and do not reach other users&apos; calendars. Shared holiday
-        requests are submitted by teachers/students and decided by the Principal on the Requests page.
+        <strong>Note:</strong> Declarations made on this page are shared institute holidays stored in
+        Firestore and appear on every user&apos;s calendar. Holiday requests submitted by teachers/students
+        become shared holidays when the Principal approves them on the Requests page.
       </div>
 
       <div className="grid-2 holidays-grid">
@@ -135,7 +135,7 @@ export const HolidaysPage = () => {
             <div>
               {extraHolidays.map((h) => (
                 <div
-                  key={h.date}
+                  key={h.id || h.date}
                   style={{
                     display: 'flex',
                     justifyContent: 'space-between',

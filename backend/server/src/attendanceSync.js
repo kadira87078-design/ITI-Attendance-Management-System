@@ -96,13 +96,8 @@ function attendanceDocId(studentUid, date) {
   return `${studentUid}_${date}`;
 }
 
-// Lean daily-attendance copy required by the supervisor structure:
-// students/{studentDocId}/attendance/{YYYY-MM-DD} holding ONLY inTime /
-// outTime in 12-hour display form ("09:05 AM"); a missing time stays null
-// (never invented). The rich attendance_records document remains the
-// system of record during transition (status/punches/provenance), and
-// this mirror is written only when the legacy write syncs/updates -
-// manual conflicts and duplicates never overwrite it.
+// Approved schema: attendance_records/{studentAuthUid}_{YYYY-MM-DD} with
+// only studentId, date, inTime, outTime, status. No Students subcollection.
 function formatDisplayTime(value) {
   const normalized = normalizeTime(value);
   if (!normalized) return null;
@@ -114,15 +109,27 @@ function formatDisplayTime(value) {
   return `${String(hour12).padStart(2, "0")}:${String(mm).padStart(2, "0")} ${suffix}`;
 }
 
-function dailyAttendanceRef(db, studentDocId, date) {
-  return db.collection("students").doc(studentDocId).collection("attendance").doc(date);
+function studentAuthUid(doc) {
+  const d = (doc && typeof doc.data === "function" && doc.data()) || {};
+  return d.uid || (doc && doc.id) || "";
 }
-
-async function mirrorDailyAttendance(db, studentDocId, date, inTime, outTime) {
-  await dailyAttendanceRef(db, studentDocId, date).set({
-    inTime: formatDisplayTime(inTime),
-    outTime: formatDisplayTime(outTime),
-  });
+function toTimeValue(date, timeValue) {
+  const normalized = normalizeTime(typeof timeValue === "string" ? timeValue.trim() : timeValue);
+  if (!normalized || !date) return null;
+  const dt = new Date(`${date}T${normalized}`);
+  return Number.isNaN(dt.getTime()) ? null : dt;
+}
+function dailyAttendanceRef(db, studentDocId, date) {
+  return db.collection("attendance_records").doc(attendanceDocId(studentDocId, date));
+}
+async function mirrorDailyAttendance(db, studentAuthUidValue, date, inTime, outTime) {
+  // Back-compat shim: updates times on the approved attendance_records doc.
+  await dailyAttendanceRef(db, studentAuthUidValue, date).set({
+    studentId: studentAuthUidValue,
+    date,
+    inTime: toTimeValue(date, inTime),
+    outTime: toTimeValue(date, outTime),
+  }, { merge: true });
 }
 
 // Snapshot fields copied from the student document onto attendance records
@@ -452,7 +459,7 @@ async function authenticateSyncDevice(ctx, db, deps = {}, requiredPurpose = SYNC
 
 async function findStudents(db, field, value) {
   const snapshot = await db
-    .collection("students")
+    .collection("Students")
     .where(field, "==", value)
     .limit(2)
     .get();
@@ -534,14 +541,9 @@ function normalizeStoredPunches(existingData) {
     }
   }
   if (stored.size === 0) {
-    const inTime =
-      typeof existingData.checkInTime === "string"
-        ? normalizeTime(existingData.checkInTime.trim())
-        : null;
-    const outTime =
-      typeof existingData.checkOutTime === "string"
-        ? normalizeTime(existingData.checkOutTime.trim())
-        : null;
+    const pick = (v) => (typeof v === "string" ? normalizeTime(v.trim()) : v instanceof Date && !Number.isNaN(v.getTime()) ? normalizeTime(String(v.toTimeString()).slice(0,8)) : null);
+    const inTime = pick(existingData.inTime) || pick(existingData.checkInTime);
+    const outTime = pick(existingData.outTime) || pick(existingData.checkOutTime);
     if (inTime) stored.add(inTime);
     if (outTime && outTime !== inTime) stored.add(outTime);
   }
@@ -578,7 +580,8 @@ function directionsEqual(a, b) {
  * (Phase 3). Manual, RFID and other machine records are never modified.
  */
 function planExistingRecord(existingData, record) {
-  if (MANUAL_SOURCES.has(String(existingData.source || ""))) {
+  // Approved docs carry no `source`; only an explicit manual source conflicts.
+  if (existingData.source && MANUAL_SOURCES.has(String(existingData.source))) {
     return {
       kind: "manual_conflict",
       reason: "Existing manually marked attendance was preserved.",
@@ -587,7 +590,8 @@ function planExistingRecord(existingData, record) {
 
   const isExcelSync =
     existingData.source === "MACHINE" && existingData.ingestion === SYNC_PURPOSE;
-  if (!isExcelSync) {
+  const isApprovedDoc = !existingData.source && !existingData.ingestion;
+  if (!isExcelSync && !isApprovedDoc) {
     return {
       kind: "duplicate",
       reason: "Attendance already recorded by another source for this student, date and subject.",
@@ -599,25 +603,8 @@ function planExistingRecord(existingData, record) {
   const incomingSet = new Set(incoming);
 
   if (incoming.length <= current.length) {
-    // Phase 3: identical punches may still carry newly supplied explicit
-    // IN/OUT metadata. Update only that metadata; never downgrade punches.
-    const samePunches =
-      incoming.length === current.length &&
-      current.every((time) => incomingSet.has(time));
-    if (
-      samePunches &&
-      record.punchDirections &&
-      Object.keys(record.punchDirections).length > 0 &&
-      !directionsEqual(
-        normalizeStoredDirections(existingData),
-        record.punchDirections,
-      )
-    ) {
-      return {
-        kind: "updated",
-        reason: "Attendance updated with punch direction metadata.",
-      };
-    }
+    // Punch-direction metadata is not part of the approved schema and is
+    // never persisted; identical punches therefore always dedupe.
     return {
       kind: "duplicate",
       reason: "Attendance already recorded with the same or newer punches.",
@@ -691,22 +678,13 @@ async function processSyncBatch({ db, device, records, audit, now, newBatchId })
   async function persistPunchUpdate(attendanceRef, studentDoc, record, docId) {
     const timestamp = clock();
     try {
-      await attendanceRef.update({
-        ...studentSnapshotFields(studentDoc.data() || {}),
-        checkInTime: record.inTime,
-        checkOutTime: record.outTime,
-        punches: record.punches,
-        punchCount: record.punchCount,
-        ...(record.punchDirections
-          ? { punchDirections: record.punchDirections }
-          : {}),
+      await attendanceRef.set({
+        studentId: studentAuthUid(studentDoc),
+        date: record.date,
+        inTime: toTimeValue(record.date, record.inTime),
+        outTime: toTimeValue(record.date, record.outTime),
         status: record.status,
-        machineUserId: record.machineUserId,
-        deviceId: device.deviceId,
-        syncBatchId: batchId,
-        updatedAt: timestamp,
-      });
-      await mirrorDailyAttendance(db, studentDoc.id, record.date, record.inTime, record.outTime);
+      }, { merge: true });
     } catch {
       return "error";
     }
@@ -763,7 +741,7 @@ async function processSyncBatch({ db, device, records, audit, now, newBatchId })
 
     const studentDoc = resolved.doc;
     const student = studentDoc.data() || {};
-    if (student.status !== "ACTIVE") {
+    if (!(typeof student.isActive === "boolean" ? student.isActive : student.status === "ACTIVE")) {
       counts.inactiveStudents += 1;
       results.push(
         makeResult(index, record.rowId, "inactive_student", {
@@ -774,7 +752,8 @@ async function processSyncBatch({ db, device, records, audit, now, newBatchId })
       continue;
     }
 
-    const docId = attendanceDocId(studentDoc.id, record.date);
+    const authUid = studentAuthUid(studentDoc);
+    const docId = attendanceDocId(authUid, record.date);
 
     // De-duplicate inside the same request first.
     if (seenDocIds.has(docId)) {
@@ -812,16 +791,25 @@ async function processSyncBatch({ db, device, records, audit, now, newBatchId })
       // must hold historically too: plan against (and update in place) the
       // legacy document instead of creating a second daily record.
       try {
-        const legacySnap = await db
+        let legacySnap = await db
           .collection("attendance_records")
-          .where("studentUid", "==", studentDoc.id)
+          .where("studentId", "==", authUid)
           .where("date", "==", record.date)
           .limit(10)
           .get();
+        if (!legacySnap.docs || legacySnap.docs.length === 0) {
+          legacySnap = await db
+            .collection("attendance_records")
+            .where("studentUid", "==", studentDoc.id)
+            .where("date", "==", record.date)
+            .limit(10)
+            .get();
+        }
         const legacyDocs = [...((legacySnap && legacySnap.docs) || [])].sort((a, b) =>
           String(a.id).localeCompare(String(b.id)),
         );
         const preferred =
+          legacyDocs.find((doc) => doc.id === docId) ||
           legacyDocs.find((doc) => doc.id === `${studentDoc.id}_${record.date}_GENERAL`) ||
           legacyDocs[0];
         if (preferred) {
@@ -866,22 +854,7 @@ async function processSyncBatch({ db, device, records, audit, now, newBatchId })
         continue;
       }
 
-      if (plan.kind === "duplicate") {
-        // Self-heal the lean daily copy from the intact legacy sync record
-        // (e.g. a previous run created the legacy doc but its mirror failed).
-        // Manual conflicts are never reconciled over.
-        try {
-          await mirrorDailyAttendance(
-            db,
-            studentDoc.id,
-            record.date,
-            existingData.checkInTime,
-            existingData.checkOutTime
-          );
-        } catch {
-          // Best effort: the legacy record remains authoritative.
-        }
-      }
+      // Duplicates/manual conflicts never modify the existing record.
       if (plan.kind === "manual_conflict") counts.manualConflicts += 1;
       else counts.duplicates += 1;
       results.push(
@@ -894,40 +867,16 @@ async function processSyncBatch({ db, device, records, audit, now, newBatchId })
       continue;
     }
 
-    const timestamp = clock();
     const docData = {
-      studentUid: studentDoc.id,
-      ...studentSnapshotFields(student),
-      machineUserId: record.machineUserId,
+      studentId: authUid,
       date: record.date,
-      subjectId: record.subjectId,
+      inTime: toTimeValue(record.date, record.inTime),
+      outTime: toTimeValue(record.date, record.outTime),
       status: record.status,
-      markedBy: `device:${device.deviceId}`,
-      source: "MACHINE",
-      ingestion: SYNC_PURPOSE,
-      deviceId: device.deviceId,
-      syncBatchId: batchId,
-      checkInTime: record.inTime,
-      checkOutTime: record.outTime,
-      punches: record.punches,
-      punchCount: record.punchCount,
-      ...(record.punchDirections
-        ? { punchDirections: record.punchDirections }
-        : {}),
-      classGroupId:
-        student.classGroupId !== undefined && student.classGroupId !== null
-          ? student.classGroupId
-          : student.batchId !== undefined && student.batchId !== null
-            ? student.batchId
-            : null,
-      notes: null,
-      createdAt: timestamp,
-      updatedAt: timestamp,
     };
 
     try {
       await attendanceRef.create(docData);
-      await mirrorDailyAttendance(db, studentDoc.id, record.date, record.inTime, record.outTime);
     } catch (err) {
       if (err && (err.code === 6 || err.code === "already-exists" || err.code === "ALREADY_EXISTS" || /already exists/i.test(String(err.message || "")))) {
         // Lost a race with another sync/manual writer. Re-read to classify.
@@ -1112,7 +1061,7 @@ async function previewStudentMapping({ db, machineUserIds }) {
       studentUid: resolved.doc.id,
       field: resolved.field,
     };
-    if (student.status !== "ACTIVE") {
+    if (!(typeof student.isActive === "boolean" ? student.isActive : student.status === "ACTIVE")) {
       summary.inactive += 1;
       results.push({
         ...base,
@@ -1278,7 +1227,7 @@ function validateStudentMasterRow(row) {
 
 async function resolveStudentMasterRow(db, auth, value) {
   const rollSnap = await db
-    .collection("students")
+    .collection("Students")
     .where("rollNumber", "==", value.rollNumber)
     .limit(2)
     .get();
@@ -1298,7 +1247,7 @@ async function resolveStudentMasterRow(db, auth, value) {
 
   if (value.deviceUserId) {
     const devSnap = await db
-      .collection("students")
+      .collection("Students")
       .where("deviceUserId", "==", value.deviceUserId)
       .limit(2)
       .get();
@@ -1312,7 +1261,7 @@ async function resolveStudentMasterRow(db, auth, value) {
     }
   }
 
-  const tradeSnap = await db.collection("trades").doc(value.tradeId.toUpperCase()).get();
+  const tradeSnap = await db.collection("Trades").doc(value.tradeId.toUpperCase()).get();
   if (!tradeSnap.exists) {
     return { action: "invalid", reason: "Specified trade does not exist." };
   }
@@ -1328,7 +1277,7 @@ async function resolveStudentMasterRow(db, auth, value) {
 
   if (value.username) {
     const userSnap = await db
-      .collection("users")
+      .collection("Students")
       .where("username", "==", value.username)
       .limit(2)
       .get();
@@ -1555,7 +1504,7 @@ async function processStudentMasterRows({
 
     try {
       const timestamp = clock();
-      const studentRef = db.collection("students").doc(resolved.studentUid);
+      const studentRef = db.collection("Students").doc(resolved.studentUid);
       // Phase 2: phone changes through sync go through the same canonical
       // normalization + phone_index reservation as every other flow (no
       // more direct raw writes bypassing global uniqueness).
@@ -1579,6 +1528,7 @@ async function processStudentMasterRows({
           resolved.updates.phoneNormalized = digits;
         }
       }
+      if (resolved.updates.status !== undefined) resolved.updates.isActive = resolved.updates.status === "ACTIVE";
       try {
         await studentRef.update({ ...resolved.updates, updatedAt: timestamp });
       } catch (updateErr) {
@@ -1594,23 +1544,7 @@ async function processStudentMasterRows({
         throw updateErr;
       }
 
-      const userSyncFields = ["name", "username", "phone", "phoneNormalized", "address", "status"].filter(
-        (field) => field in resolved.updates,
-      );
-      if (userSyncFields.length > 0) {
-        try {
-          const userRef = db.collection("users").doc(resolved.studentUid);
-          const userSnap = await userRef.get();
-          if (userSnap.exists) {
-            const userUpdates = { updatedAt: timestamp };
-            for (const field of userSyncFields) userUpdates[field] = resolved.updates[field];
-            await userRef.update(userUpdates);
-          }
-        } catch {
-          // Student doc is authoritative; users mirror is best-effort here
-          // (provisioning/status handlers keep them consistent on create).
-        }
-      }
+      // Student doc (Students/{uid}) is authoritative and already updated above; no users mirror.
 
       if (resolved.updates.status !== undefined && auth && typeof auth.updateUser === "function") {
         try {
