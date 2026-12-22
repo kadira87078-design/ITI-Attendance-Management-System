@@ -198,4 +198,29 @@ describeE("trades firestore.rules (emulator)", () => {
       expect(res.status).toBe(403);
     }
   });
+
+  it("accepts legacy profile status 'ACTIVE' (no isActive) for role-active access", async () => {
+    // Regression: pre-Phase5 profile documents use status: "ACTIVE"
+    // instead of the isActive: true boolean. The rules profileActive()
+    // must accept the legacy format so such users are treated as ACTIVE.
+    const legacyEmail = `hybrid-trades-legacy-${RUN_ID}@test.local`;
+    const legacyPassword = "Passw0rd!123";
+    const legacyCreated = await adminAuth.createUser({
+      email: legacyEmail,
+      password: legacyPassword,
+      emailVerified: true,
+    });
+    await adminAuth.setCustomUserClaims(legacyCreated.uid, { role: "STUDENT" });
+    const legacyToken = await signIn(legacyEmail, legacyPassword);
+    await adminDb.collection("Students").doc(legacyCreated.uid).set({
+      uid: legacyCreated.uid,
+      email: legacyEmail,
+      name: "Legacy Rules Student",
+      status: "ACTIVE", // legacy format: no isActive field
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    const res = await fsCall("GET", "/trades", legacyToken);
+    expect(res.status).toBe(200);
+  });
 });

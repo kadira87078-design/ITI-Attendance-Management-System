@@ -2,11 +2,13 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     function isAuthenticated() { return request.auth != null; }
-    // Role from trusted custom claim; profile must exist AND isActive==true
-    // (map.get with default fails closed for legacy docs without the field).
+    // Role from trusted custom claim; profile must exist AND be active.
+    // Active is expressed either as isActive: true (new schema) or as
+    // status: "ACTIVE" (legacy pre-Phase5 format).
     function profileActive(collection) {
       return exists(/databases/$(database)/documents/$(collection)/$(request.auth.uid))
-        && get(/databases/$(database)/documents/$(collection)/$(request.auth.uid)).data.get('isActive', false) == true;
+        && (get(/databases/$(database)/documents/$(collection)/$(request.auth.uid)).data.get('isActive', false) == true
+          || get(/databases/$(database)/documents/$(collection)/$(request.auth.uid)).data.get('status', '') == 'ACTIVE');
     }
     function isAdmin() {
       return isAuthenticated() && request.auth.token.role == "ADMIN" && profileActive('admins');
