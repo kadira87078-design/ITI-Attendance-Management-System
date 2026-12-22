@@ -25,7 +25,7 @@
     "rules": "storage.rules"
   },
   "hosting": {
-    "public": "hosting-public",
+    "public": "../frontend/dist",
     "ignore": [
       "firebase.json",
       "**/.*",
