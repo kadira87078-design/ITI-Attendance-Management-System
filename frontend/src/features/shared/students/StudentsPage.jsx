@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, NavLink, useNavigate, useSearchParams } from 'react-router-dom';
 import { Plus, Trash2, Pencil, UserRoundCheck } from 'lucide-react';
 import { useAuth } from '../../../app/providers/AuthProvider';
 import { useHolidays } from '../../../contexts/HolidayContext';
@@ -598,6 +598,16 @@ export const StudentsPage = () => {
             <Button variant="primary" onClick={openCreate}>
               <Plus size={15} /> Add student
             </Button>
+          )}
+          {user?.role === 'admin' && (
+            <NavLink
+              className="btn"
+              to="/import-students"
+              title="Import Students from Excel or CSV"
+              style={{ whiteSpace: 'nowrap' }}
+            >
+              Import Students
+            </NavLink>
           )}
         </div>
       </div>

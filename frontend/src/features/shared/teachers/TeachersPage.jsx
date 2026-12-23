@@ -21,6 +21,7 @@ export const TeachersPage = () => {
   const [loadError, setLoadError] = useState('');
   const [notice, setNotice] = useState('');
   const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
   const [showForm, setShowForm] = useState(false);
   const [editingTeacher, setEditingTeacher] = useState(null);
   const [submitting, setSubmitting] = useState(false);
@@ -38,7 +39,7 @@ export const TeachersPage = () => {
     setLoadError('');
     try {
       const [teacherList, tradeList] = await Promise.all([
-        teacherService.getTeachers(),
+        teacherService.getTeachers(statusFilter || undefined),
         tradeService.getTrades()
       ]);
       setTeachers(teacherList);
@@ -48,7 +49,7 @@ export const TeachersPage = () => {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [statusFilter]);
 
   useEffect(() => {
     load();
@@ -216,6 +217,20 @@ export const TeachersPage = () => {
         <div className="f-item search">
           <label htmlFor="teacher-search">Search</label>
           <SearchBar value={search} onChange={setSearch} placeholder="Search by name, email or trade…" />
+        </div>
+        <div className="f-item">
+          <label htmlFor="teacher-status-filter">Account status</label>
+          <select
+            id="teacher-status-filter"
+            className="input"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+          >
+            <option value="">All statuses</option>
+            <option>Active</option>
+            <option>Inactive</option>
+            <option>Suspended</option>
+          </select>
         </div>
       </div>
 

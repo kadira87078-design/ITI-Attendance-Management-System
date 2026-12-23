@@ -4,6 +4,7 @@ export const ROUTES = {
   DASHBOARD: '/dashboard',
   STUDENTS: '/students',
   STUDENT_DETAIL: (id) => `/students/${id}`,
+  IMPORT_STUDENTS: '/import-students',
   TRADES: '/trades',
   TRADE_DETAIL: (code) => `/trades/${code}`,
   HOLIDAYS: '/holidays',

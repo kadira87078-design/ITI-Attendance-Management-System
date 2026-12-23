@@ -45,6 +45,16 @@ const {
 } = require("./scopes");
 const { findProfile, ALL_PROFILE_COLLECTIONS } = require("./collections");
 function statusFromProfile(data){ const d=data||{}; return typeof d.isActive==="boolean" ? (d.isActive?"ACTIVE":"INACTIVE") : (d.status||"INACTIVE"); }
+// Display/filter status for a profile document. New writes keep both `status`
+// and `isActive` in sync; legacy records may only carry `isActive` (or only
+// `status`). SUSPENDED is preserved even though its isActive is false.
+function profileStatusOf(data) {
+  const d = data || {};
+  if (d.status === "SUSPENDED") return "SUSPENDED";
+  if (typeof d.isActive === "boolean") return d.isActive ? "ACTIVE" : "INACTIVE";
+  if (isValidStatus(d.status)) return d.status;
+  return "";
+}
 function registryRef(loginId){ return loginId ? adminDb.collection("login_id_registry").doc(String(loginId)) : null; }
 async function findProfilesByField(field,value){
   const out=[];
@@ -891,7 +901,7 @@ async function applyAccountStatus(targetUid, status, options = {}) {
   const queueStatusUpdate = (ref, exists) => {
     if (!exists || updatedPaths.has(ref.path)) return;
     updatedPaths.add(ref.path);
-    batch.update(ref, { isActive: status === "ACTIVE", updatedAt: now });
+    batch.update(ref, { status, isActive: status === "ACTIVE", updatedAt: now });
   };
   if (foundProfile) queueStatusUpdate(foundProfile.ref, true);
   queueStatusUpdate(studentRef, studentDoc.exists);
@@ -1113,7 +1123,9 @@ async function provisionStudent(caller, row, options = {}) {
       phone: studentOptionalFields.phone || "",
       tradeId: canonicalTradeId,
       rollNumber: normalizedRollNumber,
+      status: userStatus,
       isActive: userStatus === "ACTIVE",
+      username: normalizedUsername,
       createdAt: now,
       updatedAt: now,
     });
@@ -1262,7 +1274,12 @@ async function provisionTeacher(caller, row, options = {}) {
   // Teacher Login ID is {Trade}{DDMMYYYY}@LMIT (e.g. ELECTRICAL15062026@LMIT).
   // It is mandatory now: accounts without one (legacy no-trade flow) could
   // never sign in by Login ID and blocked permanent deletion confirmation.
-  const { canonicalTradeId, joiningDateCompact, loginId: teacherLoginId } = resolveTeacherLoginId(row);
+  const {
+    canonicalTradeId,
+    joiningYear: resolvedTeacherJoiningYear,
+    joiningDateCompact,
+    loginId: teacherLoginId,
+  } = resolveTeacherLoginId(row);
   if (!teacherLoginId) {
     throw new HttpError(
       "invalid-argument",
@@ -1372,16 +1389,29 @@ async function provisionTeacher(caller, row, options = {}) {
     const now = new Date();
     const batch = adminDb.batch();
 
-    batch.create(adminDb.collection("Teachers").doc(teacherId), {
+    const teacherDoc = {
       name: normalizedName,
       loginId: teacherLoginId,
       email: normalizedEmail,
+      username: normalizedUsername,
       phone: teacherOptionalFields.phone || "",
       tradeId: canonicalTradeId || (tradeId ? trimString(tradeId) : ""),
+      status: userStatus,
       isActive: userStatus === "ACTIVE",
       createdAt: now,
       updatedAt: now,
-    });
+    };
+    if (teacherOptionalFields.phoneNormalized) {
+      teacherDoc.phoneNormalized = teacherOptionalFields.phoneNormalized;
+    }
+    if (teacherOptionalFields.joiningDate) {
+      teacherDoc.joiningDate = teacherOptionalFields.joiningDate;
+      teacherDoc.joiningYear =
+        resolvedTeacherJoiningYear || Number(teacherOptionalFields.joiningDate.slice(0, 4));
+    }
+    if (teacherOptionalFields.designation) teacherDoc.designation = teacherOptionalFields.designation;
+    if (teacherOptionalFields.address) teacherDoc.address = teacherOptionalFields.address;
+    batch.create(adminDb.collection("Teachers").doc(teacherId), teacherDoc);
     if (teacherLoginId) {
       batch.create(adminDb.collection("login_id_registry").doc(teacherLoginId), {
         role: "TEACHER",
@@ -2436,6 +2466,7 @@ async function provisionPrincipal(caller, row) {
       email: normalizedEmail,
       loginId: principalLoginId,
       phone: principalPhone,
+      status: userStatus,
       isActive: userStatus === "ACTIVE",
       mustChangePassword: true,
       createdAt: now,
@@ -3570,7 +3601,8 @@ async function assignRole(ctx) {
   if (previousRole !== role) {
     const d = foundProfile.data || {};
     const now = new Date();
-    const base = { name: d.name || targetAuthUser.displayName || "", loginId: d.loginId || null, email: d.email || targetAuthUser.email || "", phone: d.phone || "", isActive: statusFromProfile(d) === "ACTIVE", createdAt: d.createdAt || now, updatedAt: now };
+    const profileStatus = statusFromProfile(d);
+    const base = { name: d.name || targetAuthUser.displayName || "", loginId: d.loginId || null, email: d.email || targetAuthUser.email || "", phone: d.phone || "", status: profileStatus, isActive: profileStatus === "ACTIVE", createdAt: d.createdAt || now, updatedAt: now };
     if (role === "TEACHER" || role === "STUDENT") base.tradeId = d.tradeId || "";
     if (role === "STUDENT") base.rollNumber = d.rollNumber || "";
     if (role === "PRINCIPAL") base.mustChangePassword = true;
@@ -3683,7 +3715,7 @@ async function softDeleteStudent(ctx) {
 
   const now = new Date();
   const batch = adminDb.batch();
-  batch.update(studentRef, { isActive: false, updatedAt: now });
+  batch.update(studentRef, { status: "INACTIVE", isActive: false, updatedAt: now });
   await batch.commit();
 
   try {
@@ -3861,7 +3893,7 @@ async function softDeleteTeacher(ctx) {
 
   const now = new Date();
   const batch = adminDb.batch();
-  batch.update(teacherRef, { isActive: false, updatedAt: now });
+  batch.update(teacherRef, { status: "INACTIVE", isActive: false, updatedAt: now });
   await batch.commit();
 
   try {
@@ -4301,7 +4333,7 @@ function studentToRecord(id, data) {
     rollNumber: d.rollNumber || "",
     tradeId: d.tradeId || "",
     batchId: d.batchId || "",
-    status: d.status || "",
+    status: profileStatusOf(d),
     deviceUserId: d.deviceUserId || null,
   };
 }
@@ -4338,9 +4370,6 @@ async function listStudents(ctx) {
     }
     if (batchId) {
       query = query.where("batchId", "==", batchId);
-    }
-    if (status) {
-      query = query.where("status", "==", status);
     }
     const snapshot = await query.get();
     records = snapshot.docs.map((doc) => studentToRecord(doc.id, doc.data()));
@@ -4413,15 +4442,18 @@ function teacherToRecord(id, data) {
   return {
     uid: id,
     teacherId: d.teacherId || null,
-    joiningYear: d.joiningYear || null,
+    joiningYear: d.joiningYear || derivedYear,
+    joiningDate: d.joiningDate || "",
     loginId: d.loginId || derivedLoginId,
     name: d.name || "",
     email: d.email || "",
     username: d.username || "",
     phone: d.phone || "",
+    address: d.address || "",
+    designation: d.designation || "",
     tradeId: d.tradeId || "",
     batchId: d.batchId || "",
-    status: d.status || "",
+    status: profileStatusOf(d),
   };
 }
 
@@ -4436,11 +4468,7 @@ async function listTeachers(ctx) {
   let teachers;
 
   if (caller.role === "PRINCIPAL" || caller.role === "ADMIN") {
-    let query = adminDb.collection("Teachers");
-    if (status) {
-      query = query.where("status", "==", status);
-    }
-    const snapshot = await query.get();
+    const snapshot = await adminDb.collection("Teachers").get();
     teachers = snapshot.docs.map((doc) => teacherToRecord(doc.id, doc.data()));
   } else if (caller.role === "TEACHER") {
     const doc = await adminDb.collection("Teachers").doc(caller.uid).get();
@@ -6129,13 +6157,21 @@ async function updateStudent(ctx) {
   const updateData = { updatedAt: new Date() };
   const usersSync = {};
   if (tradeId !== undefined && isNonEmptyString(tradeId)) {
-    const tradeCheck = await adminDb.collection("Trades").doc(String(tradeId).trim().toUpperCase()).get();
-    if (!tradeCheck.exists) throw new HttpError("not-found", "Trade not found.");
-    // Phase 2.2 (B2): store the canonical trade document ID, not caller case.
-    updateData.tradeId = tradeCheck.id;
-    // Batch is no longer part of the student UI: changing the trade
-    // drops any legacy batch association.
-    if (batchId === undefined) updateData.batchId = "";
+    const requestedTradeId = String(tradeId).trim().toUpperCase();
+    const existingTradeId = String(existingStudent.tradeId || "").trim();
+    if (requestedTradeId === existingTradeId.toUpperCase()) {
+      // Unchanged trade: keep the stored value as-is. Legacy students may
+      // reference a trade document that no longer exists; editing another
+      // field (e.g. status) must not fail or drop unrelated associations.
+    } else {
+      const tradeCheck = await adminDb.collection("Trades").doc(requestedTradeId).get();
+      if (!tradeCheck.exists) throw new HttpError("not-found", "Trade not found.");
+      // Phase 2.2 (B2): store the canonical trade document ID, not caller case.
+      updateData.tradeId = tradeCheck.id;
+      // Batch is no longer part of the student UI: changing the trade
+      // drops any legacy batch association.
+      if (batchId === undefined) updateData.batchId = "";
+    }
   }
   if (batchId !== undefined && isNonEmptyString(batchId)) {
     const batchCheck = await adminDb.collection("batches").doc(String(batchId).trim()).get();
@@ -6325,7 +6361,7 @@ async function updateStudent(ctx) {
     batchId: updated.batchId ?? studentDoc.data()?.batchId ?? "",
     email: updated.email || "",
     loginId: updated.loginId || "",
-    status: updated.status,
+    status: profileStatusOf(updated),
     notice: "Student updated successfully.",
   };
 }
@@ -6657,10 +6693,14 @@ async function updateTeacher(ctx) {
 
   const updateData = { updatedAt: new Date() };
   if (tradeId !== undefined && isNonEmptyString(tradeId)) {
-    const tradeCheck = await adminDb.collection("Trades").doc(String(tradeId).trim().toUpperCase()).get();
-    if (!tradeCheck.exists) throw new HttpError("not-found", "Trade not found.");
-    // Phase 2.2 (B2): store the canonical trade document ID, not caller case.
-    updateData.tradeId = tradeCheck.id;
+    const requestedTradeId = String(tradeId).trim().toUpperCase();
+    const existingTradeId = String((teacherDoc.data() || {}).tradeId || "").trim();
+    if (requestedTradeId !== existingTradeId.toUpperCase()) {
+      const tradeCheck = await adminDb.collection("Trades").doc(requestedTradeId).get();
+      if (!tradeCheck.exists) throw new HttpError("not-found", "Trade not found.");
+      // Phase 2.2 (B2): store the canonical trade document ID, not caller case.
+      updateData.tradeId = tradeCheck.id;
+    }
   }
   if (batchId !== undefined && isNonEmptyString(batchId)) {
     const batchCheck = await adminDb.collection("batches").doc(String(batchId).trim()).get();
@@ -6681,6 +6721,7 @@ async function updateTeacher(ctx) {
   // without a Login ID (legacy accounts) are never renamed by an edit.
   const currentTeacher = teacherDoc.data() || {};
   let joiningYearUpdate = null;
+  let previousTeacherLoginId = null;
   if (joiningYearInput !== undefined && joiningYearInput !== null && String(joiningYearInput).trim() !== "") {
     joiningYearUpdate = Number(String(joiningYearInput).trim());
     if (!Number.isInteger(joiningYearUpdate) || joiningYearUpdate < 1900 || joiningYearUpdate > 2100) {
@@ -6721,6 +6762,7 @@ async function updateTeacher(ctx) {
       }
       updateData.loginId = nextLoginId;
       usersSync.loginId = nextLoginId;
+      previousTeacherLoginId = String(currentTeacher.loginId);
     }
   }
 
@@ -6750,6 +6792,19 @@ async function updateTeacher(ctx) {
     updateData[field] = value;
     if (field === "address") usersSync[field] = value;
   }
+  // Keep joiningYear consistent with the (new) Joining Date: the Login ID
+  // year and list/display year both derive from it.
+  if (updateData.joiningDate && /^\d{4}-\d{2}-\d{2}$/.test(updateData.joiningDate)) {
+    updateData.joiningYear = Number(updateData.joiningDate.slice(0, 4));
+  }
+  let teacherRegistrySync = null;
+  if (previousTeacherLoginId && updateData.loginId && previousTeacherLoginId.toUpperCase() !== String(updateData.loginId).toUpperCase()) {
+    const oldRegRef = registryRef(previousTeacherLoginId);
+    const oldRegSnap = oldRegRef ? await oldRegRef.get() : null;
+    if (oldRegSnap && oldRegSnap.exists && (oldRegSnap.data() || {}).accountUid === uid) {
+      teacherRegistrySync = { oldRef: oldRegRef, newLoginId: updateData.loginId };
+    }
+  }
   let reservedTeacherPhone = null;
   if (phone !== undefined) {
     const normalizedPhone = normalizePhoneNumber(phone);
@@ -6762,7 +6817,23 @@ async function updateTeacher(ctx) {
   }
 
   try {
-    await teacherRef.update({ ...updateData, ...usersSync });
+    const now = new Date();
+    const writeBatch = adminDb.batch();
+    writeBatch.update(teacherRef, { ...updateData, ...usersSync });
+    if (updateData.loginId) {
+      const newRegRef = registryRef(updateData.loginId);
+      if (newRegRef) {
+        writeBatch.set(
+          newRegRef,
+          { role: "TEACHER", accountUid: uid, createdAt: now, updatedAt: now },
+          { merge: true },
+        );
+      }
+    }
+    if (teacherRegistrySync) {
+      writeBatch.delete(teacherRegistrySync.oldRef);
+    }
+    await writeBatch.commit();
     if (pendingTeacherEmailChange) {
       try {
         await changeAuthEmail(uid, pendingTeacherEmailChange.newEmail);
@@ -6811,11 +6882,17 @@ async function updateTeacher(ctx) {
     uid,
     teacherId: updated.teacherId || null,
     joiningYear: updated.joiningYear || null,
+    joiningDate: updated.joiningDate || "",
     loginId: updated.loginId || null,
+    name: updated.name || "",
     email: updated.email || "",
+    username: updated.username || "",
+    phone: updated.phone || "",
+    address: updated.address || "",
+    designation: updated.designation || "",
     tradeId: updated.tradeId,
     batchId: updated.batchId,
-    status: updated.status,
+    status: profileStatusOf(updated),
     notice: "Teacher updated successfully.",
   };
 }

@@ -34,6 +34,8 @@ const {
   resolveUsername,
   updateStudent,
   updateTeacher,
+  listTeachers,
+  listStudents,
   updatePrincipal,
   permanentDeletePrincipal,
   planPrincipalPermanentDeletion,
@@ -1202,5 +1204,113 @@ describe("Task 6 listTrades / listTeacherAssignments", () => {
       () => listTeacherAssignments(makeCtx(teacherCaller, {})),
       (err) => err.code === "permission-denied",
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Joining Date persistence + Active/Inactive status consistency
+// ---------------------------------------------------------------------------
+describe("Teacher joining date and account status persistence", () => {
+  const admin = { uid: "admin-1", role: "ADMIN", status: "ACTIVE" };
+
+  it("updateTeacher persists joiningDate + derived joiningYear and returns them", async () => {
+    store.seed("Teachers", "teacher-1", {
+      uid: "teacher-1",
+      name: "Teacher One",
+      role: "TEACHER",
+      tradeId: "PP",
+      loginId: "PP23122023@LMIT",
+      joiningDate: "2023-12-23",
+      joiningYear: 2023,
+      status: "ACTIVE",
+      isActive: true,
+      phone: "9000000001",
+    });
+    store.seed("login_id_registry", "PP23122023@LMIT", {
+      role: "TEACHER",
+      accountUid: "teacher-1",
+      createdAt: new Date(),
+    });
+    const result = await updateTeacher(
+      makeCtx(admin, {
+        teacherUid: "teacher-1",
+        joiningDate: "2024-02-05",
+        status: "INACTIVE",
+        tradeId: "PP",
+      }),
+    );
+    const saved = store.read("Teachers", "teacher-1");
+    assert.equal(saved.joiningDate, "2024-02-05");
+    assert.equal(saved.joiningYear, 2024);
+    assert.equal(saved.status, "INACTIVE");
+    assert.equal(saved.isActive, false);
+    assert.equal(saved.loginId, "PP05022024@LMIT");
+    assert.equal(result.joiningDate, "2024-02-05");
+    assert.equal(result.joiningYear, 2024);
+    assert.equal(result.status, "INACTIVE");
+    assert.equal(store.read("login_id_registry", "PP23122023@LMIT"), undefined);
+    assert.equal(store.read("login_id_registry", "PP05022024@LMIT").accountUid, "teacher-1");
+  });
+
+  it("provisionTeacher stores joiningDate, joiningYear and status (not only isActive)", async () => {
+    store.seed("Trades", "ELEC", { code: "ELEC", name: "Electrician", status: "ACTIVE" });
+    const result = await provisionTeacher(
+      { uid: "admin-1", role: "ADMIN", status: "ACTIVE" },
+      {
+        name: "Joining Teacher",
+        tradeId: "ELEC",
+        joiningDate: "2021-07-09",
+        email: "joining.teacher@example.edu",
+        phone: "9812345690",
+      },
+      { requirePhone: true },
+    );
+    const profile = store.read("Teachers", result.uid);
+    assert.equal(profile.joiningDate, "2021-07-09");
+    assert.equal(profile.joiningYear, 2021);
+    assert.equal(profile.status, "ACTIVE");
+    assert.equal(profile.isActive, true);
+  });
+
+  it("provisionStudent stores status alongside isActive", async () => {
+    store.seed("Trades", "RACS", { code: "RACS", name: "Refrigeration", status: "ACTIVE" });
+    const result = await provisionStudent(
+      { uid: "admin-1", role: "ADMIN", status: "ACTIVE" },
+      {
+        name: "Status Student",
+        rollNumber: "7020",
+        tradeId: "RACS",
+        phone: "9812345691",
+        email: "status.student@example.edu",
+        status: "INACTIVE",
+      },
+      { checkTradeBatchExists: true, requirePhone: true, useProvidedCredentials: false },
+    );
+    const profile = store.read("Students", result.uid);
+    assert.equal(profile.status, "INACTIVE");
+    assert.equal(profile.isActive, false);
+  });
+
+  it("listTeachers/listStudents derive status from legacy isActive and honor the status filter", async () => {
+    store.seed("Teachers", "legacy-active", { name: "Legacy A", tradeId: "PP", isActive: true });
+    store.seed("Teachers", "legacy-inactive", { name: "Legacy I", tradeId: "PP", isActive: false });
+    const activeTeachers = await listTeachers(makeCtx(admin, { status: "ACTIVE" }));
+    assert.ok(activeTeachers.teachers.some((t) => t.uid === "legacy-active" && t.status === "ACTIVE"));
+    assert.ok(!activeTeachers.teachers.some((t) => t.uid === "legacy-inactive"));
+    const inactiveTeachers = await listTeachers(makeCtx(admin, { status: "INACTIVE" }));
+    assert.ok(inactiveTeachers.teachers.some((t) => t.uid === "legacy-inactive" && t.status === "INACTIVE"));
+    assert.ok(!inactiveTeachers.teachers.some((t) => t.uid === "legacy-active"));
+
+    store.seed("Students", "student-legacy-i", {
+      uid: "student-1",
+      name: "Legacy Student",
+      role: "STUDENT",
+      tradeId: "PP",
+      rollNumber: "881",
+      isActive: false,
+    });
+    const inactive = await listStudents(makeCtx(admin, { status: "INACTIVE", page: 1, pageSize: 50 }));
+    assert.ok(inactive.students.some((s) => s.studentDocId === "student-legacy-i" && s.status === "INACTIVE"));
+    assert.ok(!inactive.students.some((s) => s.status === "ACTIVE"));
   });
 });

@@ -7,6 +7,7 @@ import { ForgotPassword } from '../../features/auth/pages/ForgotPassword';
 import { DashboardPage } from '../../features/shared/dashboard/DashboardPage';
 import { StudentsPage } from '../../features/shared/students/StudentsPage';
 import { StudentDetailPage } from '../../features/shared/students/StudentDetailPage';
+import { ImportStudentsPage } from '../../features/shared/students/ImportStudentsPage';
 import { TradesPage } from '../../features/shared/trades/TradesPage';
 import { TradeDetailPage } from '../../features/shared/trades/TradeDetailPage';
 import { HolidaysPage } from '../../features/shared/holidays/HolidaysPage';
@@ -33,6 +34,7 @@ export const AppRouter = () => (
       <Route path="dashboard" element={<DashboardPage />} />
       <Route path="students" element={<StudentsPage />} />
       <Route path="students/:id" element={<StudentDetailPage />} />
+      <Route path="import-students" element={<RoleRoute roles={['admin']}><ImportStudentsPage /></RoleRoute>} />
       <Route path="trades" element={<TradesPage />} />
       <Route path="trades/:code" element={<TradeDetailPage />} />
       <Route path="holidays" element={<HolidaysPage />} />
