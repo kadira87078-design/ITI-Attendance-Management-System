@@ -405,8 +405,13 @@ python daily_attendance_sync.py --excel daily_attendance_exports\DailyAttendance
 sheets: `StudentProfile`, `AttendanceHistory` sorted by date, `Summary`),
 plus an `export_summary.xlsx` index. Re-exporting regenerates files from
 fresh Firestore data (no appended/duplicate rows) and never writes to
-Firestore. Attendance percentage = `(Present + 0.5 × Half Day) / Total
-Records × 100`; days with no record are not counted as absent.
+Firestore. Attendance percentage = `(Present + 0.5 × Half Day) / Applicable
+Working Days × 100` where Applicable Working Days are the elapsed scheduled
+working days in the record range (Sundays and 1st/3rd Saturdays excluded)
+minus applicable holidays (GLOBAL plus the student's TRADE holidays). Late is
+not credited as a present day, missing days stay in the denominator as zero
+present days (never ABSENT), and future days are not counted. `listHolidays`
+is read from the backend; exports never write to Firestore.
 
 ```powershell
 cd attendance-sync
@@ -744,11 +749,17 @@ python generate_attendance_reports.py --daily --date 2026-12-22 --dry-run
   `README`.
 - Individual workbook: `StudentProfile`, `AttendanceHistory`, `Summary`,
   `README` (historical snapshots preserved; inactive students included).
-- Attendance Percentage = `(Present + 0.5 × Half Day) / Total Records × 100`
-  over actual records only — missing days are never ABSENT and no
-  working-day calendar is assumed. `--dry-run` fetches and summarizes
-  without creating any files. Report generation performs zero Firestore
-  writes.
+- Attendance Percentage = `(Present + 0.5 × Half Day) / Applicable Working
+  Days × 100`, shared with the Admin/Teacher/Student dashboards and the
+  individual exports. Applicable Working Days are the elapsed scheduled
+  working days in the selected range (Sundays and 1st/3rd Saturdays excluded)
+  minus applicable holidays (GLOBAL for every trade, TRADE only when the
+  student's trade is listed). Late is not credited as present; missing days
+  are never ABSENT but stay in the denominator as zero present days; future
+  days and holidays outside the range are never counted; same-day duplicate
+  records are aggregated once; a zero denominator yields 0.0%. `--dry-run`
+  fetches and summarizes without creating any files. Report generation
+  performs zero Firestore writes.
 
 ---
 

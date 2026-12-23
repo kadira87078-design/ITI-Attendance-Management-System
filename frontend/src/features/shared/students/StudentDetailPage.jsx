@@ -96,6 +96,23 @@ export const StudentDetailPage = () => {
     [monthData]
   );
 
+  // Holiday display follows the viewed student's trade, not the viewer's:
+  // an Admin/Principal/Teacher must see a TRADE holiday only for students
+  // of that trade.
+  const studentTradeId = student?.tradeId || '';
+  const studentIsHoliday = useCallback(
+    (day) => isHoliday(day, studentTradeId),
+    [isHoliday, studentTradeId]
+  );
+  const studentHolidayInfo = useCallback(
+    (day) => holidayInfo(day, studentTradeId),
+    [holidayInfo, studentTradeId]
+  );
+  const studentHolidayTitle = useCallback(
+    (day) => holidayTitle(day, studentTradeId),
+    [holidayTitle, studentTradeId]
+  );
+
   if (loading && !student && !notFound) return <Loader label="Loading student…" />;
 
   if (notFound) {
@@ -368,8 +385,8 @@ export const StudentDetailPage = () => {
               onSelect={(d) => setSelected(d)}
               onMonthChange={setMonthRef}
               getDayClass={dayClass}
-              isHoliday={isHoliday}
-              holidayInfo={holidayInfo}
+              isHoliday={studentIsHoliday}
+              holidayInfo={studentHolidayInfo}
             />
           </div>
         </div>
@@ -384,12 +401,12 @@ export const StudentDetailPage = () => {
               <div>
                 <span style={{ color: 'var(--muted)', fontSize: 12.5 }}>Status</span>
                 <div style={{ marginTop: 4 }}>
-                  <StatusPill status={isHoliday(selected) ? 'Holiday' : dayRecord.status} />
+                  <StatusPill status={studentIsHoliday(selected) ? 'Holiday' : dayRecord.status} />
                 </div>
               </div>
-              {isHoliday(selected) ? (
+              {studentIsHoliday(selected) ? (
                 <p style={{ color: 'var(--muted)', margin: 0 }}>
-                  {holidayTitle(selected) || 'Holiday'} — no entry.
+                  {studentHolidayTitle(selected) || 'Holiday'} — no entry.
                 </p>
               ) : dayRecord.status === 'Absent' ? (
                 <p style={{ color: 'var(--muted)', margin: 0 }}>Marked absent for this day.</p>

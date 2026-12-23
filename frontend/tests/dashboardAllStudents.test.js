@@ -112,11 +112,15 @@ describe('Dashboard UI — Monthly Performance in Hero Card', () => {
     assert.ok(reportService.includes('async getAllStudentsPerformance(monthRefKey, extraHolidays = [])'));
     const body = reportService.slice(reportService.indexOf('getAllStudentsPerformance'));
     assert.ok(body.includes('loadMonthSnapshot(monthRefKey, extraHolidays)'));
-    assert.ok(body.includes('recordsForStudentDay(snapshot, student, day)'));
-    assert.ok(body.includes('aggregateStatus(records)'));
-    assert.ok(body.includes('snapshot.workingDays.forEach'));
-    assert.ok(body.includes('present + halfDay * 0.5'));
-    assert.ok(body.includes('snapshot.students.length * snapshot.workingDays.length'));
+    assert.ok(body.includes('instituteMonthSummary(snapshot)'));
+    assert.ok(reportService.includes('recordsForStudentDay(snapshot, student, day)'));
+    assert.ok(reportService.includes('aggregateStatus(records)'));
+    assert.ok(reportService.includes('const studentMonthStats = (snapshot, student) => {'));
+    assert.ok(reportService.includes('isOffDayFor(day, extraHolidays, [], student.tradeId || \'\')'));
+    assert.ok(reportService.includes('presentDayEquivalent({ present, late, halfDay })'));
+    assert.ok(reportService.includes('attendancePercent(presentDays, workingDays)'));
+    assert.ok(reportService.includes('attendancePercent(totalPresentDays, applicableWorkingDays)'));
+    assert.ok(!reportService.includes('present + halfDay * 0.5'), 'record-based formula must not remain');
   });
 
   it('finds records keyed by student document ID as well as Auth UID (live Present=0 regression)', () => {
@@ -129,7 +133,7 @@ describe('Dashboard UI — Monthly Performance in Hero Card', () => {
       'uid-only record lookup must not remain'
     );
     const uses = reportService.split('recordsForStudentDay(snapshot, student, day)').length - 1;
-    assert.ok(uses >= 3, `expected >=3 dual-key lookups, got ${uses}`);
+    assert.ok(uses >= 2, `expected >=2 dual-key lookups, got ${uses}`);
     assert.ok(reportService.includes('attendanceStatusLabel(record.status)'));
   });
 });

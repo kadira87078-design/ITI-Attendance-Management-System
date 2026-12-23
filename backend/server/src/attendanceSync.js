@@ -541,7 +541,27 @@ function normalizeStoredPunches(existingData) {
     }
   }
   if (stored.size === 0) {
-    const pick = (v) => (typeof v === "string" ? normalizeTime(v.trim()) : v instanceof Date && !Number.isNaN(v.getTime()) ? normalizeTime(String(v.toTimeString()).slice(0,8)) : null);
+    const clockTime = (value) => {
+      const d = value instanceof Date
+        ? value
+        : value && typeof value.toDate === "function"
+          ? value.toDate()
+          : value && typeof value.seconds === "number"
+            ? new Date(value.seconds * 1000)
+            : null;
+      if (!d || !(d instanceof Date) || Number.isNaN(d.getTime())) return null;
+      // Wall-clock time in the server's local zone, matching toTimeValue()
+      // which parses "YYYY-MM-DDTHH:MM" without a timezone suffix.
+      return normalizeTime(String(d.toTimeString()).slice(0, 8));
+    };
+    const pick = (v) => {
+      if (typeof v === "string") {
+        const raw = v.trim();
+        const iso = /T(\d{2}:\d{2}(?::\d{2})?)/.exec(raw);
+        return normalizeTime(iso ? iso[1] : raw);
+      }
+      return clockTime(v);
+    };
     const inTime = pick(existingData.inTime) || pick(existingData.checkInTime);
     const outTime = pick(existingData.outTime) || pick(existingData.checkOutTime);
     if (inTime) stored.add(inTime);

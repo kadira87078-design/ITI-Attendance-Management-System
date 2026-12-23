@@ -6,9 +6,15 @@ records (getAttendanceReportData / getStudentAttendanceHistory) through the
 backend with a signed-in user token, then writes Excel workbooks under
 attendance_reports/. Firestore is never modified.
 
-Attendance percentage (all report types, consistent with the individual
-export): (Present + 0.5 * Half Day) / Total Attendance Records * 100.
-Missing days (no record) are never counted as ABSENT.
+Attendance percentage (all report types, consistent with the dashboards and
+the individual export):
+    Attendance % = Present Days / Applicable Working Days * 100
+    Present Days = Present + 0.5 * Half Day
+    Applicable Working Days = Scheduled Working Days (elapsed in the selected
+    range; Sundays and 1st/3rd Saturdays excluded) - Applicable Holidays
+    (GLOBAL holidays plus TRADE holidays for the student's trade)
+Missing days (no record) are never counted as ABSENT, but elapsed working
+days remain in the denominator. Future days are never counted.
 
 Usage:
     python generate_attendance_reports.py --daily --date 2026-12-22
@@ -32,6 +38,13 @@ from openpyxl.utils import get_column_letter
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from export_student_excels import summarize_records  # noqa: E402
+from attendance_percentage import (  # noqa: E402
+    aggregate_status_by_date,
+    applicable_working_days,
+    attendance_percent,
+    normalize_holidays,
+    status_counts_from_days,
+)
 from generate_student_master import (  # noqa: E402
     ExportError,
     call_backend,
@@ -48,11 +61,11 @@ MISSING_HEADERS = ["Student UID", "Roll Number", "Student Name", "Trade", "Batch
 MONTHLY_STUDENT_HEADERS = [
     "Student UID", "Roll Number", "Student Name", "Trade", "Batch", "Status",
     "Total Attendance Records", "Present Days", "Absent Days", "Late Days",
-    "Half Days", "Other Days", "Attendance Percentage",
+    "Half Days", "Other Days", "Applicable Working Days", "Attendance Percentage",
 ]
 GROUP_HEADERS = [
     "Trade/Batch", "Total Students", "Students With Records", "Total Records",
-    "Present", "Absent", "Late", "Half Day", "Other", "Missing Records", "Attendance Percentage",
+    "Present", "Absent", "Late", "Half Day", "Other", "Applicable Working Days", "Attendance Percentage",
 ]
 KNOWN_STATUSES = ("PRESENT", "ABSENT", "LATE", "HALF_DAY")
 
@@ -99,20 +112,40 @@ def _is_active(student: dict) -> bool:
     return str(student.get("status") or "ACTIVE").upper() == "ACTIVE"
 
 
-def _weighted_percent(present: int, half: int, total: int) -> float:
-    return round(((present + half * 0.5) / total) * 100, 1) if total else 0.0
+def _weighted_percent(present: int, half: int, applicable_working_days_count: int) -> float:
+    """(Present + 0.5 * Half Day) / Applicable Working Days * 100."""
+    return attendance_percent(present, half, applicable_working_days_count)
 
 
 def _status_counts(records: list[dict]) -> dict[str, int]:
     counts: dict[str, int] = {}
     for record in records:
-        status = str(record.get("status") or "").upper()
+        status = str(record.get("status") or "").strip().upper()
         counts[status] = counts.get(status, 0) + 1
     return counts
 
 
-def _group_rows(students: list[dict], records_by_uid: dict[str, list[dict]], key_field: str):
-    """Trade/batch summary over the given roster (missing ≠ absent)."""
+def _fetch_holidays(call) -> list[dict]:
+    """Fetch institute-wide and trade-specific declared holidays."""
+    return normalize_holidays(call("listHolidays", {}))
+
+
+def _group_rows(
+    students: list[dict],
+    records_by_uid: dict[str, list[dict]],
+    key_field: str,
+    period_start: date,
+    period_end: date,
+    holidays=None,
+    today: date | None = None,
+):
+    """Trade/batch summary over the given roster (missing != absent).
+
+    Same-day duplicate records are aggregated once and the percentage uses
+    applicable working days per student's trade (GLOBAL + matching TRADE
+    holidays excluded).
+    """
+    holidays = normalize_holidays(holidays or [])
     groups: dict[str, dict] = {}
     for student in students:
         group_key = student.get(key_field) or "(none)"
@@ -120,14 +153,17 @@ def _group_rows(students: list[dict], records_by_uid: dict[str, list[dict]], key
             group_key,
             {
                 "label": group_key, "totalStudents": 0, "withRecords": 0,
-                "present": 0, "absent": 0, "late": 0, "halfDay": 0, "other": 0,
+                "records": 0, "present": 0, "absent": 0, "late": 0,
+                "halfDay": 0, "other": 0, "applicableWorkingDays": 0,
             },
         )
         group["totalStudents"] += 1
         student_records = records_by_uid.get(student.get("uid"), [])
+        group["records"] += len(student_records)
         if student_records:
             group["withRecords"] += 1
-        for status, count in _status_counts(student_records).items():
+        effective_counts = status_counts_from_days(aggregate_status_by_date(student_records))
+        for status, count in effective_counts.items():
             if status == "PRESENT":
                 group["present"] += count
             elif status == "ABSENT":
@@ -138,23 +174,29 @@ def _group_rows(students: list[dict], records_by_uid: dict[str, list[dict]], key
                 group["halfDay"] += count
             elif status:
                 group["other"] += count
+        group["applicableWorkingDays"] += applicable_working_days(
+            period_start,
+            period_end,
+            holidays,
+            student.get("tradeId") or "",
+            today=today,
+        )
     rows = []
     for label in sorted(groups):
         g = groups[label]
-        total_records = g["present"] + g["absent"] + g["late"] + g["halfDay"] + g["other"]
         rows.append(
             [
                 label,
                 g["totalStudents"],
                 g["withRecords"],
-                total_records,
+                g["records"],
                 g["present"],
                 g["absent"],
                 g["late"],
                 g["halfDay"],
                 g["other"],
-                g["totalStudents"] - g["withRecords"],
-                _weighted_percent(g["present"], g["halfDay"], total_records),
+                g["applicableWorkingDays"],
+                _weighted_percent(g["present"], g["halfDay"], g["applicableWorkingDays"]),
             ]
         )
     return rows
@@ -184,14 +226,62 @@ def _write_readme(workbook, lines: list[str]):
     return sheet
 
 
-def build_daily_workbook(roster, records, attendance_date: date, output: Path) -> dict:
+def build_daily_workbook(
+    roster,
+    records,
+    attendance_date: date,
+    output: Path,
+    *,
+    holidays=None,
+    today: date | None = None,
+) -> dict:
     """Daily report: records present that date + summary + missing list."""
+    holidays = normalize_holidays(holidays or [])
+    today = today or date.today()
     active = [s for s in roster if _is_active(s)]
+    active_uids = {s.get("uid") for s in active}
     by_uid = {s.get("uid"): s for s in roster}
     day_records = [r for r in records if _parse_date(r.get("date")) == attendance_date]
     day_records.sort(key=lambda r: (str(r.get("rollNumber") or by_uid.get(r.get("studentUid"), {}).get("rollNumber") or "")))
     recorded_uids = {r.get("studentUid") for r in day_records}
     counts = _status_counts(day_records)
+
+    # Applicable working student-days: each active student whose trade has a
+    # working day on this date contributes one day; GLOBAL and matching TRADE
+    # holidays (and automatic off days) exclude the student-day.
+    active_records_by_uid: dict[str, list[dict]] = {}
+    for record in day_records:
+        uid = record.get("studentUid")
+        if uid in active_uids:
+            active_records_by_uid.setdefault(uid, []).append(record)
+    applicable_student_days = 0
+    active_present = 0
+    active_half = 0
+    active_absent = 0
+    active_late = 0
+    for student in active:
+        working = applicable_working_days(
+            attendance_date,
+            attendance_date,
+            holidays,
+            student.get("tradeId") or "",
+            today=today,
+        )
+        if not working:
+            continue
+        applicable_student_days += working
+        status = aggregate_status_by_date(
+            active_records_by_uid.get(student.get("uid"), [])
+        ).get(attendance_date)
+        if status == "PRESENT":
+            active_present += 1
+        elif status == "HALF_DAY":
+            active_half += 1
+        elif status == "ABSENT":
+            active_absent += 1
+        elif status == "LATE":
+            active_late += 1
+    active_present_days = active_present + active_half * 0.5
 
     workbook = Workbook()
     sheet = workbook.active
@@ -225,10 +315,6 @@ def build_daily_workbook(roster, records, attendance_date: date, output: Path) -
     sheet.freeze_panes = "A2"
     sheet.auto_filter.ref = sheet.dimensions
 
-    records_by_uid: dict[str, list[dict]] = {}
-    for record in day_records:
-        records_by_uid.setdefault(record.get("studentUid"), []).append(record)
-
     summary_sheet = workbook.create_sheet("Summary")
     summary_sheet.append(["Metric", "Count / Value"])
     _style_header_row(summary_sheet)
@@ -246,11 +332,22 @@ def build_daily_workbook(roster, records, attendance_date: date, output: Path) -
         metrics.append((status.title(), counts[status]))
     if counts.get(""):
         metrics.append(("Status Unspecified", counts[""]))
-    metrics.append(("Missing Attendance Records", len(active) - len([u for u in recorded_uids if u in {s.get("uid") for s in active}])))
-    metrics.append((
-        "Attendance Percentage (of records)",
-        _weighted_percent(counts.get("PRESENT", 0), counts.get("HALF_DAY", 0), len(day_records)),
-    ))
+    metrics.extend(
+        [
+            (
+                "Missing Attendance Records",
+                len(active) - len([u for u in recorded_uids if u in active_uids]),
+            ),
+            ("Applicable Working Student-Days", applicable_student_days),
+            ("Present Days (active, weighted)", active_present_days),
+            ("Absent Days (active)", active_absent),
+            ("Late Days (active)", active_late),
+            (
+                "Attendance Percentage",
+                _weighted_percent(active_present, active_half, applicable_student_days),
+            ),
+        ]
+    )
     for label, value in metrics:
         summary_sheet.append([label, value])
         if label == "Date":
@@ -284,19 +381,30 @@ def build_daily_workbook(roster, records, attendance_date: date, output: Path) -
     missing.freeze_panes = "A2"
     missing.auto_filter.ref = missing.dimensions
 
-    _write_group_sheet(workbook, "TradeSummary", _group_rows(active, records_by_uid, "tradeId"))
-    _write_group_sheet(workbook, "BatchSummary", _group_rows(active, records_by_uid, "batchId"))
+    _write_group_sheet(
+        workbook,
+        "TradeSummary",
+        _group_rows(active, active_records_by_uid, "tradeId", attendance_date, attendance_date, holidays, today),
+    )
+    _write_group_sheet(
+        workbook,
+        "BatchSummary",
+        _group_rows(active, active_records_by_uid, "batchId", attendance_date, attendance_date, holidays, today),
+    )
     _write_readme(
         workbook,
         [
-            f"Daily Attendance Report — {attendance_date.isoformat()}",
+            f"Daily Attendance Report - {attendance_date.isoformat()}",
             "",
             "DailyAttendance lists only students who HAVE a record for this date.",
-            "MissingAttendance lists active students with no record that date — missing",
+            "MissingAttendance lists active students with no record that date - missing",
             "is NOT counted as ABSENT anywhere in this workbook.",
             "Statuses come directly from Firestore records (PRESENT/ABSENT/LATE/HALF_DAY).",
-            "Attendance Percentage = (Present + 0.5*Half Day) / Total Records * 100,",
-            "over records present that date only. Blank In/Out means no time was recorded.",
+            "Attendance Percentage = (Present + 0.5*Half Day) / Applicable Working",
+            "Student-Days * 100. Scheduled working days exclude Sundays, 1st/3rd",
+            "Saturdays, bank holidays and declared GLOBAL holidays plus TRADE holidays",
+            "for that student's trade; off days are excluded from the denominator.",
+            "Future dates are not counted. Blank In/Out means no time was recorded.",
             "Trade/Batch summaries cover ACTIVE students; records belonging to inactive",
             "students still appear in DailyAttendance detail for completeness.",
         ],
@@ -307,10 +415,27 @@ def build_daily_workbook(roster, records, attendance_date: date, output: Path) -
     return {"records": len(day_records), "missing": missing.max_row - 1, "counts": counts}
 
 
-def build_monthly_workbook(roster, records, year: int, month: int, output: Path) -> dict:
+def build_monthly_workbook(
+    roster,
+    records,
+    year: int,
+    month: int,
+    output: Path,
+    *,
+    holidays=None,
+    today: date | None = None,
+) -> dict:
+    holidays = normalize_holidays(holidays or [])
+    today = today or date.today()
     first = date(year, month, 1)
     last = date(year, month, calendar.monthrange(year, month)[1])
-    in_range = [r for r in records if (d := _parse_date(r.get("date"))) and first <= d <= last]
+    period_end = min(last, today)
+    in_range = []
+    if period_end >= first:
+        in_range = [
+            r for r in records
+            if (d := _parse_date(r.get("date"))) and first <= d <= period_end
+        ]
     by_uid: dict[str, list[dict]] = {}
     for record in in_range:
         by_uid.setdefault(record.get("studentUid"), []).append(record)
@@ -321,10 +446,34 @@ def build_monthly_workbook(roster, records, year: int, month: int, output: Path)
     sheet.title = "StudentWiseSummary"
     sheet.append(MONTHLY_STUDENT_HEADERS)
     _style_header_row(sheet)
+    total_applicable = 0
+    total_present = 0
+    total_half = 0
+    total_absent = 0
+    total_late = 0
+    total_other = 0
     for student in sorted(roster, key=lambda s: str(s.get("rollNumber") or "")):
         records_for = by_uid.get(student.get("uid"), [])
-        counts = _status_counts(records_for)
-        other = sum(v for k, v in counts.items() if k not in KNOWN_STATUSES and k != "")
+        raw_counts = _status_counts(records_for)
+        eff_counts = status_counts_from_days(aggregate_status_by_date(records_for))
+        other = sum(v for k, v in raw_counts.items() if k not in KNOWN_STATUSES and k)
+        applicable = applicable_working_days(
+            first,
+            last,
+            holidays,
+            student.get("tradeId") or "",
+            today=today,
+        )
+        present = eff_counts.get("PRESENT", 0)
+        half = eff_counts.get("HALF_DAY", 0)
+        absent = eff_counts.get("ABSENT", 0)
+        late = eff_counts.get("LATE", 0)
+        total_applicable += applicable
+        total_present += present
+        total_half += half
+        total_absent += absent
+        total_late += late
+        total_other += other
         row = sheet.max_row + 1
         sheet.append(
             [
@@ -335,18 +484,19 @@ def build_monthly_workbook(roster, records, year: int, month: int, output: Path)
                 student.get("batchId") or "",
                 student.get("status") or "",
                 len(records_for),
-                counts.get("PRESENT", 0),
-                counts.get("ABSENT", 0),
-                counts.get("LATE", 0),
-                counts.get("HALF_DAY", 0),
+                present,
+                absent,
+                late,
+                half,
                 other,
-                _weighted_percent(counts.get("PRESENT", 0), counts.get("HALF_DAY", 0), len(records_for)),
+                applicable,
+                _weighted_percent(present, half, applicable),
             ]
         )
         sheet.cell(row=row, column=1).number_format = "@"
         sheet.cell(row=row, column=2).number_format = "@"
-        sheet.cell(row=row, column=13).number_format = '0.0"%"'
-    for index, width in enumerate([26, 15, 24, 12, 14, 13, 20, 13, 13, 11, 11, 12, 20], start=1):
+        sheet.cell(row=row, column=14).number_format = '0.0"%"'
+    for index, width in enumerate([26, 15, 24, 12, 14, 13, 20, 13, 13, 11, 11, 12, 18, 20], start=1):
         sheet.column_dimensions[get_column_letter(index)].width = width
     sheet.freeze_panes = "A2"
     sheet.auto_filter.ref = sheet.dimensions
@@ -363,17 +513,22 @@ def build_monthly_workbook(roster, records, year: int, month: int, output: Path)
         ("Students With Records In Month", students_with),
         ("Students With No Records In Month", len(roster) - students_with),
         ("Total Attendance Records", len(in_range)),
-        ("Present Days", totals.get("PRESENT", 0)),
-        ("Absent Days", totals.get("ABSENT", 0)),
-        ("Late Days", totals.get("LATE", 0)),
-        ("Half Days", totals.get("HALF_DAY", 0)),
+        ("Present Days", total_present),
+        ("Absent Days", total_absent),
+        ("Late Days", total_late),
+        ("Half Days", total_half),
     ]
     for status in sorted(set(totals) - set(KNOWN_STATUSES) - {""}):
         summary_rows.append((f"{status.title()} Days", totals[status]))
-    summary_rows.append((
-        "Attendance Percentage (of records)",
-        _weighted_percent(totals.get("PRESENT", 0), totals.get("HALF_DAY", 0), len(in_range)),
-    ))
+    summary_rows.extend(
+        [
+            ("Applicable Working Days (all students)", total_applicable),
+            (
+                "Attendance Percentage",
+                _weighted_percent(total_present, total_half, total_applicable),
+            ),
+        ]
+    )
     for label, value in summary_rows:
         summary_sheet.append([label, value])
         if label.startswith("Attendance Percentage"):
@@ -383,20 +538,32 @@ def build_monthly_workbook(roster, records, year: int, month: int, output: Path)
     for row in summary_sheet.iter_rows(min_row=2, max_col=1):
         row[0].font = Font(bold=True)
 
-    _write_group_sheet(workbook, "TradeSummary", _group_rows(roster, by_uid, "tradeId"))
-    _write_group_sheet(workbook, "BatchSummary", _group_rows(roster, by_uid, "batchId"))
+    _write_group_sheet(
+        workbook,
+        "TradeSummary",
+        _group_rows(roster, by_uid, "tradeId", first, last, holidays, today),
+    )
+    _write_group_sheet(
+        workbook,
+        "BatchSummary",
+        _group_rows(roster, by_uid, "batchId", first, last, holidays, today),
+    )
     _write_readme(
         workbook,
         [
-            f"Monthly Attendance Report — {year:04d}-{month:02d}",
+            f"Monthly Attendance Report - {year:04d}-{month:02d}",
             "",
             "StudentWiseSummary includes every roster student, including those with",
-            "zero records this month (missing is NOT counted as ABSENT).",
-            "Attendance Percentage = (Present + 0.5*Half Day) / Total Records * 100",
-            "per student / group, over actual records in the month only. No working-day",
-            "calendar is assumed. Trade/Batch summaries group by the student's CURRENT",
-            "master trade/batch; per-record historical snapshots are in the individual",
-            "student reports. Inactive students are included with their history.",
+            "zero records this month (missing is NOT counted as ABSENT, but elapsed",
+            "applicable working days stay in the denominator).",
+            "Attendance Percentage = (Present + 0.5*Half Day) / Applicable Working",
+            "Days * 100 per student / group. Scheduled working days exclude Sundays,",
+            "1st/3rd Saturdays, bank holidays and declared GLOBAL holidays plus TRADE",
+            "holidays for that student's trade; holidays outside the selected range and",
+            "future days are not counted. Trade/Batch summaries group by the student's",
+            "CURRENT master trade/batch; per-record historical snapshots are in the",
+            "individual student reports. Inactive students are included with their",
+            "history.",
         ],
     )
 
@@ -405,8 +572,20 @@ def build_monthly_workbook(roster, records, year: int, month: int, output: Path)
     return {"records": len(in_range), "students": len(roster)}
 
 
-def build_individual_workbook(student, records, date_from, date_to, output: Path) -> dict:
+def build_individual_workbook(
+    student,
+    records,
+    date_from,
+    date_to,
+    output: Path,
+    *,
+    holidays=None,
+    today: date | None = None,
+) -> dict:
     """Individual report: profile + filtered/sorted history + summary + README."""
+    holidays = normalize_holidays(holidays or [])
+    today = today or date.today()
+
     def in_range(record):
         parsed = _parse_date(record.get("date"))
         if parsed is None:
@@ -478,7 +657,14 @@ def build_individual_workbook(student, records, date_from, date_to, output: Path
     _style_header_row(summary)
     range_label = f"{date_from.isoformat() if date_from else 'earliest'} to {date_to.isoformat() if date_to else 'latest'}"
     summary.append(["Selected Range", range_label])
-    for label, value in summarize_records(filtered):
+    for label, value in summarize_records(
+        filtered,
+        holidays=holidays,
+        trade_id=student.get("tradeId") or "",
+        date_from=date_from,
+        date_to=date_to,
+        today=today,
+    ):
         summary.append([label, value])
         if isinstance(value, date):
             summary.cell(row=summary.max_row, column=2).number_format = "yyyy-mm-dd"
@@ -499,8 +685,10 @@ def build_individual_workbook(student, records, date_from, date_to, output: Path
             "",
             "AttendanceHistory uses the historical snapshot stored on each attendance",
             "record (falling back to current master data). Blank In/Out means no time",
-            "was recorded. Attendance Percentage = (Present + 0.5*Half Day) / Total",
-            "Records * 100 over the selected range only; missing days are not ABSENT.",
+            "was recorded. Attendance Percentage = (Present + 0.5*Half Day) /",
+            "Applicable Working Days * 100 over the selected range; missing days are",
+            "not ABSENT but elapsed working days stay in the denominator. GLOBAL and",
+            "matching TRADE holidays are excluded; future days are not counted.",
             "Inactive students retain their full history in this report.",
         ],
     )
@@ -530,29 +718,68 @@ def _parse_iso_date(value: str, label: str) -> date:
         raise ExportError(f"Invalid {label} {value!r} (expected YYYY-MM-DD).") from None
 
 
-def generate_daily(call, roster, attendance_date: date, output_dir: Path, dry_run: bool) -> dict:
+def generate_daily(
+    call,
+    roster,
+    attendance_date: date,
+    output_dir: Path,
+    dry_run: bool,
+    *,
+    holidays=None,
+    today: date | None = None,
+) -> dict:
     records = _report_range_records(call, attendance_date, attendance_date)
     if dry_run:
         return {"records": len(records), "path": None}
+    if holidays is None:
+        holidays = _fetch_holidays(call)
     stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
     output = output_dir / f"DailyAttendanceReport_{attendance_date.isoformat()}_{stamp}.xlsx"
-    summary = build_daily_workbook(roster, records, attendance_date, output)
+    summary = build_daily_workbook(
+        roster, records, attendance_date, output, holidays=holidays, today=today
+    )
     return {"records": summary["records"], "path": output}
 
 
-def generate_monthly(call, roster, year: int, month: int, output_dir: Path, dry_run: bool) -> dict:
+def generate_monthly(
+    call,
+    roster,
+    year: int,
+    month: int,
+    output_dir: Path,
+    dry_run: bool,
+    *,
+    holidays=None,
+    today: date | None = None,
+) -> dict:
     first = date(year, month, 1)
     last = date(year, month, calendar.monthrange(year, month)[1])
     records = _report_range_records(call, first, last)
     if dry_run:
         return {"records": len(records), "path": None}
+    if holidays is None:
+        holidays = _fetch_holidays(call)
     stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
     output = output_dir / f"MonthlyAttendanceReport_{year:04d}-{month:02d}_{stamp}.xlsx"
-    summary = build_monthly_workbook(roster, records, year, month, output)
+    summary = build_monthly_workbook(
+        roster, records, year, month, output, holidays=holidays, today=today
+    )
     return {"records": summary["records"], "path": output}
 
 
-def generate_individual(call, roster, *, roll=None, uid=None, date_from=None, date_to=None, output_dir: Path, dry_run: bool) -> dict:
+def generate_individual(
+    call,
+    roster,
+    *,
+    roll=None,
+    uid=None,
+    date_from=None,
+    date_to=None,
+    output_dir: Path,
+    dry_run: bool,
+    holidays=None,
+    today: date | None = None,
+) -> dict:
     student = None
     if uid:
         student = next((s for s in roster if s.get("uid") == uid), None)
@@ -571,10 +798,14 @@ def generate_individual(call, roster, *, roll=None, uid=None, date_from=None, da
             and (date_to is None or _parse_date(r.get("date")) <= date_to)
         ]
         return {"records": len(filtered), "path": None, "student": student}
+    if holidays is None:
+        holidays = _fetch_holidays(call)
     stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
     safe_roll = "".join(c if c.isalnum() or c in "._-" else "_" for c in str(student.get("rollNumber") or "NA"))
     output = output_dir / f"IndividualStudentReport_{safe_roll}_{stamp}.xlsx"
-    result = build_individual_workbook(student, records, date_from, date_to, output)
+    result = build_individual_workbook(
+        student, records, date_from, date_to, output, holidays=holidays, today=today
+    )
     return {"records": result["records"], "path": output, "student": student}
 
 

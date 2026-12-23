@@ -39,6 +39,13 @@ from generate_student_master import (  # noqa: E402
     fetch_all_students,
     obtain_id_token,
 )
+from attendance_percentage import (  # noqa: E402
+    aggregate_status_by_date,
+    applicable_working_days,
+    attendance_percent,
+    date_bounds_from_records,
+    normalize_holidays,
+)
 from sync_attendance import BASE_DIR, load_dotenv  # noqa: E402
 
 PROFILE_FIELDS = [
@@ -130,42 +137,78 @@ def _parse_time_value(value):
     return None
 
 
-def summarize_records(records: list[dict]) -> list[tuple[str, object]]:
+def summarize_records(
+    records: list[dict],
+    *,
+    holidays=None,
+    trade_id: str = "",
+    date_from: date | None = None,
+    date_to: date | None = None,
+    today: date | None = None,
+    working_days: int | None = None,
+) -> list[tuple[str, object]]:
     """Summary metrics computed from the actual exported records.
 
-    Attendance Percentage = (Present + 0.5 * Half Day) / Total Records * 100.
-    Days with no record are not counted as ABSENT and are not in the
-    denominator. Unknown statuses are listed individually, never merged.
+    Attendance Percentage = Present Days / Applicable Working Days * 100,
+    where Present Days = Present + 0.5 * Half Day and Applicable Working Days
+    = scheduled working days in the selected range (Sundays and 1st/3rd
+    Saturdays excluded) minus applicable holidays (GLOBAL plus the student's
+    TRADE holidays). If no date range is explicit, the first/last record dates
+    bound the range; a student with no records and no range has 0 working days
+    and 0.0%. Days with no record are not counted as ABSENT, but elapsed
+    working days stay in the denominator. Same-day duplicate records are
+    aggregated once. Unknown statuses are listed individually, never merged.
     """
+    raw_counts: dict[str, int] = {}
+    for record in records or []:
+        status = str(record.get("status") or "").strip().upper()
+        raw_counts[status] = raw_counts.get(status, 0) + 1
+    status_by_date = aggregate_status_by_date(records)
     counts: dict[str, int] = {}
-    for record in records:
-        status = str(record.get("status") or "").upper()
+    for status in status_by_date.values():
         counts[status] = counts.get(status, 0) + 1
-    total = len(records)
     present = counts.get("PRESENT", 0)
     half = counts.get("HALF_DAY", 0)
-    percent = round(((present + half * 0.5) / total) * 100, 1) if total else 0.0
-    dates = sorted(
-        d for d in (_parse_date_value(r.get("date")) for r in records) if d is not None
-    )
+    if working_days is None:
+        min_date, max_date = date_bounds_from_records(records)
+        start = date_from or min_date
+        end = date_to or max_date
+        cutoff = today or date.today()
+        if start and not end:
+            end = cutoff
+        if end and not start:
+            start = end
+        working_days = applicable_working_days(
+            start, end, holidays, trade_id, today=cutoff
+        )
+    percent = attendance_percent(present, half, working_days)
+    dates = sorted(d for d in (k for k in status_by_date.keys()) if d is not None)
     rows: list[tuple[str, object]] = [
-        ("Total Attendance Days", total),
+        ("Total Attendance Days", len(records or [])),
+        ("Applicable Working Days", working_days),
         ("Present Days", present),
         ("Absent Days", counts.get("ABSENT", 0)),
         ("Late Days", counts.get("LATE", 0)),
         ("Half Days", half),
     ]
-    for status in sorted(set(counts) - set(KNOWN_STATUSES) - {""}):
-        rows.append((f"{status.title()} Days", counts[status]))
-    if counts.get(""):
-        rows.append(("Status Unspecified Days", counts[""]))
+    for status in sorted(set(raw_counts) - set(KNOWN_STATUSES) - {""}):
+        rows.append((f"{status.title()} Days", raw_counts[status]))
+    if raw_counts.get(""):
+        rows.append(("Status Unspecified Days", raw_counts[""]))
     rows.append(("Attendance Percentage", percent))
     rows.append(("First Attendance Date", dates[0] if dates else None))
     rows.append(("Last Attendance Date", dates[-1] if dates else None))
     return rows
 
 
-def build_student_workbook(student: dict, records: list[dict], output: Path) -> Path:
+def build_student_workbook(
+    student: dict,
+    records: list[dict],
+    output: Path,
+    *,
+    holidays=None,
+    today: date | None = None,
+) -> Path:
     """Writes one student's workbook. Records are sorted by date ascending;
     historical snapshot fields on each record win over master values."""
     workbook = Workbook()
@@ -222,7 +265,12 @@ def build_student_workbook(student: dict, records: list[dict], output: Path) -> 
     summary = workbook.create_sheet("Summary")
     summary.append(["Metric", "Count / Value"])
     _style_header_row(summary)
-    for label, value in summarize_records(records):
+    for label, value in summarize_records(
+        records,
+        holidays=holidays,
+        trade_id=student.get("tradeId") or "",
+        today=today,
+    ):
         summary.append([label, value])
         if isinstance(value, date):
             summary.cell(row=summary.max_row, column=2).number_format = "yyyy-mm-dd"
@@ -300,11 +348,17 @@ def execute_export(
     include_inactive=False,
     dry_run=False,
     with_phone=True,
+    holidays=None,
+    today: date | None = None,
 ) -> dict:
     students = fetch_all_students(call)
     wanted = select_students(students, roll=roll, uid=uid, include_inactive=include_inactive)
     if (roll or uid) and not wanted:
         raise ExportError(f"No student found for {'UID' if uid else 'roll number'} {uid or roll}.")
+    if holidays is None:
+        holidays = normalize_holidays(call("listHolidays", {}))
+    else:
+        holidays = normalize_holidays(holidays)
 
     summary_rows: list[dict] = []
     exported_records = 0
@@ -331,7 +385,13 @@ def execute_export(
                 exported_records += len(own_records)
                 continue
             file_name = student_filename(student)
-            build_student_workbook(student, own_records, output_dir / file_name)
+            build_student_workbook(
+                student,
+                own_records,
+                output_dir / file_name,
+                holidays=holidays,
+                today=today,
+            )
             summary_rows.append(
                 {**base, "recordCount": len(own_records), "result": "exported", "fileName": file_name, "errorReason": note}
             )

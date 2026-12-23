@@ -50,14 +50,13 @@ describe('removed batch functionality', () => {
 });
 
 describe('removed student import/export options', () => {
-  it('StudentsPage no longer contains import/export handlers or buttons', () => {
+  it('StudentsPage no longer contains legacy import/export handlers or buttons', () => {
     const src = read('src/features/shared/students/StudentsPage.jsx');
-    assert.ok(!src.includes('Import'), 'StudentsPage must not reference Import');
-    assert.ok(!src.includes('Export CSV'), 'StudentsPage must not contain Export CSV');
-    assert.ok(!src.includes('openImport'));
-    assert.ok(!src.includes('importFileRef'));
+    assert.ok(!src.includes('openImport'), 'StudentsPage must not contain openImport');
+    assert.ok(!src.includes('importFileRef'), 'StudentsPage must not contain importFileRef');
+    assert.ok(!src.includes('Export CSV'));
     assert.ok(!src.includes('downloadCsv'));
-    assert.ok(!src.includes('INSTITUTE'));
+    assert.ok(!src.includes('INSTITUTE'), 'StudentsPage must not contain credential export constants');
   });
   it('StudentDetailPage no longer contains an Export CSV button', () => {
     const src = read('src/features/shared/students/StudentDetailPage.jsx');

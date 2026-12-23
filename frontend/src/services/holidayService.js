@@ -23,11 +23,16 @@ export const seedExtraHolidays = () => {
 export const loadExtraHolidays = () => {
   try {
     const raw = sessionStorage.getItem(KEY);
-    if (raw) return JSON.parse(raw);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+    }
   } catch {
     /* fall through */
   }
-  return seedExtraHolidays();
+  // Firestore (via listHolidays) is authoritative; never invent holidays
+  // when the cache is empty.
+  return [];
 };
 
 export const saveExtraHolidays = (list) => {
@@ -188,7 +193,14 @@ export const holidayService = {
         description: h.description || '', scope: h.scope || 'GLOBAL', tradeIds: h.tradeIds || [],
       })).filter((h) => h.date);
       list.sort((a, b) => a.date.localeCompare(b.date));
-      saveExtraHolidays(list.map(({ date, title }) => ({ date, title })));
+      saveExtraHolidays(
+        list.map(({ date, title, scope, tradeIds }) => ({
+          date,
+          title,
+          scope: scope || 'GLOBAL',
+          tradeIds: Array.isArray(tradeIds) ? tradeIds : []
+        }))
+      );
       return list;
     } catch {
       try {
@@ -208,16 +220,22 @@ export const holidayService = {
   async addHoliday(date, title = 'College holiday', scope = 'GLOBAL', tradeIds = []) {
     const { callFunction } = await import('./api.js');
     await callFunction('createHoliday', {
-      name: title, date, description: title, scope, tradeIds,
+      name: title,
+      date,
+      description: title,
+      scope: String(scope || 'GLOBAL').toUpperCase(),
+      tradeIds: (tradeIds || []).map((t) => String(t || '').trim().toUpperCase()).filter(Boolean),
     });
     return this.getExtraHolidays();
   },
-  async removeHoliday(date) {
+  async removeHoliday(date, holidayId = null) {
     const { callFunction } = await import('./api.js');
     const current = await this.getExtraHolidays();
-    const targets = current.filter((h) => h.date === date && h.id);
+    const targets = holidayId
+      ? current.filter((h) => h.id === holidayId)
+      : current.filter((h) => h.date === date && h.id);
     await Promise.all(targets.map((h) => callFunction('deleteHoliday', { holidayId: h.id })));
-    if (!targets.length) {
+    if (!targets.length && !holidayId) {
       saveExtraHolidays(loadExtraHolidays().filter((h) => h.date !== date));
     }
     return this.getExtraHolidays();

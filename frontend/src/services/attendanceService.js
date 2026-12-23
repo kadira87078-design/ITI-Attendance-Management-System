@@ -10,25 +10,34 @@ import { getSessionRole, getSessionUid } from '../firebase/session';
 import { normalizeAttendanceRecord, summarizeDayTimes } from './attendanceRecord';
 import {
   addDays,
-  classifyDayOff,
-  eachDayOfMonth,
   monthKey,
   todayKey
 } from '../utils/dateUtils';
+import {
+  STATUS_PRIORITY,
+  applicableHolidaysFor,
+  attendancePercent,
+  elapsedMonthDays,
+  isOffDayFor,
+  presentDayEquivalent
+} from '../utils/attendanceMath';
 import { callFunction, fromAttendanceStatus, normalizeError } from './api';
 import { studentService } from './studentService';
 
-export const isExtraHoliday = (key, extraHolidays = []) =>
-  extraHolidays.some((h) => (typeof h === 'string' ? h : h.date) === key);
+// Manual holiday entries are `{date, scope, tradeIds}` objects (or legacy
+// date strings). TRADE holidays apply only to students of the listed trade;
+// GLOBAL holidays apply to everyone.
+export const isExtraHoliday = (key, extraHolidays = [], tradeId = '') =>
+  applicableHolidaysFor(extraHolidays, tradeId).some((h) =>
+    typeof h === 'string' ? h === key : h.date === key
+  );
 
 // Sundays, bank holidays, manual college holidays and 1st/3rd Saturdays
 // are all off days, via the shared classifyDayOff priority rules. Callers
-// may pass the merged manual+bank list (HolidayContext.allHolidays) as
-// extraHolidays, or pass bankHolidays separately.
-export const isOffDay = (key, extraHolidays = [], bankHolidays = []) =>
-  classifyDayOff(key, { collegeHolidays: extraHolidays, bankHolidays }).isOff;
-
-const STATUS_PRIORITY = { Present: 3, Late: 2, Absent: 1 };
+// pass the merged manual+bank list (HolidayContext.allHolidays) preserving
+// scope/tradeIds; TRADE holidays only apply to students of that trade.
+export const isOffDay = (key, extraHolidays = [], bankHolidays = [], tradeId = '') =>
+  isOffDayFor(key, extraHolidays, bankHolidays, tradeId);
 
 const aggregateRecords = (records) => {
   if (!records.length) return null;
@@ -319,7 +328,8 @@ export const attendanceService = {
         return [];
       }
       const records = await fetchStudentDateRecords(student.id, key, uid);
-      const status = aggregateRecords(records) || (isOffDay(key, extraHolidays) ? 'Holiday' : null);
+      const off = isOffDay(key, extraHolidays, [], student.tradeId || '');
+      const status = off ? 'Holiday' : aggregateRecords(records);
       return [rowFor(student, key, status, records)];
     }
 
@@ -335,16 +345,16 @@ export const attendanceService = {
         (student.id ? byStudent.get(student.id) : undefined) ||
         byStudent.get(student.uid) ||
         [];
-      const status =
-        aggregateRecords(dayRecords) ||
-        (isOffDay(key, extraHolidays) ? 'Holiday' : null);
+      const off = isOffDay(key, extraHolidays, [], student.tradeId || '');
+      const status = off ? 'Holiday' : aggregateRecords(dayRecords);
       return rowFor(student, key, status, dayRecords);
     });
   },
 
   async getStudentDay(student, key, extraHolidays = []) {
     const records = await fetchStudentDateRecords(student.id, key, student.uid);
-    const status = aggregateRecords(records) || (isOffDay(key, extraHolidays) ? 'Holiday' : null);
+    const off = isOffDay(key, extraHolidays, [], student.tradeId || '');
+    const status = off ? 'Holiday' : aggregateRecords(records);
     const times = summarizeDayTimes(records);
     return {
       studentId: student.id,
@@ -363,6 +373,7 @@ export const attendanceService = {
   async getStudentMonth(student, monthRefKey, extraHolidays = []) {
     const currentMonth = monthKey(monthRefKey);
     const today = todayKey();
+    const tradeId = student.tradeId || '';
     const records = (await fetchStudentRecords(student.id, student.uid)).filter(
       (record) => record.date.slice(0, 7) === currentMonth
     );
@@ -373,17 +384,17 @@ export const attendanceService = {
       byDate.get(record.date).push(record);
     });
 
-    const days = eachDayOfMonth(monthRefKey)
-      .filter((day) => currentMonth < monthKey(today) || day <= today)
-      .map((day) => {
+    const days = elapsedMonthDays(monthRefKey, today).map((day) => {
         const dayRecords = byDate.get(day) || [];
-        const status =
-          aggregateRecords(dayRecords) ||
-          (isOffDay(day, extraHolidays) ? 'Holiday' : 'No record');
+        const off = isOffDay(day, extraHolidays, [], tradeId);
+        // Off days are non-working regardless of stray records; only
+        // applicable working days contribute to attendance counts.
+        const status = off ? 'Holiday' : (aggregateRecords(dayRecords) || 'No record');
         const times = summarizeDayTimes(dayRecords);
         return {
           date: day,
           status,
+          off,
           inTime: times.inTime,
           outTime: times.outTime,
           inLabel: times.inLabel,
@@ -399,18 +410,20 @@ export const attendanceService = {
     let holiday = 0;
     let recordedDays = 0;
     days.forEach((day) => {
+      if (day.off) {
+        holiday += 1;
+        return;
+      }
       if (day.recorded) recordedDays += 1;
       if (day.status === 'Present') present += 1;
       else if (day.status === 'Absent') absent += 1;
       else if (day.status === 'Late') late += 1;
       else if (day.status === 'Half Day') halfDay += 1;
-      else if (day.status === 'Holiday') holiday += 1;
     });
 
-    const workingDays = days.filter((day) => !isOffDay(day.date, extraHolidays)).length;
-    // HALF_DAY counts as half a present day in the percentage.
-    const percent =
-      workingDays === 0 ? 0 : Math.round(((present + halfDay * 0.5) / workingDays) * 1000) / 10;
+    const workingDays = days.filter((day) => !day.off).length;
+    const presentDays = presentDayEquivalent({ present, late, halfDay });
+    const percent = attendancePercent(presentDays, workingDays);
 
     return {
       days,
@@ -422,6 +435,7 @@ export const attendanceService = {
       holiday,
       recordedDays,
       workingDays,
+      presentDays,
       totalDays: days.length,
       percent
     };
@@ -435,16 +449,21 @@ export const attendanceService = {
     const late = rows.filter((row) => row.status === 'Late').length;
     const halfDay = rows.filter((row) => row.status === 'Half Day').length;
     const holiday = rows.filter((row) => row.status === 'Holiday').length;
-    const percent =
-      total === 0 ? 0 : Math.round(((present + halfDay * 0.5) / total) * 1000) / 10;
+    // Students on a holiday for their trade have no applicable working day
+    // on this date and are excluded from the denominator.
+    const applicable = Math.max(0, total - holiday);
+    const presentDays = presentDayEquivalent({ present, late, halfDay });
+    const percent = attendancePercent(presentDays, applicable);
     return {
       total,
+      applicable,
       present,
       absent,
       late,
       halfDay,
       leave: 0,
       holiday,
+      presentDays,
       percent,
       hasRecords: present + absent + late + halfDay > 0
     };

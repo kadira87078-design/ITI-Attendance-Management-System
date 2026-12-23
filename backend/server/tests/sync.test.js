@@ -533,6 +533,40 @@ describe("syncAttendance handler", () => {
     assert.equal(db.read("attendance_records", docId).status, "PRESENT");
   });
 
+  it("dedupes approved-schema records with Firestore Timestamp in/out times", async () => {
+    const docId = attendanceDocId(STUDENT_A, "2026-12-01", null);
+    const inDate = new Date(2026, 11, 1, 9, 2, 0);
+    const outDate = new Date(2026, 11, 1, 16, 45, 0);
+    // Admin SDK reads Firestore timestamps as objects exposing seconds and
+    // toDate(); persistence stores inTime/outTime as timestamps (no punches).
+    db.seed("attendance_records", docId, {
+      studentId: STUDENT_A,
+      date: "2026-12-01",
+      status: "PRESENT",
+      inTime: { seconds: Math.floor(inDate.getTime() / 1000), nanoseconds: 0 },
+      outTime: { seconds: Math.floor(outDate.getTime() / 1000), nanoseconds: 0 },
+    });
+
+    const same = await run(handler, [validRow()]);
+    assert.equal(same.duplicates, 1);
+    assert.equal(same.updated, 0);
+    assert.equal(same.results[0].status, "duplicate");
+    assert.equal(audits.length, 0);
+
+    const superset = await run(handler, [
+      validRow({
+        rowId: "row-2",
+        inTime: "09:02",
+        outTime: "17:30",
+        punches: ["09:02", "16:45", "17:30"],
+      }),
+    ]);
+    assert.equal(superset.updated, 1);
+    assert.equal(superset.duplicates, 0);
+    assert.equal(superset.results[0].status, "updated");
+    assert.equal(localHMS(db.read("attendance_records", docId).outTime), "17:30:00");
+  });
+
   it("preserves manually marked attendance and never overwrites it", async () => {
     const docId = attendanceDocId(STUDENT_A, "2026-12-01", null);
     db.seed("attendance_records", docId, {

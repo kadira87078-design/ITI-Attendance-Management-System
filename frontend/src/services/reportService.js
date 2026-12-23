@@ -1,10 +1,19 @@
-import { attendanceService, isOffDay } from './attendanceService';
+import { attendanceService } from './attendanceService';
 import { studentService } from './studentService';
 import { tradeService } from './tradeService';
-import { eachDayOfMonth, monthKey, parseKey, todayKey } from '../utils/dateUtils';
+import { monthKey, parseKey, todayKey } from '../utils/dateUtils';
 import { attendanceStatusLabel } from './attendanceRecord';
+import {
+  STATUS_PRIORITY,
+  attendancePercent,
+  elapsedMonthDays,
+  holidayScopeOf,
+  holidayTradeIds,
+  isOffDayFor,
+  presentDayEquivalent,
+  round1
+} from '../utils/attendanceMath';
 
-const round1 = (n) => Math.round(n * 10) / 10;
 const CACHE_TTL_MS = 5000;
 const cache = new Map();
 
@@ -19,28 +28,29 @@ const cached = (key, loader) => {
 
 export const invalidateReportCache = () => cache.clear();
 
-const STATUS_WEIGHT = { Present: 3, Late: 2, Absent: 1 };
-
 const aggregateStatus = (records) => {
   let best = null;
-  records.forEach((record) => {
+  (records || []).forEach((record) => {
+    // `attendanceStatusLabel` maps PRESENT/ABSENT/LATE/HALF_DAY to the
+    // display labels used everywhere in the aggregation.
     const status = attendanceStatusLabel(record.status);
-    if (!best || (STATUS_WEIGHT[status] || 0) > (STATUS_WEIGHT[best] || 0)) {
+    if (!best || (STATUS_PRIORITY[status] || 0) > (STATUS_PRIORITY[best] || 0)) {
       best = status;
     }
   });
   return best;
 };
 
-const elapsedDays = (monthRefKey, today) => {
-  const mk = monthKey(monthRefKey);
-  return eachDayOfMonth(monthRefKey).filter((day) => mk < monthKey(today) || day <= today);
-};
+const normalizedTrade = (tradeId) => String(tradeId || '').trim().toUpperCase();
 
 const holidayKey = (extraHolidays = []) =>
-  extraHolidays
-    .map((h) => (typeof h === 'string' ? h : h.date))
-    .filter(Boolean)
+  (extraHolidays || [])
+    .map((h) => {
+      if (typeof h === 'string') return `${h}:GLOBAL:`;
+      const scope = holidayScopeOf(h);
+      const ids = holidayTradeIds(h).sort().join('+');
+      return `${h.date || ''}:${scope}:${ids}`;
+    })
     .sort()
     .join(',');
 
@@ -49,11 +59,11 @@ const loadMonthSnapshot = (monthRefKey, extraHolidays = []) => {
   const key = `month:${mk}:${holidayKey(extraHolidays)}`;
   return cached(key, async () => {
     const today = todayKey();
-    const days = elapsedDays(monthRefKey, today);
-    const monthEnd = new Date(parseKey(`${mk}-01`).getFullYear(), parseKey(`${mk}-01`).getMonth() + 1, 0)
-      .getDate();
+    const days = elapsedMonthDays(monthRefKey, today);
     const rangeStart = `${mk}-01`;
-    const rangeEnd = `${mk}-${String(monthEnd).padStart(2, '0')}`;
+    const [year, month] = mk.split('-').map(Number);
+    const lastDay = new Date(year, month, 0).getDate();
+    const rangeEnd = `${mk}-${String(lastDay).padStart(2, '0')}`;
 
     const [students, trades, records] = await Promise.all([
       studentService.getStudents(),
@@ -69,18 +79,29 @@ const loadMonthSnapshot = (monthRefKey, extraHolidays = []) => {
       recordsByStudentDate.get(keyForRecord).push(record);
     });
 
-    const offDaySet = new Set(days.filter((day) => isOffDay(day, extraHolidays)));
-    const workingDays = days.filter((day) => !offDaySet.has(day));
+    // Off days are scoped per student trade: GLOBAL holidays, Sundays,
+    // bank holidays and 1st/3rd Saturdays apply to everyone, while TRADE
+    // holidays apply only to students of the listed trades.
+    const offDaysByTrade = new Map();
+    students.forEach((student) => {
+      const tradeKey = normalizedTrade(student.tradeId);
+      if (!offDaysByTrade.has(tradeKey)) {
+        offDaysByTrade.set(
+          tradeKey,
+          new Set(days.filter((day) => isOffDayFor(day, extraHolidays, [], student.tradeId || '')))
+        );
+      }
+    });
 
     return {
       monthKey: mk,
       days,
-      workingDays,
-      offDaySet,
+      extraHolidays,
       students,
       trades,
       records,
-      recordsByStudentDate
+      recordsByStudentDate,
+      offDaysByTrade
     };
   });
 };
@@ -102,52 +123,142 @@ const recordsForStudentDay = (snapshot, student, day) => {
   return undefined;
 };
 
+const offDaysForStudent = (snapshot, student) =>
+  snapshot.offDaysByTrade.get(normalizedTrade(student.tradeId)) || new Set();
+
+/**
+ * Per-student monthly aggregate for the elapsed days of the selected month,
+ * using the single approved formula:
+ *   (Present + 0.5 * Half Day) / applicable working days * 100.
+ * Late is a recorded status but is not credited as a present day.
+ */
+const studentMonthStats = (snapshot, student) => {
+  const offDays = offDaysForStudent(snapshot, student);
+  let present = 0;
+  let absent = 0;
+  let late = 0;
+  let halfDay = 0;
+  let recordedDays = 0;
+  let workingDays = 0;
+
+  snapshot.days.forEach((day) => {
+    if (offDays.has(day)) return;
+    workingDays += 1;
+    const records = recordsForStudentDay(snapshot, student, day);
+    const status = records ? aggregateStatus(records) : null;
+    if (!status) return;
+    recordedDays += 1;
+    if (status === 'Present') present += 1;
+    else if (status === 'Absent') absent += 1;
+    else if (status === 'Late') late += 1;
+    else if (status === 'Half Day') halfDay += 1;
+  });
+
+  const presentDays = presentDayEquivalent({ present, late, halfDay });
+  return {
+    present,
+    absent,
+    late,
+    halfDay,
+    presentDays,
+    recordedDays,
+    workingDays,
+    percent: attendancePercent(presentDays, workingDays)
+  };
+};
+
 const currentMonthDayStats = (snapshot) => {
   const byDay = new Map();
   snapshot.days.forEach((day) => {
-    if (snapshot.offDaySet.has(day)) return;
-    byDay.set(day, { present: 0, absent: 0, late: 0, halfDay: 0, recorded: 0 });
+    byDay.set(day, { present: 0, absent: 0, late: 0, halfDay: 0, recorded: 0, applicable: 0 });
   });
 
-  snapshot.recordsByStudentDate.forEach((records, key) => {
-    const date = key.slice(key.indexOf(':') + 1);
-    if (!byDay.has(date)) return;
-    const status = aggregateStatus(records);
-    if (!status) return;
-    const entry = byDay.get(date);
-    entry.recorded += 1;
-    if (status === 'Present') entry.present += 1;
-    else if (status === 'Absent') entry.absent += 1;
-    else if (status === 'Late') entry.late += 1;
-    else if (status === 'Half Day') entry.halfDay += 1;
+  snapshot.students.forEach((student) => {
+    const offDays = offDaysForStudent(snapshot, student);
+    snapshot.days.forEach((day) => {
+      if (offDays.has(day)) return;
+      const entry = byDay.get(day);
+      if (!entry) return;
+      entry.applicable += 1;
+      const records = recordsForStudentDay(snapshot, student, day);
+      const status = records ? aggregateStatus(records) : null;
+      if (!status) return;
+      entry.recorded += 1;
+      if (status === 'Present') entry.present += 1;
+      else if (status === 'Absent') entry.absent += 1;
+      else if (status === 'Late') entry.late += 1;
+      else if (status === 'Half Day') entry.halfDay += 1;
+    });
   });
 
   return byDay;
 };
 
 const studentPercentForTrade = (snapshot, tradeCode) => {
-  const students = snapshot.students.filter((student) => student.tradeId === tradeCode);
-  if (!students.length) return { total: 0, present: 0, working: 0, percent: 0 };
+  const wanted = normalizedTrade(tradeCode);
+  const students = snapshot.students.filter((student) => normalizedTrade(student.tradeId) === wanted);
+  if (!students.length) return { total: 0, present: 0, late: 0, halfDay: 0, working: 0, percent: 0 };
 
   let present = 0;
+  let late = 0;
   let halfDay = 0;
+  let presentDays = 0;
+  let working = 0;
   students.forEach((student) => {
-    snapshot.days.forEach((day) => {
-      if (snapshot.offDaySet.has(day)) return;
-      const records = recordsForStudentDay(snapshot, student, day);
-      const status = records ? aggregateStatus(records) : null;
-      if (status === 'Present') present += 1;
-      else if (status === 'Half Day') halfDay += 1;
-    });
+    const stats = studentMonthStats(snapshot, student);
+    present += stats.present;
+    late += stats.late;
+    halfDay += stats.halfDay;
+    presentDays += stats.presentDays;
+    working += stats.workingDays;
   });
 
-  const working = students.length * snapshot.workingDays.length;
   return {
     total: students.length,
     present,
+    late,
     halfDay,
     working,
-    percent: working === 0 ? 0 : round1(((present + halfDay * 0.5) / working) * 100)
+    percent: attendancePercent(presentDays, working)
+  };
+};
+
+const instituteMonthSummary = (snapshot) => {
+  let present = 0;
+  let absent = 0;
+  let late = 0;
+  let halfDay = 0;
+  let recordedDays = 0;
+  let totalPresentDays = 0;
+  let applicableWorkingDays = 0;
+  const instituteWorkingDays = new Set();
+
+  snapshot.students.forEach((student) => {
+    const stats = studentMonthStats(snapshot, student);
+    const offDays = offDaysForStudent(snapshot, student);
+    present += stats.present;
+    absent += stats.absent;
+    late += stats.late;
+    halfDay += stats.halfDay;
+    recordedDays += stats.recordedDays;
+    totalPresentDays += stats.presentDays;
+    applicableWorkingDays += stats.workingDays;
+    snapshot.days.forEach((day) => {
+      if (!offDays.has(day)) instituteWorkingDays.add(day);
+    });
+  });
+
+  return {
+    totalStudents: snapshot.students.length,
+    totalPresent: present,
+    totalAbsent: absent,
+    totalLate: late,
+    halfDay,
+    totalPresentDays,
+    recordedDays,
+    workingDays: instituteWorkingDays.size,
+    applicableWorkingDays,
+    percent: attendancePercent(totalPresentDays, applicableWorkingDays)
   };
 };
 
@@ -169,13 +280,18 @@ export const reportService = {
         let absent = 0;
         let late = 0;
         let halfDay = 0;
+        let holiday = 0;
         tradeStudents.forEach((student) => {
           const status = rowsByUid.get(student.uid)?.status;
           if (status === 'Present') present += 1;
           else if (status === 'Absent') absent += 1;
           else if (status === 'Late') late += 1;
           else if (status === 'Half Day') halfDay += 1;
+          else if (status === 'Holiday') holiday += 1;
         });
+        // Students whose trade is off on this date have no applicable
+        // working day today, so they stay out of the denominator.
+        const applicable = Math.max(0, tradeStudents.length - holiday);
         return {
           ...trade,
           total: tradeStudents.length,
@@ -183,10 +299,10 @@ export const reportService = {
           absent,
           late,
           halfDay,
+          holiday,
+          applicable,
           leave: 0,
-          percent: tradeStudents.length
-            ? round1(((present + halfDay * 0.5) / tradeStudents.length) * 100)
-            : 0
+          percent: attendancePercent(presentDayEquivalent({ present, late, halfDay }), applicable)
         };
       });
     });
@@ -203,67 +319,34 @@ export const reportService = {
 
     return snapshot.days.map((day) => {
       const label = String(parseKey(day).getDate());
-      if (snapshot.offDaySet.has(day)) {
-        return { date: day, label, percent: null, holiday: true };
-      }
       const entry = byDay.get(day);
-      if (!entry || entry.recorded === 0) {
-        return { date: day, label, percent: null, holiday: false, noRecords: true };
+      if (!entry || entry.applicable === 0) {
+        return { date: day, label, percent: null, holiday: true };
       }
       return {
         date: day,
         label,
-        percent: round1(((entry.present + (entry.halfDay || 0) * 0.5) / entry.recorded) * 100),
-        holiday: false
+        percent: attendancePercent(presentDayEquivalent(entry), entry.applicable),
+        holiday: false,
+        noRecords: entry.recorded === 0
       };
     });
   },
 
   async getInstituteMonthPercent(monthRefKey, extraHolidays = []) {
     const snapshot = await loadMonthSnapshot(monthRefKey, extraHolidays);
-    let present = 0;
-    snapshot.recordsByStudentDate.forEach((records) => {
-      if (aggregateStatus(records) === 'Present') present += 1;
-    });
-    const working = snapshot.students.length * snapshot.workingDays.length;
-    return working === 0 ? 0 : round1((present / working) * 100);
+    return instituteMonthSummary(snapshot).percent;
   },
 
   // Combined performance across every student visible to the caller for
   // the selected month. Reuses the shared month snapshot: records are
   // grouped by student+date and reduced to one aggregated status per
-  // student-day (no double counting), off days are excluded, and the
-  // percentage uses the same formula as the per-trade month stats
-  // (present + half-day*0.5 over students*workingDays).
+  // student-day (no double counting), each student's own trade-scoped off
+  // days are excluded, and the percentage uses the single approved formula
+  // (Present + 0.5 * Half Day) / applicable working days.
   async getAllStudentsPerformance(monthRefKey, extraHolidays = []) {
     const snapshot = await loadMonthSnapshot(monthRefKey, extraHolidays);
-
-    let present = 0;
-    let absent = 0;
-    let late = 0;
-    let halfDay = 0;
-
-    snapshot.students.forEach((student) => {
-      snapshot.workingDays.forEach((day) => {
-        const records = recordsForStudentDay(snapshot, student, day);
-        const status = records ? aggregateStatus(records) : null;
-        if (status === 'Present') present += 1;
-        else if (status === 'Absent') absent += 1;
-        else if (status === 'Late') late += 1;
-        else if (status === 'Half Day') halfDay += 1;
-      });
-    });
-
-    const working = snapshot.students.length * snapshot.workingDays.length;
-    return {
-      totalStudents: snapshot.students.length,
-      totalPresent: present,
-      totalAbsent: absent,
-      totalLate: late,
-      halfDay,
-      workingDays: snapshot.workingDays.length,
-      percent: working === 0 ? 0 : round1(((present + halfDay * 0.5) / working) * 100)
-    };
+    return instituteMonthSummary(snapshot);
   },
 
   async getTopBottomTrades(monthRefKey, extraHolidays = []) {
@@ -281,33 +364,19 @@ export const reportService = {
     const rows = [];
 
     snapshot.students.forEach((student) => {
-      let present = 0;
-      let absent = 0;
-      let late = 0;
-      let recordedDays = 0;
-
-      snapshot.days.forEach((day) => {
-        if (snapshot.offDaySet.has(day)) return;
-        const records = recordsForStudentDay(snapshot, student, day);
-        const status = records ? aggregateStatus(records) : null;
-        if (!status) return;
-        recordedDays += 1;
-        if (status === 'Present') present += 1;
-        else if (status === 'Absent') absent += 1;
-        else if (status === 'Late') late += 1;
-      });
-
-      if (recordedDays === 0) return;
-      const percent = round1((present / recordedDays) * 100);
-      if (percent < threshold) {
+      const stats = studentMonthStats(snapshot, student);
+      if (stats.workingDays === 0) return;
+      if (stats.percent < threshold) {
         rows.push({
           ...student,
-          percent,
-          present,
-          absent,
-          late,
-          recordedDays,
-          workingDays: snapshot.workingDays.length
+          percent: stats.percent,
+          present: stats.present,
+          absent: stats.absent,
+          late: stats.late,
+          halfDay: stats.halfDay,
+          presentDays: stats.presentDays,
+          recordedDays: stats.recordedDays,
+          workingDays: stats.workingDays
         });
       }
     });
@@ -316,3 +385,5 @@ export const reportService = {
     return rows.slice(0, limit);
   }
 };
+
+export { round1 };

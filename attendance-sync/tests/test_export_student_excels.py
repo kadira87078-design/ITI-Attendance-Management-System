@@ -37,14 +37,17 @@ def make_students(count=412):
 
 
 class FakeCall:
-    def __init__(self, students, histories=None, fail_uids=()):
+    def __init__(self, students, histories=None, fail_uids=(), holidays=None):
         self.students = students
         self.histories = histories or {}
         self.fail_uids = set(fail_uids)
+        self.holidays = holidays or []
         self.calls = []
 
     def __call__(self, name, data):
         self.calls.append(name)
+        if name == "listHolidays":
+            return {"holidays": self.holidays}
         if name == "listStudents":
             page = data.get("page", 1)
             page_size = data.get("pageSize", 50)
