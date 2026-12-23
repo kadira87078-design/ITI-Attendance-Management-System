@@ -1520,21 +1520,26 @@ async function listTrades(ctx) {
     });
   };
 
+  // TEACHER callers only receive their assigned trades; STUDENT callers
+  // only their own trade. ADMIN/PRINCIPAL keep the full list.
+  let visibleTrades = trades;
   if (caller.role === "ADMIN" || caller.role === "PRINCIPAL") {
     await countForTrades(trades.map((t) => t.id));
   } else if (caller.role === "TEACHER") {
     const scope = await getTeacherScope(caller.uid);
-    await countForTrades(trades.map((t) => t.id).filter((id) => scope.tradeIds.includes(id)));
+    const assigned = new Set(scope.tradeIds.map((id) => String(id || "").trim().toUpperCase()));
+    visibleTrades = trades.filter((t) => assigned.has(String(t.id || "").trim().toUpperCase()));
+    await countForTrades(visibleTrades.map((t) => t.id));
   } else if (caller.role === "STUDENT") {
     const found = await findProfile(adminDb, caller.uid, "STUDENT");
     const ownTradeId = found && found.data ? String(found.data.tradeId || "").trim().toUpperCase() : "";
-    const own = trades.find((t) => String(t.id).trim().toUpperCase() === ownTradeId);
-    if (own) countMap[own.id] = 1;
+    visibleTrades = trades.filter((t) => String(t.id || "").trim().toUpperCase() === ownTradeId);
+    if (visibleTrades.length > 0) countMap[visibleTrades[0].id] = 1;
   }
 
   return {
-    trades: trades.map((trade) => ({ ...trade, currentEnrollment: countMap[trade.id] || 0 })),
-    total: trades.length,
+    trades: visibleTrades.map((trade) => ({ ...trade, currentEnrollment: countMap[trade.id] || 0 })),
+    total: visibleTrades.length,
   };
 }
 
@@ -1986,7 +1991,7 @@ function collectBlockers(referenceCounts, labels) {
     .filter((b) => b.count > 0);
 }
 
-function planTradePermanentDeletion(input) {
+async function planTradePermanentDeletion(input) {
   if (!input.tradeExists) {
     throw new HttpError("not-found", "Trade not found.");
   }
@@ -1998,16 +2003,51 @@ function planTradePermanentDeletion(input) {
   if (expected !== tradeCode) {
     throw new HttpError("invalid-argument", "Trade code does not match the trade record; deletion refused.");
   }
-  const blockers = collectBlockers(input.referenceCounts, TRADE_REFERENCE_LABELS);
-  if (blockers.length > 0) {
-    const summary = blockers.map((b) => `${b.count} ${b.label}`).join(", ");
-    throw new HttpError(
-      "failed-precondition",
-      `Trade ${tradeCode} cannot be permanently deleted because it is still referenced by ${summary}. ` +
-        "Deactivate the trade instead. Historical attendance records are never deleted.",
-    );
+
+  // Gather students with this tradeId so we can plan cascade deletion.
+  // We also capture phone numbers and loginIds for later cleanup.
+  const studentsSnap = await adminDb.collection("Students").where("tradeId", "==", tradeCode).get();
+  const studentDocs = studentsSnap.docs.map((doc) => doc.data() || {});
+  const studentUids = [];
+  const phoneNumbers = [];
+  const loginIds = [];
+
+  // Declare collectionsToDelete before the loop
+  const collectionsToDelete = new Set(["trades"]);
+
+  for (const sd of studentDocs) {
+    const studentAuthUid = studentAuthUidFromDoc(sd, sd.uid || sd.id);
+    studentUids.push(studentAuthUid);
+    // Capture phone number if present (release before Auth deletion)
+    const ph = sd.phone || "";
+    if (ph) phoneNumbers.push(ph);
+    // Capture loginId if present (delete from registry later)
+    const li = sd.loginId || "";
+    if (li) loginIds.push(li);
+    // Students collection doc
+    collectionsToDelete.add("students");
   }
-  return { collectionsToDelete: ["trades"], tradeId: tradeCode, blockers: [] };
+
+  // Plan: collect all collections that will be affected by cascade deletion.
+  // Students collection doc
+  collectionsToDelete.add("students");
+  // Login ID registry entries for these students
+  collectionsToDelete.add("login_id_registry");
+  // Attendance records for these students
+  collectionsToDelete.add("attendance_records");
+  // Teacher assignments for this trade (deterministic ID: trade_{teacherUid}_{tradeCode})
+  collectionsToDelete.add("teacher_assignments");
+  // Student addition requests referencing this trade
+  collectionsToDelete.add("student_addition_requests");
+
+  return {
+    collectionsToDelete: Array.from(collectionsToDelete),
+    tradeId: tradeCode,
+    studentCount: studentDocs.length,
+    studentUids,
+    phoneNumbers,
+    loginIds,
+  };
 }
 
 function planBatchPermanentDeletion(input) {
@@ -2057,17 +2097,100 @@ async function permanentDeleteTrade(ctx) {
     for (const [collection, count] of entries) referenceCounts[collection] = count;
   }
 
-  const plan = planTradePermanentDeletion({
+  const plan = await planTradePermanentDeletion({
     tradeExists: tradeDoc.exists,
     tradeCode: tradeData.code || normalizedTradeId,
     expectedTradeCode: data.expectedTradeCode,
-    referenceCounts,
   });
 
-  // Only the trade document itself is ever deleted; every referencing
-  // collection was verified empty above, so no cascade can occur.
-  await tradeRef.delete();
+  const batch = adminDb.batch();
 
+  // --- Phase 1: Release phone number reservations BEFORE we delete student docs ---
+  for (const phone of plan.phoneNumbers) {
+    try {
+      await releasePhoneNumber(phone, caller.uid);
+    } catch (err) {
+      console.error(`Failed to release phone ${phone} during trade deletion:`, err);
+    }
+  }
+
+  // --- Phase 2: Delete login_id_registry entries for these students ---
+  for (const loginId of plan.loginIds) {
+    const regRef = registryRef(loginId);
+    batch.delete(regRef);
+  }
+
+  // --- Phase 3: Delete Firebase Auth accounts for each student in this trade ---
+  for (const uid of plan.studentUids) {
+    try {
+      await adminAuth.deleteUser(uid);
+    } catch (err) {
+      // Auth user-not-found is tolerated (idempotent); other failures are logged.
+      console.error(`Failed to delete Auth user ${uid} during trade deletion:`, err);
+    }
+  }
+
+  // --- Phase 4: Delete student documents from Students collection ---
+  for (const uid of plan.studentUids) {
+    const studentRef = adminDb.collection("Students").doc(uid);
+    batch.delete(studentRef);
+  }
+
+  // --- Phase 5: Delete attendance_records for all students in this trade ---
+  // New schema: where studentId == uid
+  for (const studentUid of plan.studentUids) {
+    // New schema: where studentId == uid
+    const attendanceSnap = await adminDb
+      .collection("attendance_records")
+      .where("studentId", "==", studentUid)
+      .get();
+    for (const adoc of attendanceSnap.docs) {
+      batch.delete(adoc.ref);
+    }
+    // Legacy schema: where studentUid == uid
+    const attendanceSnap2 = await adminDb
+      .collection("attendance_records")
+      .where("studentUid", "==", studentUid)
+      .get();
+    for (const adoc of attendanceSnap2.docs) {
+      batch.delete(adoc.ref);
+    }
+  }
+
+  // --- Phase 6: Delete teacher_assignments for this trade ---
+  const assignmentSnap = await adminDb.collection("teacher_assignments").get();
+  for (const adoc of assignmentSnap.docs) {
+    const assignmentData = adoc.data() || {};
+    if (assignmentData.tradeId && assignmentData.tradeId.trim().toUpperCase() === normalizedTradeId) {
+      // Delete the assignment doc
+      batch.delete(adoc.ref);
+      // Also update the teacher profile to clear the tradeId
+      const teacherRef = adminDb.collection("Teachers").doc(assignmentData.teacherUid);
+      const teacherDoc = await teacherRef.get();
+      if (teacherDoc.exists) {
+        batch.update(teacherRef, { tradeId: "" });
+      }
+    }
+  }
+
+  // --- Phase 7: Delete student_addition_requests referencing this trade ---
+  const requestSnap = await adminDb.collection("student_addition_requests").where("tradeId", "==", normalizedTradeId).get();
+  for (const doc of requestSnap.docs) {
+    batch.delete(doc.ref);
+  }
+
+  // --- Phase 8: Delete the trade document itself ---
+  batch.delete(tradeRef);
+
+  // --- Phase 9: Commit the batch ---
+  try {
+    await batch.commit();
+  } catch (err) {
+    console.error("Batch commit error during trade deletion:", err);
+    throw new HttpError("internal", "Failed to permanently delete trade due to a batch error.");
+  }
+
+  // --- Phase 10: Log audit ---
   await logAudit({
     actorUid: caller.uid,
     targetUid: plan.tradeId,
@@ -2077,7 +2200,7 @@ async function permanentDeleteTrade(ctx) {
       tradeCode: tradeData.code || plan.tradeId,
       name: tradeData.name || null,
       status: tradeData.status || null,
-      referenceCounts,
+      studentCount: plan.studentCount,
       deletedBy: caller.uid,
     },
   });
@@ -2087,7 +2210,7 @@ async function permanentDeleteTrade(ctx) {
     code: tradeData.code || plan.tradeId,
     name: tradeData.name || "",
     deleted: true,
-    notice: "Trade permanently deleted. No records referenced this trade, and no historical attendance was modified.",
+    notice: `Trade permanently deleted. ${plan.studentCount} student(s) and associated records cascaded deleted.`,
   };
 }
 
