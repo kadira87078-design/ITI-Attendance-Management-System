@@ -453,6 +453,39 @@ async function authenticateSyncDevice(ctx, db, deps = {}, requiredPurpose = SYNC
   };
 }
 
+/**
+ * List all students using sync device credentials.
+ * Returns uid, studentUniqueId, and other student fields for every student.
+ * Authorizes via X-Sync-Device-Id and X-Sync-Key (no Firebase Auth required).
+ */
+async function listStudentsUsingSync(ctx, db, { HttpError }) {
+  await authenticateSyncDevice(ctx, db, { HttpError });
+  const snapshot = await db.collection("Students").get();
+  const students = snapshot.docs.map((doc) => {
+    const data = doc.data();
+    return {
+      uid: data.uid || doc.id,
+      studentUniqueId:
+        typeof data.studentUniqueId === "string" && data.studentUniqueId.length > 0
+          ? data.studentUniqueId
+          : "",
+      name: data.name || "",
+      rollNumber: data.rollNumber || "",
+      tradeId: data.tradeId || "",
+      batchId: data.batchId || "",
+      status: data.status || "",
+      deviceUserId: data.deviceUserId || "",
+    };
+  });
+  return {
+    students,
+    total: students.length,
+    page: 1,
+    pageSize: students.length,
+    hasMore: false,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Student mapping
 // ---------------------------------------------------------------------------

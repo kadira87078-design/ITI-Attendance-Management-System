@@ -1408,6 +1408,17 @@ class SyncClient:
             "student mapping preview",
         )
 
+    def listStudentsUsingSync(self) -> dict[str, Any]:
+        """List all students using sync device credentials.
+
+        Does not require Principal Firebase credentials; uses the existing
+        ITI_SYNC_DEVICE_ID and ITI_SYNC_KEY instead.
+        """
+        return self._with_retries(
+            lambda: self._request("/call/listStudentsUsingSync", {}),
+            "list students",
+        )
+
 
 # ---------------------------------------------------------------------------
 # Sync execution
@@ -1627,6 +1638,7 @@ def update_archive_after_sync(
             backend_url=args.backend_url,
             successful_entries=successful_entries,
             logger=archive_logger,
+            sync_client=client,
         )
     except Exception as exc:
         archive_logger.error("Student attendance archive update error: %s", exc)

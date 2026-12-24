@@ -69,15 +69,20 @@ class ArchiveTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_filename_format_and_invalid_characters(self):
+        # 5-digit padded format is still accepted
         self.assertTrue(is_valid_unique_id("00001"))
         self.assertTrue(is_valid_unique_id("99999"))
+        # "00000" is explicitly rejected
         self.assertFalse(is_valid_unique_id("00000"))
-        self.assertFalse(is_valid_unique_id("1234"))
+        # Sequential numeric strings are now also accepted (e.g. "1", "123", "1234")
+        self.assertTrue(is_valid_unique_id("1234"))
+        # Archive filename preserves the ID format as-is
         self.assertEqual(archive_filename({"name": "Rahul", "studentUniqueId": "00001"}), "Rahul00001.xlsx")
         self.assertEqual(
             archive_filename({"name": 'A/B:C*?"<>|', "studentUniqueId": "00042"}),
             "A_B_C_00042.xlsx",
         )
+        # Empty ID raises ValueError
         with self.assertRaises(ValueError):
             archive_filename({"name": "Rahul", "studentUniqueId": ""})
 

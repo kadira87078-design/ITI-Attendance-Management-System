@@ -44,25 +44,28 @@ ARCHIVE_DIR_NAME = "Student attendance"
 ARCHIVE_HEADERS = ["Date", "InTime", "OutTime"]
 DATE_FORMAT = "yyyy-mm-dd"
 TIME_FORMAT = "hh:mm:ss"
-UNIQUE_ID_RE = re.compile(r"^[0-9]{5}$")
+# Accept 5-digit padded strings (e.g. "00001") or sequential numeric strings
+# (e.g. "1", "123"). Reject "00000", "0", and empty/non-numeric strings.
+UNIQUE_ID_RE = re.compile(r"^\d+$")
 SUCCESS_STATUSES = frozenset({"synced", "updated", "duplicate"})
 
 
 def is_valid_unique_id(value: Any) -> bool:
     return (
         isinstance(value, str)
-        and bool(UNIQUE_ID_RE.fullmatch(value))
-        and value != "00000"
+        and bool(value)
+        and UNIQUE_ID_RE.fullmatch(value)
+        and value not in ("00000", "0")
     )
 
 
 def archive_filename(student: dict) -> str:
-    """Build '<StudentName><5-digit UniqueId>.xlsx' safely."""
+    """Build '<StudentName><UniqueId>.xlsx' safely."""
     unique_id = str(student.get("studentUniqueId") or "")
     if not is_valid_unique_id(unique_id):
-        raise ValueError("A valid 5-digit studentUniqueId is required for the archive.")
+        raise ValueError("A valid studentUniqueId is required for the archive.")
     name = sanitize_filename_part(student.get("name") or "", "Student")
-    # Keep the 5-digit suffix intact even for very long names.
+    # Preserve the numeric ID suffix exactly as stored (5-digit padded or sequential).
     name = name[:100].rstrip(" .") or "Student"
     return f"{name}{unique_id}.xlsx"
 
@@ -187,6 +190,7 @@ def update_student_archives(
     successful_entries: list[dict],
     logger: logging.Logger,
     call: Callable[[str, dict], dict] | None = None,
+    sync_client: Any | None = None,
     result_entries: list[dict] | None = None,
     archive_dir: Path | None = None,
     env: dict | None = None,
@@ -195,25 +199,42 @@ def update_student_archives(
 
     Never raises on archive errors: logs them separately and returns the number
     of workbooks updated. Firestore sync success/failure is independent.
+
+    If ``sync_client`` is provided (a SyncClient instance), students are listed
+    using sync device credentials (X-Sync-Device-Id / X-Sync-Key) instead of
+    requiring Principal Firebase authentication credentials in the environment.
     """
     wanted_by_uid = _successful_sync_rows(successful_entries, result_entries)
     if not wanted_by_uid:
         return 0
     target_dir = Path(archive_dir) if archive_dir is not None else (BASE_DIR / ARCHIVE_DIR_NAME)
     try:
-        if call is None:
+        if sync_client is not None:
+            students_data = sync_client.listStudentsUsingSync()
+            students = students_data.get("students") or []
+            students_by_uid = {
+                str(student.get("uid") or student.get("id") or ""): student
+                for student in students
+            }
+        elif call is None:
             load_dotenv(Path(BASE_DIR) / ".env")
             token = obtain_id_token(backend_url, env=env)
             call = lambda name, data: call_backend(backend_url, token, name, data)  # noqa: E731
-        students = fetch_all_students(call)
+            students = fetch_all_students(call)
+            students_by_uid = {
+                str(student.get("uid") or student.get("id") or ""): student
+                for student in students
+            }
+        else:
+            students = fetch_all_students(call)
+            students_by_uid = {
+                str(student.get("uid") or student.get("id") or ""): student
+                for student in students
+            }
     except Exception as exc:
         logger.error("Student attendance archive skipped (backend read failed): %s", exc)
         return 0
 
-    students_by_uid = {
-        str(student.get("uid") or student.get("id") or ""): student
-        for student in students
-    }
     updated = 0
     for uid, date_rows in wanted_by_uid.items():
         try:
@@ -223,11 +244,34 @@ def update_student_archives(
                 continue
             if not is_valid_unique_id(student.get("studentUniqueId")):
                 logger.warning(
-                    "Student attendance archive: student uid=%s has no valid 5-digit Student Unique ID",
+                    "Student attendance archive: student uid=%s has no valid Student Unique ID",
                     uid,
                 )
                 continue
-            history = call("getStudentAttendanceHistory", {"studentUid": uid})
+            # Fetch attendance history from the backend; if this fails per-student
+            # (e.g. history not yet available) we skip that student so the overall
+            # sync workflow is never broken by a single student's missing history.
+            history: dict = {}
+            if call:
+                try:
+                    history = call("getStudentAttendanceHistory", {"studentUid": uid})
+                except Exception:
+                    history = {}
+                    logger.warning(
+                        "Student attendance archive: history fetch failed for uid=%s; "
+                        "skipping archive update for this student.",
+                        uid,
+                    )
+            if not history.get("records"):
+                # No history available; skip this student so the sync is not
+                # broken by a missing history entry. The sync’s successful dates
+                # will be captured on the next run.
+                logger.debug(
+                    "Student attendance archive: no records in history for uid=%s; "
+                    "skipping.",
+                    uid,
+                )
+                continue
             records = [
                 record
                 for record in (history.get("records") or [])
