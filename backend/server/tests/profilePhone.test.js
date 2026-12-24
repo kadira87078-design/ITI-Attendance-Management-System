@@ -664,18 +664,26 @@ describe("Phase 7 email generation + ADMIN email management", () => {
     assert.equal(store.read("Students", "provisioned-student-1").email, "manual.student@example.edu");
   });
 
-  it("provisionStudent rejects a missing/invalid manual email before creating Auth user", async () => {
+  it("provisionStudent rejects an invalid manual email, but allows a missing email (Auth placeholder, stored email empty)", async () => {
     store.seed("Trades", "RACS", { code: "RACS", name: "Refrigeration", status: "ACTIVE" });
     const caller = { uid: "admin-1", role: "ADMIN", status: "ACTIVE" };
     await assert.rejects(
       provisionStudent(
         caller,
-        { name: "No Email Student", rollNumber: "7004", tradeId: "RACS", phone: "9812345674" },
+        { name: "Bad Email Student", rollNumber: "7004", tradeId: "RACS", phone: "9812345674", email: "not-an-email" },
         { checkTradeBatchExists: true, requirePhone: true, useProvidedCredentials: false },
       ),
-      (err) => err.code === "invalid-argument" && /valid email address is required/.test(err.message),
+      (err) => err.code === "invalid-argument" && /Invalid email address/.test(err.message),
     );
     assert.equal(original.createdUserParams.length, 0);
+    const created = await provisionStudent(
+      caller,
+      { name: "No Email Student", rollNumber: "7005", tradeId: "RACS", phone: "9812345675" },
+      { checkTradeBatchExists: true, requirePhone: true, useProvidedCredentials: false },
+    );
+    assert.equal(created.email, "");
+    assert.equal(store.read("Students", created.studentDocId).email, "");
+    assert.ok(original.createdUserParams.at(-1).email.endsWith("@lmit.internal"), "Auth uses an internal placeholder email");
   });
 
   it("provisionTeacher uses the manually entered email in Auth + Firestore", async () => {
@@ -960,23 +968,25 @@ describe("Task 4 creation workflow (B1/B4)", () => {
     assert.equal(registry.role, "TEACHER");
   });
 
-  it("direct createStudent rejects a missing trade BEFORE creating any Auth account (B1)", async () => {
+  it("direct createStudent accepts optional trade and creates student without trade", async () => {
     const before = original.createdUserParams.length;
-    await assert.rejects(
-      () =>
-        createStudent({
-          requireAdmin: async () => caller,
-          data: {
-            name: "No Trade Student",
-            rollNumber: "7011",
-            email: "notrade.student@example.edu",
-            phone: "9812345682",
-          },
-        }),
-      (err) => err.code === "invalid-argument" && /Trade is required/.test(err.message),
-    );
-    assert.equal(original.createdUserParams.length, before, "no Auth user may be created");
-    assert.equal(store.read("login_id_registry", "7011@LMIT"), undefined);
+    const result = await createStudent({
+      requireAdmin: async () => caller,
+      data: {
+        name: "No Trade Student",
+        rollNumber: "7011",
+        email: "notrade.student@example.edu",
+        phone: "9812345682",
+        // tradeId is optional
+      },
+    });
+    assert.ok(result.uid, "student must be created with Auth UID");
+    assert.ok(result.loginId === null || result.loginId === undefined, "no Login ID generated without trade");
+    assert.equal(original.createdUserParams.length, before + 1, "Auth user must be created");
+    // Student should be created without a trade
+    const studentDoc = store.read("Students", result.uid);
+    assert.ok(studentDoc, "student profile must exist");
+    assert.ok(!studentDoc.tradeId || studentDoc.tradeId === '', "tradeId should be empty when not assigned");
   });
 
   it("duplicate Login ID is rejected before Auth creation (registry conflict)", async () => {
@@ -1141,23 +1151,25 @@ describe("Task 6 listTrades / listTeacherAssignments", () => {
     );
   });
 
-  it("teacher counts only assigned trades", async () => {
+  it("teacher sees only assigned trades", async () => {
     seedTradesAndStudents();
     store.seed("teacher_assignments", "trade_teacher-1_ELEC", { teacherUid: "teacher-1", tradeId: "ELEC" });
     const result = await listTrades(makeCtx(teacherCaller, {}));
+    assert.equal(result.total, 1, "teacher must only see assigned trades");
+    assert.deepEqual(result.trades.map((t) => t.id), ["ELEC"]);
     const byId = Object.fromEntries(result.trades.map((t) => [t.id, t]));
     assert.equal(byId.ELEC.currentEnrollment, 2);
-    assert.equal(byId.RACS.currentEnrollment, 0);
   });
 
-  it("student counts only their own trade (1), others 0", async () => {
+  it("student sees only their own trade", async () => {
     seedTradesAndStudents();
     store.seed("Students", "student-9", { uid: "student-9", tradeId: "RACS", isActive: true });
     const studentCaller = { uid: "student-9", role: "STUDENT", status: "ACTIVE" };
     const result = await listTrades(makeCtx(studentCaller, {}));
+    assert.equal(result.total, 1, "student must only see their own trade");
+    assert.deepEqual(result.trades.map((t) => t.id), ["RACS"]);
     const byId = Object.fromEntries(result.trades.map((t) => [t.id, t]));
     assert.equal(byId.RACS.currentEnrollment, 1);
-    assert.equal(byId.ELEC.currentEnrollment, 0);
   });
 
   it("status filter is honored for principal and ignored for student; invalid status rejected", async () => {
@@ -1169,7 +1181,7 @@ describe("Task 6 listTrades / listTeacherAssignments", () => {
     store.seed("Students", "student-9", { uid: "student-9", tradeId: "ELEC", isActive: true });
     const studentCaller = { uid: "student-9", role: "STUDENT", status: "ACTIVE" };
     const studentResult = await listTrades(makeCtx(studentCaller, { status: "INACTIVE" }));
-    assert.equal(studentResult.total, 3, "student status filter must be ignored");
+    assert.equal(studentResult.total, 1, "student status filter must be ignored; only the own trade is visible");
 
     await assert.rejects(
       () => listTrades(makeCtx(adminCaller, { status: "BOGUS" })),

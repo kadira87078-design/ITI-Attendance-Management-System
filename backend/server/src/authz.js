@@ -25,7 +25,6 @@ const ROLE_PERMISSIONS = {
   ],
   TEACHER: [
     "users:read-assigned",
-    "attendance:create",
     "attendance:read-assigned",
     "reports:read",
     "iot:read-devices",

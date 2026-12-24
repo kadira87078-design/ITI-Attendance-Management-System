@@ -687,13 +687,13 @@ function resolveStudentCredentials({
 }) {
   void normalizedRollNumber;
   void useProvidedCredentials;
-  if (!email || typeof email !== "string" || !EMAIL_REGEX.test(email.trim())) {
-    throw new HttpError(
-      "invalid-argument",
-      "A valid email address is required. Enter the student's email address.",
-    );
+  // Email is optional; if supplied it must be valid. Missing email stays
+  // "" (stored/displayed as empty); provisionStudent substitutes an
+  // internal placeholder only for the Firebase Auth account itself.
+  if (email && typeof email === "string" && !EMAIL_REGEX.test(email.trim())) {
+    throw new HttpError("invalid-argument", "Invalid email address.");
   }
-  const normalizedEmail = email.trim().toLowerCase();
+  const normalizedEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
   const hasSuppliedPassword =
     password !== undefined && password !== null && password !== "";
   if (!hasSuppliedPassword) {
@@ -717,7 +717,7 @@ function resolveStudentCredentials({
     );
   }
   return {
-    normalizedEmail: email.trim().toLowerCase(),
+    normalizedEmail,
     passwordForAuth: password,
     credentialNotice: null,
   };
@@ -1074,14 +1074,21 @@ async function provisionStudent(caller, row, options = {}) {
       useProvidedCredentials,
     });
 
+  // Email is optional in the student record, but Firebase Auth requires
+  // an email per account: when none was supplied, use a unique internal
+  // placeholder derived from the (unique) username for Auth only. The
+  // stored/displayed email remains "" and a real address can replace the
+  // placeholder later via updateStudent's Auth email change.
+  const authEmail = normalizedEmail || `student-${normalizedUsername}@lmit.internal`;
+
   // Phase 7: fail fast on generated/provided email collisions before any
   // Auth user is created (Auth still authoritative via createUser below).
-  await assertEmailAvailable(normalizedEmail, null);
+  await assertEmailAvailable(authEmail, null);
 
   let userRecord;
   try {
     userRecord = await adminAuth.createUser({
-      email: normalizedEmail,
+      email: authEmail,
       emailVerified: false,
       displayName: normalizedName,
       password: passwordForAuth,
@@ -1091,7 +1098,7 @@ async function provisionStudent(caller, row, options = {}) {
     if (err && typeof err === "object" && err.code === "auth/email-already-exists") {
       throw new HttpError(
         "already-exists",
-        `An account with email ${normalizedEmail} already exists.`,
+        `An account with email ${authEmail} already exists.`,
       );
     }
     throw new HttpError("internal", "Failed to create the Authentication account.");
@@ -1163,6 +1170,7 @@ async function provisionStudent(caller, row, options = {}) {
       action: AuditAction.USER_CREATED,
       details: {
         email: normalizedEmail,
+        authEmail,
         rollNumber: normalizedRollNumber,
         tradeId: canonicalTradeId,
         batchId: hasBatch ? batchId.trim() : "",
@@ -3357,8 +3365,8 @@ const createStudent = async (ctx) => {
   const data = ctx.data || {};
   return provisionStudent(caller, data, {
     checkTradeBatchExists: true,
-    requirePhone: true,
-    requireTrade: true,
+    requirePhone: false,
+    requireTrade: false,
     useProvidedCredentials: studentUsesProvidedCredentials(data),
   });
 };
@@ -3648,7 +3656,7 @@ const bulkImportStudents = async (ctx) => {
       }
       const created = await provisionStudent(caller, row, {
         checkTradeBatchExists: true,
-        requirePhone: true,
+        requirePhone: false,
       });
       push({
         index,
@@ -6364,7 +6372,9 @@ async function updateStudent(ctx) {
   // applied to Auth after the Firestore commit, with Firestore rollback
   // if the Auth update fails (existing email is never lost by a failure).
   let pendingStudentEmailChange = null;
-  if (email !== undefined) {
+  // Empty email means "unchanged" (students may have been created without
+  // an email); only a non-empty supplied address triggers a change.
+  if (email !== undefined && String(email || "").trim() !== "") {
     const normalizedEmail = normalizeEmailInput(email);
     const oldEmail = String(existingStudent.email || "").trim();
     if (normalizedEmail !== oldEmail.toLowerCase()) {

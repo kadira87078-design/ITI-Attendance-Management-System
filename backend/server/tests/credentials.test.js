@@ -36,7 +36,7 @@ describe("resolveStudentCredentials", () => {
     assert.equal(result.credentialNotice, null);
   });
 
-  it("rejects a missing or invalid email for direct creation", () => {
+  it("rejects an invalid supplied email but allows a missing email for direct creation", () => {
     assert.throws(
       () =>
         resolveStudentCredentials({
@@ -46,18 +46,15 @@ describe("resolveStudentCredentials", () => {
           normalizedRollNumber: "S1234",
           useProvidedCredentials: true,
         }),
-      /valid email address is required/,
+      /Invalid email address/,
     );
-    assert.throws(
-      () =>
-        resolveStudentCredentials({
-          password: "Sup3rSecret!",
-          confirmPassword: "Sup3rSecret!",
-          normalizedRollNumber: "S1234",
-          useProvidedCredentials: true,
-        }),
-      /valid email address is required/,
-    );
+    const missing = resolveStudentCredentials({
+      password: "Sup3rSecret!",
+      confirmPassword: "Sup3rSecret!",
+      normalizedRollNumber: "S1234",
+      useProvidedCredentials: true,
+    });
+    assert.equal(missing.normalizedEmail, "");
   });
 
   it("defaults to the singular initial password when none is supplied, rejects bad supplied passwords", () => {
@@ -92,15 +89,12 @@ describe("resolveStudentCredentials", () => {
     );
   });
 
-  it("requires a manually entered email for bulk import (never generates one)", () => {
-    assert.throws(
-      () =>
-        resolveStudentCredentials({
-          normalizedRollNumber: "S1234",
-          useProvidedCredentials: false,
-        }),
-      /valid email address is required/,
-    );
+  it("allows a missing email for bulk import (email is optional, never generated in the record)", () => {
+    const missing = resolveStudentCredentials({
+      normalizedRollNumber: "S1234",
+      useProvidedCredentials: false,
+    });
+    assert.equal(missing.normalizedEmail, "");
     const result = resolveStudentCredentials({
       email: "Bulk.Student@Example.edu",
       normalizedRollNumber: "S 1234/5",
