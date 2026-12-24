@@ -1582,6 +1582,56 @@ def apply_results(
     return counts
 
 
+def update_archive_after_sync(
+    chunk: list[dict[str, Any]],
+    result: dict[str, Any],
+    args: argparse.Namespace,
+    logger: logging.Logger,
+) -> None:
+    """Secondary local Excel archive update after a successful Firestore sync.
+
+    Firestore already has the authoritative data. Archive failures are logged
+    separately and never influence sync status, state, or exit codes.
+    """
+    archive_logger = logger.getChild("archive")
+    try:
+        from student_attendance_archive import (
+            SUCCESS_STATUSES,
+            update_student_archives,
+        )
+
+        by_row_id = {
+            entry.get("rowId"): entry
+            for entry in (result.get("results") or [])
+            if isinstance(entry, dict)
+        }
+        successful_entries = []
+        for record in chunk or []:
+            entry = by_row_id.get(record.get("rowId"))
+            if not entry or str(entry.get("status") or "") not in SUCCESS_STATUSES:
+                continue
+            if not entry.get("studentUid"):
+                continue
+            successful_entries.append(
+                {
+                    "status": entry.get("status"),
+                    "studentUid": entry.get("studentUid"),
+                    "date": record.get("date"),
+                    "checkInTime": record.get("inTime"),
+                    "checkOutTime": record.get("outTime"),
+                }
+            )
+        if not successful_entries:
+            return
+        update_student_archives(
+            backend_url=args.backend_url,
+            successful_entries=successful_entries,
+            logger=archive_logger,
+        )
+    except Exception as exc:
+        archive_logger.error("Student attendance archive update error: %s", exc)
+
+
 def load_rows_with_retry(
     path: Path,
     logger: logging.Logger,
@@ -1714,6 +1764,8 @@ def run_sync(args: argparse.Namespace, logger: logging.Logger) -> int:
         for key, value in counts.items():
             total[key] += value
         state.save()
+        # Secondary local archive only; Firestore sync is already complete.
+        update_archive_after_sync(chunk, result, args, logger)
 
     logger.info(
         "Batch complete: %s synced, %s updated, %s duplicate, %s manual conflict, "

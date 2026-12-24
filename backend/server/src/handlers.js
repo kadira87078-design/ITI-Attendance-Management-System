@@ -44,6 +44,11 @@ const {
   batchAssignmentId,
 } = require("./scopes");
 const { findProfile, ALL_PROFILE_COLLECTIONS } = require("./collections");
+const {
+  allocateStudentUniqueId,
+  addStudentUniqueIdRetirement,
+  isValidStudentUniqueId,
+} = require("./studentUniqueId");
 function statusFromProfile(data){ const d=data||{}; return typeof d.isActive==="boolean" ? (d.isActive?"ACTIVE":"INACTIVE") : (d.status||"INACTIVE"); }
 // Display/filter status for a profile document. New writes keep both `status`
 // and `isActive` in sync; legacy records may only carry `isActive` (or only
@@ -1105,6 +1110,7 @@ async function provisionStudent(caller, row, options = {}) {
   }
 
   let studentDocId = userRecord.uid;
+  let studentUniqueId = null;
   let reservedStudentPhone = "";
   try {
     await adminAuth.setCustomUserClaims(userRecord.uid, { role: "STUDENT" });
@@ -1115,6 +1121,13 @@ async function provisionStudent(caller, row, options = {}) {
 
     const now = new Date();
     const batch = adminDb.batch();
+    // Permanent 5-digit Student Unique ID, allocated server-side only.
+    // Independent of name/roll/trade/device ID/login ID; never user-chosen.
+    studentDocId = userRecord.uid; // approved: doc ID = Auth UID
+    studentUniqueId = await allocateStudentUniqueId(adminDb, {
+      uid: userRecord.uid,
+      studentDocId,
+    });
 
     // Login ID: ROLLNUMBER+TRADE@LMIT (roll/trade are also the identity keys).
     // Unassigned students have no Login ID until a trade is assigned
@@ -1122,9 +1135,9 @@ async function provisionStudent(caller, row, options = {}) {
     const loginId = hasTrade
       ? `${normalizedRollNumber}${canonicalTradeId}@LMIT`
       : null;
-    studentDocId = userRecord.uid; // approved: doc ID = Auth UID
     batch.create(adminDb.collection("Students").doc(studentDocId), {
       name: normalizedName,
+      studentUniqueId,
       loginId,
       email: normalizedEmail,
       phone: studentOptionalFields.phone || "",
@@ -1187,6 +1200,7 @@ async function provisionStudent(caller, row, options = {}) {
     studentKey: studentDocId,
     email: normalizedEmail,
     username: normalizedUsername,
+    studentUniqueId,
     loginId: hasTrade
       ? `${normalizedRollNumber}${canonicalTradeId}@LMIT`
       : null,
@@ -3169,6 +3183,7 @@ function databaseStudentRow(id, data) {
     id,
     uid: d.uid || id,
     name: d.name || "",
+    studentUniqueId: isValidStudentUniqueId(d.studentUniqueId) ? d.studentUniqueId : null,
     rollNumber: d.rollNumber || "",
     loginId: d.loginId || null,
     tradeId: d.tradeId || "",
@@ -4134,6 +4149,12 @@ async function permanentDeleteStudent(ctx) {
   const batch = adminDb.batch();
   if (plan.collectionsToDelete.includes("students") || plan.collectionsToDelete.includes("users")) batch.delete(studentRef);
   if (snapshot.loginId) { const rr = registryRef(snapshot.loginId); if (rr) batch.delete(rr); }
+  // Retire the permanent ID so it can never be reallocated to another student.
+  addStudentUniqueIdRetirement(batch, adminDb, {
+    uniqueId: snapshot.studentUniqueId,
+    uid: authUid,
+    studentDocId: studentDoc.id,
+  });
   if (plan.collectionsToDelete.length > 0) await batch.commit();
 
   let authAlreadyGone = false;
@@ -4645,6 +4666,7 @@ function studentToRecord(id, data) {
       (d.rollNumber && d.tradeId
         ? `${String(d.rollNumber).toUpperCase()}${String(d.tradeId).trim().toUpperCase()}@LMIT`
         : null),
+    studentUniqueId: isValidStudentUniqueId(d.studentUniqueId) ? d.studentUniqueId : null,
     rollNumber: d.rollNumber || "",
     tradeId: d.tradeId || "",
     batchId: d.batchId || "",
