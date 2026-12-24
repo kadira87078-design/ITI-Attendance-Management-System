@@ -6,7 +6,6 @@
  *  - updateOwnProfile role enforcement, persistence, validation and audit
  *  - cross-role normalized-phone uniqueness (index + legacy raw scan)
  *  - concurrent duplicate-phone reservations (transactional index guard)
- *  - adminResetPassword minimum password length alignment (12 chars)
  *
  * Uses an in-memory Firestore/Auth shim installed only for this file; no
  * emulator or production project is contacted.
@@ -24,7 +23,6 @@ const {
   allowedSelfProfileFields,
   assertSelfProfileFieldsAllowed,
   updateOwnProfile,
-  adminResetPassword,
   provisionStudent,
   provisionTeacher,
   provisionPrincipal,
@@ -590,20 +588,6 @@ describe("updateOwnProfile", () => {
     assert.equal(owner, winnerUid);
     assert.equal(readProfile(winnerUid).phone, "919999988888");
     assert.equal(readProfile(loserUid).phone, "");
-  });
-});
-
-describe("adminResetPassword validation", () => {
-  it("requires at least 12 characters (aligned with Principal creation/Get Credential)", async () => {
-    const admin = { uid: "admin-1", role: "ADMIN", status: "ACTIVE" };
-    await assert.rejects(
-      adminResetPassword(makeCtx(admin, { targetUid: "principal-1", newPassword: "short123" })),
-      /at least 12 characters/,
-    );
-    await assert.rejects(
-      adminResetPassword(makeCtx(admin, { targetUid: "principal-1", newPassword: "12345678" })),
-      /at least 12 characters/,
-    );
   });
 });
 

@@ -4,13 +4,20 @@ import { Button } from '../../../components/common/Button';
 import { Input } from '../../../components/common/Input';
 import { authService } from '../services/authService';
 
+// ADMIN-only password reset via email OTP.
+// Steps: (1) enter the ADMIN email, (2) enter the OTP sent to that email,
+// (3) set a new password (twice) and confirm. The OTP is generated and
+// verified by the backend; it is never shown in the frontend.
 export const ForgotPassword = () => {
+  const [step, setStep] = useState('email'); // email | otp | password | done
   const [email, setEmail] = useState('');
-  const [sent, setSent] = useState(false);
+  const [otp, setOtp] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
-  const submit = async (e) => {
+  const submitEmail = async (e) => {
     e.preventDefault();
     if (!email.trim()) {
       setError('Please enter your email address.');
@@ -19,10 +26,50 @@ export const ForgotPassword = () => {
     setError('');
     setLoading(true);
     try {
-      await authService.requestPasswordReset(email.trim());
-      setSent(true);
+      await authService.requestAdminPasswordReset(email.trim());
+      setStep('otp');
     } catch (err) {
       setError(err.message || 'Could not process the request. Please try again.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const submitOtp = async (e) => {
+    e.preventDefault();
+    if (!otp.trim()) {
+      setError('Please enter the verification code.');
+      return;
+    }
+    setError('');
+    setLoading(true);
+    try {
+      await authService.verifyAdminPasswordResetOtp(email, otp);
+      setStep('password');
+    } catch (err) {
+      setError(err.message || 'Verification failed. Please try again.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const submitPassword = async (e) => {
+    e.preventDefault();
+    if (!newPassword) {
+      setError('Enter a new password.');
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setError('New passwords do not match.');
+      return;
+    }
+    setError('');
+    setLoading(true);
+    try {
+      await authService.completeAdminPasswordReset(email, newPassword, confirmNewPassword);
+      setStep('done');
+    } catch (err) {
+      setError(err.message || 'Could not reset the password. Please try again.');
     } finally {
       setLoading(false);
     }
@@ -33,47 +80,93 @@ export const ForgotPassword = () => {
       <div className="card login-card">
         <img className="logo" src="/assets/logo.png" alt="Lalji Mehrotra Technical Institute logo" />
         <h1>Forgot password</h1>
-        <p className="login-sub">Enter your institute email and we will send reset instructions.</p>
+        <p className="login-sub">
+          {step === 'email' && 'Enter your ADMIN email address. A verification code will be sent to that address.'}
+          {step === 'otp' && 'Enter the verification code sent to your email.'}
+          {step === 'password' && 'Set a new password for your ADMIN account.'}
+          {step === 'done' && 'Your password has been changed successfully.'}
+        </p>
 
-        {sent ? (
-          <>
-            <div className="error-banner" style={{ background: '#e6f7ef', borderColor: '#bfe6d2', color: '#138454' }} role="status">
-              If an account exists for “{email}”, reset instructions have been sent.
-              On the local emulator, the reset link is printed in the Firebase Auth
-              emulator log.
-            </div>
-            <Link to="/login" className="btn btn-primary" style={{ width: '100%', justifyContent: 'center' }}>
-              Back to login
-            </Link>
-          </>
-        ) : (
-          <>
-            {error && (
-              <div className="error-banner" role="alert">
-                {error}
-              </div>
-            )}
-            <form onSubmit={submit} noValidate>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 13 }}>
-                <Input
-                  label="Email"
-                  name="email"
-                  type="email"
-                  autoComplete="email"
-                  placeholder="Your institute email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                />
-                <Button type="submit" variant="primary" disabled={loading} style={{ width: '100%', padding: 10 }}>
-                  {loading ? 'Sending…' : 'Send reset instructions'}
-                </Button>
-              </div>
-            </form>
-            <div style={{ textAlign: 'center', marginTop: 14 }}>
-              <Link to="/login">Back to login</Link>
-            </div>
-          </>
+        {error && (
+          <div className="error-banner" role="alert">
+            {error}
+          </div>
         )}
+
+        {step === 'email' && (
+          <form onSubmit={submitEmail} noValidate>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 13 }}>
+              <Input
+                label="Email"
+                name="email"
+                type="email"
+                autoComplete="email"
+                placeholder="Your ADMIN email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+              />
+              <Button type="submit" variant="primary" disabled={loading} style={{ width: '100%', padding: 10 }}>
+                {loading ? 'Sending…' : 'Continue'}
+              </Button>
+            </div>
+          </form>
+        )}
+
+        {step === 'otp' && (
+          <form onSubmit={submitOtp} noValidate>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 13 }}>
+              <Input
+                label="Verification code"
+                name="otp"
+                type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                placeholder="Enter the code from the email"
+                value={otp}
+                onChange={(e) => setOtp(e.target.value)}
+              />
+              <Button type="submit" variant="primary" disabled={loading} style={{ width: '100%', padding: 10 }}>
+                {loading ? 'Verifying…' : 'Verify OTP'}
+              </Button>
+            </div>
+          </form>
+        )}
+
+        {step === 'password' && (
+          <form onSubmit={submitPassword} noValidate>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 13 }}>
+              <Input
+                label="New Password"
+                name="newPassword"
+                type="password"
+                autoComplete="new-password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+              />
+              <Input
+                label="Confirm New Password"
+                name="confirmNewPassword"
+                type="password"
+                autoComplete="new-password"
+                value={confirmNewPassword}
+                onChange={(e) => setConfirmNewPassword(e.target.value)}
+              />
+              <Button type="submit" variant="primary" disabled={loading} style={{ width: '100%', padding: 10 }}>
+                {loading ? 'Changing…' : 'Change Password'}
+              </Button>
+            </div>
+          </form>
+        )}
+
+        {step === 'done' && (
+          <div className="error-banner" style={{ background: '#e6f7ef', borderColor: '#bfe6d2', color: '#138454' }} role="status">
+            Your password has been changed successfully. You can now sign in with the new password.
+          </div>
+        )}
+
+        <div style={{ textAlign: 'center', marginTop: 14 }}>
+          <Link to="/login">Back to login</Link>
+        </div>
       </div>
     </div>
   );

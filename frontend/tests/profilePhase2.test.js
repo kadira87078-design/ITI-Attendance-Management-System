@@ -91,38 +91,16 @@ describe('Phase 2 student default password (Fix D)', () => {
   });
 });
 
-describe('Phase 2 Principal Get Credential (Fix G)', () => {
+describe('Principal Get Credential removed (adminResetPassword removed)', () => {
   const src = read('src/features/shared/principals/PrincipalsPage.jsx');
 
-  it('is ADMIN-only (principal.manage) and calls the audited adminResetPassword callable', () => {
-    assert.ok(src.includes("const canManage = can('principal.manage');"));
-    assert.ok(src.includes("callFunction('adminResetPassword', {"));
-    assert.ok(src.includes('Get Credential'));
+  it('does not call the adminResetPassword callable', () => {
+    assert.ok(!src.includes('adminResetPassword'));
   });
 
-  it('never persists the new password in Firestore or browser storage', () => {
-    assert.ok(!src.includes('setDoc'));
-    assert.ok(!src.includes('updateDoc'));
-    assert.ok(!src.includes('localStorage'));
-    assert.ok(!src.includes('sessionStorage'));
-    assert.ok(!src.includes('passwordHash'));
-  });
-
-  it('enforces a 12-character minimum with confirmation and clears issued secret on close', () => {
-    assert.ok(src.includes('next.length < 12'));
-    assert.ok(src.includes('next !== credentialForm.confirmPassword'));
-    assert.ok(src.includes('setIssuedCredential(null)'));
-    const closeStart = src.indexOf('const closeCredential = () => {');
-    const closeEnd = src.indexOf('};', closeStart);
-    assert.ok(closeStart > -1 && closeEnd > closeStart);
-    const closeBlock = src.slice(closeStart, closeEnd);
-    assert.ok(closeBlock.includes('setIssuedCredential(null)'));
-    assert.ok(closeBlock.includes('setCredentialForm(emptyCredentialForm)'));
-  });
-
-  it('explains that existing passwords cannot be viewed and credential is shown once', () => {
-    assert.ok(src.includes('Existing passwords cannot be viewed or recovered'));
-    assert.ok(src.includes('shown only once'));
+  it('does not contain the Get Credential modal', () => {
+    assert.ok(!src.includes('Get Credential'));
+    assert.ok(!src.includes('credentialTarget'));
   });
 });
 

@@ -1,10 +1,6 @@
 import {
-  EmailAuthProvider,
-  reauthenticateWithCredential,
-  sendPasswordResetEmail,
   signInWithEmailAndPassword,
-  signOut,
-  updatePassword
+  signOut
 } from 'firebase/auth';
 import {
   Timestamp,
@@ -352,30 +348,43 @@ export const authService = {
     }
   },
 
-  async requestPasswordReset(email) {
+  // ADMIN password reset via email OTP (Forgot Password flow). The OTP is
+  // generated and verified by the backend; it is never exposed here.
+  async requestAdminPasswordReset(email) {
     const value = String(email || '').trim();
     if (!value) throw new Error('Enter your email address.');
     try {
-      await sendPasswordResetEmail(auth, value);
-      return true;
+      return await callFunction('requestAdminPasswordReset', { email: value });
     } catch (err) {
-      if (err?.code === 'auth/user-not-found') {
-        return true;
-      }
-      throw friendlyAuthError(err);
+      throw new Error(err?.message || 'Could not request a reset code. Please try again.');
     }
   },
 
-  async changePassword(currentPassword, nextPassword) {
-    const user = auth.currentUser;
-    if (!user?.email) throw new Error('You are not signed in.');
+  async verifyAdminPasswordResetOtp(email, otp) {
+    const value = String(email || '').trim();
+    const code = String(otp || '').trim();
+    if (!value) throw new Error('Enter your email address.');
+    if (!code) throw new Error('Enter the OTP you received.');
     try {
-      const credential = EmailAuthProvider.credential(user.email, currentPassword);
-      await reauthenticateWithCredential(user, credential);
-      await updatePassword(user, nextPassword);
-      return true;
+      return await callFunction('verifyAdminPasswordResetOtp', { email: value, otp: code });
     } catch (err) {
-      throw friendlyAuthError(err);
+      throw new Error(err?.message || 'OTP verification failed. Please try again.');
+    }
+  },
+
+  async completeAdminPasswordReset(email, newPassword, confirmNewPassword) {
+    const value = String(email || '').trim();
+    if (!value) throw new Error('Enter your email address.');
+    if (!newPassword || typeof newPassword !== 'string') throw new Error('Enter a new password.');
+    if (!confirmNewPassword || typeof confirmNewPassword !== 'string') throw new Error('Confirm the new password.');
+    try {
+      return await callFunction('completeAdminPasswordReset', {
+        email: value,
+        newPassword,
+        confirmNewPassword
+      });
+    } catch (err) {
+      throw new Error(err?.message || 'Could not reset the password. Please try again.');
     }
   },
 

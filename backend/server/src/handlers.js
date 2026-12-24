@@ -14,7 +14,7 @@
 // receiveRfidEvent / processMachineAttendance, and a submission-only
 // studentAdditionRequest (the original provisioned an account immediately).
 
-const { randomBytes, createHash, timingSafeEqual } = require("crypto");
+const { randomBytes, createHash, timingSafeEqual, randomInt } = require("crypto");
 const { admin, adminAuth, adminDb } = require("./admin");
 const {
   HttpError,
@@ -2929,46 +2929,201 @@ async function permanentDeletePrincipal(ctx) {
   };
 }
 
-// Password reset via this endpoint is only for ADMIN/PRINCIPAL accounts.
+// ---------------------------------------------------------------------------
+// ADMIN password reset via email OTP (the only permitted ADMIN password
+// change). Flow: request an OTP by email (requestAdminPasswordReset) ->
+// verify the OTP (verifyAdminPasswordResetOtp, single-use, expiring) ->
+// set a new password (completeAdminPasswordReset).
 // TEACHER and STUDENT passwords are never resettable here (their initial
-// passwords come from the fixed creation policies), and teachers/students
-// cannot change their own passwords through the UI either.
-function assertAdminPasswordResetAllowed(targetRole) {
-  if (targetRole === "TEACHER" || targetRole === "STUDENT") {
-    throw new HttpError(
-      "permission-denied",
-      "Password reset is not available for teacher or student accounts.",
-    );
-  }
+// passwords come from the fixed creation policies), and no other
+// password-change endpoint exists.
+// ---------------------------------------------------------------------------
+
+const ADMIN_PASSWORD_RESET_COLLECTION = "adminPasswordResetOtps";
+const ADMIN_PASSWORD_RESET_OTP_TTL_MS = 10 * 60 * 1000; // OTP valid for 10 minutes
+const ADMIN_PASSWORD_RESET_SESSION_TTL_MS = 5 * 60 * 1000; // reset session valid for 5 minutes
+const ADMIN_PASSWORD_RESET_MIN_PASSWORD_LENGTH = 12;
+
+function hashAdminResetOtp(value) {
+  return createHash("sha256").update(String(value)).digest("hex");
 }
 
-async function adminResetPassword(ctx) {
-  const caller = await ctx.requireAdmin();
-  const { targetUid, newPassword } = ctx.data || {};
-  if (!isNonEmptyString(targetUid)) {
-    throw new HttpError("invalid-argument", "Target UID is required.");
+function generateAdminResetOtp() {
+  return String(randomInt(100000, 1000000));
+}
+
+function assertOtpHashMatches(providedHash, expectedHash) {
+  const a = Buffer.from(String(providedHash || ""));
+  const b = Buffer.from(String(expectedHash || ""));
+  if (a.length !== b.length || a.length === 0) return false;
+  return timingSafeEqual(a, b);
+}
+
+async function findAdminProfileByEmail(normalizedEmail) {
+  const found = await findProfilesByField("email", normalizedEmail);
+  return found.find((entry) => entry.data && String(entry.data.role || "").toUpperCase() === "ADMIN") || null;
+}
+
+async function findLatestResetDoc(normalizedEmail) {
+  const snap = await adminDb
+    .collection(ADMIN_PASSWORD_RESET_COLLECTION)
+    .where("email", "==", normalizedEmail)
+    .get();
+  let latest = null;
+  for (const doc of snap.docs) {
+    if (!latest || (doc.data().createdAt || 0) > (latest.data().createdAt || 0)) latest = doc;
   }
-  if (!newPassword || typeof newPassword !== "string" || newPassword.length < 12) {
-    throw new HttpError("invalid-argument", "New password must be at least 12 characters.");
+  return latest;
+}
+
+async function sendAdminResetOtpEmail(to, otp) {
+  const host = process.env.SMTP_HOST;
+  if (!host) {
+    throw new HttpError("internal", "Email service is not configured (SMTP_HOST is missing).");
   }
-  const uid = String(targetUid).trim();
+  let nodemailer;
+  try {
+    nodemailer = require("nodemailer");
+  } catch {
+    throw new HttpError("internal", "Email service dependency (nodemailer) is not installed.");
+  }
+  const port = Number(process.env.SMTP_PORT) || 587;
+  const transporter = nodemailer.createTransport({
+    host,
+    port,
+    secure: port === 465,
+    auth: process.env.SMTP_USER ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS } : undefined,
+  });
+  await transporter.sendMail({
+    from: process.env.SMTP_FROM || process.env.SMTP_USER || host,
+    to,
+    subject: "ITI Attendance System - Admin password reset code",
+    text: "Your one-time password (OTP) is " + otp + ". It expires in 10 minutes. If you did not request a password reset, ignore this email.",
+  });
+}
+
+async function requestAdminPasswordReset(ctx) {
+  const { email } = ctx.data || {};
+  const normalizedEmail = normalizeEmailInput(email);
+  const found = await findAdminProfileByEmail(normalizedEmail);
+  if (!found) {
+    throw new HttpError("not-found", "No admin account found for that email.");
+  }
+  const profileData = found.data || {};
+  if (statusFromProfile(profileData) !== "ACTIVE") {
+    throw new HttpError("failed-precondition", "Admin account is not active.");
+  }
+  const otp = generateAdminResetOtp();
+  const docRef = adminDb.collection(ADMIN_PASSWORD_RESET_COLLECTION).doc();
+  await docRef.set({
+    email: normalizedEmail,
+    uid: String(profileData.uid || found.id),
+    otpHash: hashAdminResetOtp(otp),
+    expiresAt: Date.now() + ADMIN_PASSWORD_RESET_OTP_TTL_MS,
+    used: false,
+    kind: "otp",
+    createdAt: Date.now(),
+  });
+  try {
+    await sendAdminResetOtpEmail(normalizedEmail, otp);
+  } catch (err) {
+    // Never leave a stored OTP behind if delivery failed.
+    await docRef.delete().catch(() => {});
+    throw err;
+  }
+  return { status: "sent", email: normalizedEmail };
+}
+
+async function verifyAdminPasswordResetOtp(ctx) {
+  const { email, otp } = ctx.data || {};
+  const normalizedEmail = normalizeEmailInput(email);
+  if (!isNonEmptyString(otp)) {
+    throw new HttpError("invalid-argument", "OTP is required.");
+  }
+  const latest = await findLatestResetDoc(normalizedEmail);
+  if (!latest) {
+    throw new HttpError("not-found", "No password reset request found for that email.");
+  }
+  const data = latest.data() || {};
+  if (data.kind !== "otp") {
+    throw new HttpError("not-found", "No password reset request found for that email.");
+  }
+  if (data.used) {
+    throw new HttpError("invalid-argument", "This OTP has already been used.");
+  }
+  if (Date.now() > data.expiresAt) {
+    await latest.ref.delete().catch(() => {});
+    throw new HttpError("invalid-argument", "This OTP has expired.");
+  }
+  if (!assertOtpHashMatches(hashAdminResetOtp(String(otp).trim()), data.otpHash)) {
+    throw new HttpError("invalid-argument", "Incorrect OTP.");
+  }
+  // Single-use: mark the OTP as used, then create a one-time reset session.
+  await adminDb
+    .collection(ADMIN_PASSWORD_RESET_COLLECTION)
+    .doc(latest.id)
+    .update({ used: true });
+  const sessionRef = adminDb.collection(ADMIN_PASSWORD_RESET_COLLECTION).doc();
+  await sessionRef.set({
+    email: normalizedEmail,
+    uid: String(data.uid || ""),
+    kind: "session",
+    expiresAt: Date.now() + ADMIN_PASSWORD_RESET_SESSION_TTL_MS,
+    consumed: false,
+    createdAt: Date.now(),
+  });
+  return { verified: true };
+}
+
+async function completeAdminPasswordReset(ctx) {
+  const { email, newPassword, confirmNewPassword } = ctx.data || {};
+  const normalizedEmail = normalizeEmailInput(email);
+  if (!newPassword || typeof newPassword !== "string" || newPassword.length < ADMIN_PASSWORD_RESET_MIN_PASSWORD_LENGTH) {
+    throw new HttpError(
+      "invalid-argument",
+      "New password must be at least " + ADMIN_PASSWORD_RESET_MIN_PASSWORD_LENGTH + " characters.",
+    );
+  }
+  if (typeof confirmNewPassword !== "string" || confirmNewPassword !== newPassword) {
+    throw new HttpError("invalid-argument", "New passwords do not match.");
+  }
+  const latest = await findLatestResetDoc(normalizedEmail);
+  if (!latest) {
+    throw new HttpError("not-found", "No verified password reset request for that email.");
+  }
+  const data = latest.data() || {};
+  if (data.kind !== "session") {
+    throw new HttpError("not-found", "No verified password reset request for that email.");
+  }
+  if (Date.now() > data.expiresAt) {
+    await latest.ref.delete().catch(() => {});
+    throw new HttpError("invalid-argument", "Password reset session has expired.");
+  }
+  const uid = String(data.uid || "");
+  if (!uid) {
+    throw new HttpError("not-found", "No verified password reset request for that email.");
+  }
+  // Consume the session first (single-use), then update the password.
+  await latest.ref.delete().catch(() => {});
   const foundProfile = await findProfile(adminDb, uid);
-  if (!foundProfile) {
-    throw new HttpError("not-found", "User not found.");
+  if (!foundProfile || String(foundProfile.role || "").toUpperCase() !== "ADMIN") {
+    throw new HttpError("not-found", "Password reset request is no longer valid.");
   }
-  assertAdminPasswordResetAllowed(foundProfile.role);
+  if (statusFromProfile(foundProfile.data) !== "ACTIVE") {
+    throw new HttpError("failed-precondition", "Admin account is not active.");
+  }
   await adminAuth.updateUser(uid, { password: newPassword });
   try {
     await logAudit({
-      actorUid: caller.uid,
+      actorUid: null,
       targetUid: uid,
       action: AuditAction.PASSWORD_RESET_ADMIN,
-      details: { targetUid: uid, resetBy: caller.uid },
+      details: { targetUid: uid, method: "email-otp" },
     });
   } catch (err) {
-    console.error("Failed to write audit log for adminResetPassword.", err);
+    console.error("Failed to write audit log for completeAdminPasswordReset.", err);
   }
-  return { uid, reset: true };
+  return { ok: true, uid };
 }
 
 // ---------------------------------------------------------------------------
@@ -7243,8 +7398,9 @@ module.exports = {
   planPrincipalPermanentDeletion,
   normalizeEmailInput,
   assertEmailAvailable,
-  adminResetPassword,
-  assertAdminPasswordResetAllowed,
+  requestAdminPasswordReset,
+  verifyAdminPasswordResetOtp,
+  completeAdminPasswordReset,
   exportTradeCredentials,
   getDatabaseOverview,
   listDatabaseRecords,
@@ -7329,8 +7485,9 @@ module.exports.handlers = {
   permanentDeletePrincipal,
   planPrincipalPermanentDeletion,
   updateOwnProfile,
-  adminResetPassword,
-  assertAdminPasswordResetAllowed,
+  requestAdminPasswordReset,
+  verifyAdminPasswordResetOtp,
+  completeAdminPasswordReset,
   exportTradeCredentials,
   getDatabaseOverview,
   listDatabaseRecords,

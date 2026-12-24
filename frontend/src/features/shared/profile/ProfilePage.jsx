@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { KeyRound, UserRound } from 'lucide-react';
+import { UserRound } from 'lucide-react';
 import { useAuth } from '../../../app/providers/AuthProvider';
 import { authService } from '../../auth/services/authService';
 import { Avatar } from '../../../components/common/Avatar';
@@ -12,13 +12,6 @@ import { joiningDateDisplay } from '../../../utils/dateUtils';
 
 export const ProfilePage = () => {
   const { user, can, refreshUser } = useAuth();
-  const [showPw, setShowPw] = useState(false);
-  const [current, setCurrent] = useState('');
-  const [next, setNext] = useState('');
-  const [confirm, setConfirm] = useState('');
-  const [pwError, setPwError] = useState('');
-  const [pwSuccess, setPwSuccess] = useState('');
-  const [pwSaving, setPwSaving] = useState(false);
   const [displayName, setDisplayName] = useState('');
   const [nameSaving, setNameSaving] = useState(false);
   const [nameMessage, setNameMessage] = useState('');
@@ -53,30 +46,6 @@ export const ProfilePage = () => {
   // ADMIN/PRINCIPAL may edit their own phone/home address via the trusted
   // backend callable (Fix A + C uniqueness enforcement).
   const canEditContact = (isAdmin || isPrincipal || isTeacher) && can('profile.edit');
-
-  const submitPassword = async () => {
-    setPwError('');
-    setPwSuccess('');
-    // Password changes are an Administrator self-service action here;
-    // teachers/students receive resets from the Administrator instead.
-    if (!isAdmin) return setPwError('Password changes are restricted to administrators.');
-    if (!current) return setPwError('Enter your current password.');
-    if (next.length < 6) return setPwError('New password must be at least 6 characters.');
-    if (next !== confirm) return setPwError('New passwords do not match.');
-
-    setPwSaving(true);
-    try {
-      await authService.changePassword(current, next);
-      setPwSuccess('Password changed successfully.');
-      setCurrent('');
-      setNext('');
-      setConfirm('');
-    } catch (err) {
-      setPwError(err.message || 'Could not change your password.');
-    } finally {
-      setPwSaving(false);
-    }
-  };
 
   const saveDisplayName = async () => {
     setNameError('');
@@ -171,11 +140,6 @@ export const ProfilePage = () => {
               {isStudent && <Link className="btn btn-sm" to={`/students/${user.studentId}`}>View my attendance</Link>}
             </div>
           </div>
-          {isAdmin && can('profile.edit') && (
-            <Button onClick={() => { setShowPw(true); setPwError(''); setPwSuccess(''); }}>
-              <KeyRound size={15} /> Change password
-            </Button>
-          )}
         </div>
 
         {canEditDisplayName && (
@@ -303,21 +267,6 @@ export const ProfilePage = () => {
         <Input label="New email" name="ownEmail" type="email" autoComplete="email" value={emailDraft} onChange={(e) => setEmailDraft(e.target.value)} placeholder="name@institute.edu" />
       </Modal>
 
-      <Modal open={showPw} onClose={() => setShowPw(false)} title="Change password"
-        footer={
-          <>
-            <Button onClick={() => setShowPw(false)}>Cancel</Button>
-            <Button variant="primary" onClick={submitPassword} disabled={pwSaving}>
-              {pwSaving ? 'Changing…' : 'Change password'}
-            </Button>
-          </>
-        }>
-        {pwError && <div className="error-banner" role="alert">{pwError}</div>}
-        {pwSuccess && <div className="error-banner" style={{ background: '#e6f7ef', borderColor: '#bfe6d2', color: '#138454' }} role="status">{pwSuccess}</div>}
-        <Input label="Current password" name="currentPassword" type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} />
-        <Input label="New password" name="newPassword" type="password" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} />
-        <Input label="Confirm new password" name="confirmPassword" type="password" autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} />
-      </Modal>
     </div>
   );
 };

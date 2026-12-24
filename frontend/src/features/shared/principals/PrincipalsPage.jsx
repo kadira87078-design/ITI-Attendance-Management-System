@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Pencil, KeyRound, Trash2, Copy } from 'lucide-react';
+import { Pencil, Trash2, Copy } from 'lucide-react';
 import { useAuth } from '../../../app/providers/AuthProvider';
 import { callFunction } from '../../../services/api';
 import { DataTable } from '../../../components/common/DataTable';
@@ -7,17 +7,7 @@ import { StatusPill } from '../../../components/common/StatusPill';
 import { Loader } from '../../../components/common/Loader';
 import { Modal } from '../../../components/common/Modal';
 import { Button } from '../../../components/common/Button';
-import { Input } from '../../../components/common/Input';
 import { PrincipalFormModal } from './PrincipalFormModal';
-
-const emptyCredentialForm = { password: '', confirmPassword: '' };
-
-const buildPrincipalCredentialText = (credential) =>
-  [
-    `Name: ${credential?.name || ''}`,
-    `Login ID: ${credential?.loginId || ''}`,
-    `Password: ${credential?.password || ''}`
-  ].join('\n');
 
 export const PrincipalsPage = () => {
   const { can } = useAuth();
@@ -27,14 +17,6 @@ export const PrincipalsPage = () => {
   const [notice, setNotice] = useState('');
   const [showForm, setShowForm] = useState(false);
   const [editingPrincipal, setEditingPrincipal] = useState(null);
-  const [credentialTarget, setCredentialTarget] = useState(null);
-  const [credentialForm, setCredentialForm] = useState(emptyCredentialForm);
-  const [credentialError, setCredentialError] = useState('');
-  const [credentialBusy, setCredentialBusy] = useState(false);
-  // Newly issued credential held only in component memory and cleared when
-  // the dialog closes. Firebase Auth passwords are never readable back.
-  const [issuedCredential, setIssuedCredential] = useState(null);
-  const [copyState, setCopyState] = useState('idle');
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deleteError, setDeleteError] = useState('');
   const [deleteBusy, setDeleteBusy] = useState(false);
@@ -112,66 +94,6 @@ export const PrincipalsPage = () => {
     }
   };
 
-  const openCredential = (principal) => {
-    setCredentialTarget(principal);
-    setCredentialForm(emptyCredentialForm);
-    setCredentialError('');
-    setIssuedCredential(null);
-    setCopyState('idle');
-  };
-
-  const closeCredential = () => {
-    if (credentialBusy) return;
-    setCredentialTarget(null);
-    setCredentialForm(emptyCredentialForm);
-    setCredentialError('');
-    setIssuedCredential(null);
-    setCopyState('idle');
-  };
-
-  const issueCredential = async () => {
-    if (!credentialTarget) return;
-    setCredentialError('');
-    setCopyState('idle');
-    const next = credentialForm.password;
-    if (!next || next.length < 12) {
-      setCredentialError('Password must be at least 12 characters.');
-      return;
-    }
-    if (next !== credentialForm.confirmPassword) {
-      setCredentialError('Passwords do not match.');
-      return;
-    }
-    setCredentialBusy(true);
-    try {
-      await callFunction('adminResetPassword', {
-        targetUid: credentialTarget.uid,
-        newPassword: next
-      });
-      setIssuedCredential({
-        name: credentialTarget.name || '',
-        loginId: credentialTarget.loginId || credentialTarget.email || '',
-        password: next
-      });
-      setCredentialForm(emptyCredentialForm);
-      setNotice(`New credential issued for ${credentialTarget.name || credentialTarget.email}.`);
-    } catch (err) {
-      setCredentialError(err.message || 'Could not issue a new credential.');
-    } finally {
-      setCredentialBusy(false);
-    }
-  };
-
-  const copyIssuedCredential = async () => {
-    if (!issuedCredential) return;
-    try {
-      await navigator.clipboard.writeText(buildPrincipalCredentialText(issuedCredential));
-      setCopyState('copied');
-    } catch {
-      setCopyState('failed');
-    }
-  };
-
   const columns = [
     {
       key: 'name',
@@ -196,14 +118,6 @@ export const PrincipalsPage = () => {
               <span className="row-actions" onClick={(e) => e.stopPropagation()}>
                 <button type="button" className="btn btn-sm" aria-label={`Edit ${row.name}`} onClick={() => openEdit(row)}>
                   <Pencil size={13} /> Edit
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  aria-label={`Get Credential for ${row.name}`}
-                  onClick={() => openCredential(row)}
-                >
-                  <KeyRound size={13} /> Get Credential
                 </button>
                 <button type="button" className="btn btn-sm" aria-label={`Copy email for ${row.name}`} onClick={() => copyEmail(row)}>
                   <Copy size={13} /> Copy email
@@ -235,7 +149,7 @@ export const PrincipalsPage = () => {
       {loadError && (
         <div className="error-banner" role="alert">
           {loadError}
-          <button type="button" className="btn btn-sm" onClick={load} style={{ marginLeft: 8 }}>
+          <button className="btn btn-sm" onClick={load} style={{ marginLeft: 8 }}>
             Retry
           </button>
         </div>
@@ -275,8 +189,7 @@ export const PrincipalsPage = () => {
       >
         {deleteError && <div className="error-banner" role="alert">{deleteError}</div>}
         <p style={{ marginTop: 0 }}>
-          This permanently deletes the principal account below, including the login. This cannot be undone.
-          Historical approval and audit records are preserved.
+          This permanently deletes the principal account below, including the login. This cannot be undone. Historical approval and audit records are preserved.
         </p>
         <div className="kv-grid" style={{ marginBottom: 14 }}>
           <div className="kv"><div className="k">Record type</div><div className="v">Principal account</div></div>
@@ -284,115 +197,6 @@ export const PrincipalsPage = () => {
           <div className="kv"><div className="k">Login ID</div><div className="v">{deleteTarget?.loginId || deleteTarget?.email || '—'}</div></div>
           <div className="kv"><div className="k">Email</div><div className="v">{deleteTarget?.email || '—'}</div></div>
         </div>
-      </Modal>
-
-      <Modal
-        open={!!credentialTarget}
-        onClose={closeCredential}
-        title="Get Credential"
-        footer={
-          issuedCredential ? (
-            <>
-              <Button onClick={copyIssuedCredential}>
-                {copyState === 'copied' ? 'Copied' : 'Copy credential'}
-              </Button>
-              <Button variant="primary" onClick={closeCredential} disabled={credentialBusy}>
-                Done
-              </Button>
-            </>
-          ) : (
-            <>
-              <Button onClick={closeCredential} disabled={credentialBusy}>Cancel</Button>
-              <Button variant="primary" onClick={issueCredential} disabled={credentialBusy}>
-                {credentialBusy ? 'Issuing...' : 'Set password & show credential'}
-              </Button>
-            </>
-          )
-        }
-      >
-        {credentialTarget && !issuedCredential && (
-          <div>
-            <p style={{ marginTop: 0 }}>
-              <strong>{credentialTarget.name || credentialTarget.email}</strong>
-            </p>
-            <p style={{ color: 'var(--muted)', fontSize: 13 }}>
-              Existing passwords cannot be viewed or recovered. To issue a credential, set a new
-              password for this Principal. The Login ID and the new password will be shown once
-              and are not stored in Firestore or browser storage. This action is audited and
-              restricted to ADMIN accounts.
-            </p>
-            <div className="kv-grid" style={{ marginBottom: 14 }}>
-              <div className="kv"><div className="k">Login ID</div><div className="v">{credentialTarget.loginId || credentialTarget.email || '—'}</div></div>
-              <div className="kv"><div className="k">Email</div><div className="v">{credentialTarget.email || '—'}</div></div>
-            </div>
-            {credentialError && <div className="error-banner" role="alert">{credentialError}</div>}
-            <Input
-              label="New password (min. 12 characters)"
-              name="principalNewPassword"
-              type="password"
-              autoComplete="new-password"
-              value={credentialForm.password}
-              onChange={(e) => setCredentialForm({ ...credentialForm, password: e.target.value })}
-            />
-            <Input
-              label="Confirm new password"
-              name="principalConfirmPassword"
-              type="password"
-              autoComplete="new-password"
-              value={credentialForm.confirmPassword}
-              onChange={(e) => setCredentialForm({ ...credentialForm, confirmPassword: e.target.value })}
-            />
-          </div>
-        )}
-        {issuedCredential && (
-          <div>
-            <p style={{ marginTop: 0 }}>
-              <strong>{issuedCredential.name}</strong> can now sign in with the Login ID and new
-              password below.
-            </p>
-            <div
-              style={{
-                border: '1px solid var(--border, #d9dee7)',
-                borderRadius: 10,
-                padding: '12px 14px',
-                display: 'grid',
-                gap: 8
-              }}
-            >
-              {[
-                ['Name', issuedCredential.name],
-                ['Login ID', issuedCredential.loginId],
-                ['Password', issuedCredential.password]
-              ].map(([label, value]) => (
-                <div key={label} style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}>
-                  <span style={{ color: 'var(--muted)' }}>{label}</span>
-                  <strong
-                    style={{
-                      textAlign: 'right',
-                      wordBreak: 'break-all',
-                      fontFamily: label === 'Password' || label === 'Login ID' ? 'monospace' : 'inherit'
-                    }}
-                  >
-                    {value}
-                  </strong>
-                </div>
-              ))}
-            </div>
-            <p style={{ color: '#b45309', fontSize: 12.5, marginBottom: 0 }}>
-              This password is shown only once and is not stored in the database or in browser
-              storage. Give these details to the Principal now; closing this dialog clears them
-              from memory.
-            </p>
-            {copyState === 'copied' && (
-              <p role="status" style={{ fontSize: 12.5, marginBottom: 0 }}>Copied to clipboard.</p>
-            )}
-            {copyState === 'failed' && (
-              <p role="alert" style={{ fontSize: 12.5, marginBottom: 0 }}>
-                Could not copy automatically. Select the text above and copy it manually.
-              </p>
-            )}
-          </div>
-        )}
       </Modal>
     </div>
   );

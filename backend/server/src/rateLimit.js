@@ -40,9 +40,17 @@ const SYNC_ENDPOINTS = new Set([
   "processMachineAttendance",
 ]);
 
+const SENSITIVE_ENDPOINTS = new Set([
+  "resolveUsername",
+  // ADMIN password reset via email OTP (request / verify / complete).
+  "requestAdminPasswordReset",
+  "verifyAdminPasswordResetOtp",
+  "completeAdminPasswordReset",
+]);
+
 function classifyRequest(pathname, endpointName) {
   if (pathname === "/health" || pathname === "/") return "health";
-  if (endpointName === "resolveUsername") return "sensitive";
+  if (endpointName && SENSITIVE_ENDPOINTS.has(endpointName)) return "sensitive";
   if (endpointName && SYNC_ENDPOINTS.has(endpointName)) return "sync";
   return "general";
 }
