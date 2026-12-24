@@ -2976,30 +2976,59 @@ async function findLatestResetDoc(normalizedEmail) {
   return latest;
 }
 
+// Admin OTP email delivery uses the Resend HTTPS API (SMTP ports are blocked
+// on Render Free). The API key comes only from RESEND_API_KEY; the testing
+// sender onboarding@resend.dev is used until a verified domain is configured.
+const ADMIN_OTP_RESEND_ENDPOINT = "https://api.resend.com/emails";
+const ADMIN_OTP_FROM_EMAIL = "onboarding@resend.dev";
+const ADMIN_OTP_RESEND_TIMEOUT_MS = 15 * 1000;
+
 async function sendAdminResetOtpEmail(to, otp) {
-  const host = process.env.SMTP_HOST;
-  if (!host) {
-    throw new HttpError("internal", "Email service is not configured (SMTP_HOST is missing).");
+  const apiKey = process.env.RESEND_API_KEY;
+  if (!apiKey) {
+    throw new HttpError("internal", "Email service is not configured (RESEND_API_KEY is missing).");
   }
-  let nodemailer;
+
+  let response;
   try {
-    nodemailer = require("nodemailer");
+    response = await fetch(ADMIN_OTP_RESEND_ENDPOINT, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        from: ADMIN_OTP_FROM_EMAIL,
+        to: [to],
+        subject: "ITI Attendance System - Admin password reset code",
+        text: "Your one-time password (OTP) is " + otp + ". It expires in 10 minutes. If you did not request a password reset, ignore this email.",
+      }),
+      signal: AbortSignal.timeout(ADMIN_OTP_RESEND_TIMEOUT_MS),
+    });
   } catch {
-    throw new HttpError("internal", "Email service dependency (nodemailer) is not installed.");
+    // Do not log the underlying error (may include request details); never
+    // expose the API key or OTP.
+    throw new HttpError("internal", "Could not reach the email service. Please try again later.");
   }
-  const port = Number(process.env.SMTP_PORT) || 587;
-  const transporter = nodemailer.createTransport({
-    host,
-    port,
-    secure: port === 465,
-    auth: process.env.SMTP_USER ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS } : undefined,
-  });
-  await transporter.sendMail({
-    from: process.env.SMTP_FROM || process.env.SMTP_USER || host,
-    to,
-    subject: "ITI Attendance System - Admin password reset code",
-    text: "Your one-time password (OTP) is " + otp + ". It expires in 10 minutes. If you did not request a password reset, ignore this email.",
-  });
+
+  // Resend reports failures via HTTP status; a thrown exception alone is not
+  // sufficient evidence of delivery.
+  if (!response.ok) {
+    throw new HttpError(
+      "internal",
+      "Email service rejected the message (HTTP " + response.status + "). Please try again later.",
+    );
+  }
+
+  let payload;
+  try {
+    payload = await response.json();
+  } catch {
+    throw new HttpError("internal", "Email service returned an invalid response. Please try again later.");
+  }
+  if (!payload || typeof payload.id !== "string" || !payload.id) {
+    throw new HttpError("internal", "Email service did not confirm the message. Please try again later.");
+  }
 }
 
 async function requestAdminPasswordReset(ctx) {
