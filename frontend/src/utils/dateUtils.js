@@ -51,15 +51,26 @@ export const isRealDateKey = (key) => {
 };
 
 const holidayEntry = (entry) => {
-  if (typeof entry === 'string') return { date: entry, title: '' };
-  if (entry && typeof entry === 'object') {
-    return { date: entry.date || '', title: entry.title || entry.name || entry.localName || '' };
+  try {
+    if (typeof entry === 'string') return { date: entry, title: '' };
+    if (entry && typeof entry === 'object') {
+      return { date: entry.date || '', title: entry.title || entry.name || entry.localName || '' };
+    }
+    return { date: '', title: '' };
+  } catch (err) {
+    console.error('Error in holidayEntry:', err);
+    return { date: '', title: '' };
   }
-  return { date: '', title: '' };
 };
 
-export const findHolidayEntry = (key, list = []) =>
-  (list || []).map(holidayEntry).find((entry) => entry.date === key) || null;
+export const findHolidayEntry = (key, list = []) => {
+  try {
+    return (list || []).map(holidayEntry).find((entry) => entry.date === key) || null;
+  } catch (err) {
+    console.error('Error in findHolidayEntry:', err);
+    return null;
+  }
+};
 
 /**
  * Single source of truth for automatic/manual day-off classification.
@@ -70,42 +81,47 @@ export const findHolidayEntry = (key, list = []) =>
  * 1st/3rd Saturday off are yellow.
  */
 export const classifyDayOff = (key, { collegeHolidays = [], bankHolidays = [] } = {}) => {
-  if (!isRealDateKey(key)) {
+  try {
+    if (!isRealDateKey(key)) {
+      return { key, isOff: false, kind: null, title: '', color: null };
+    }
+    if (isSunday(key)) {
+      return { key, isOff: true, kind: 'sunday', title: 'Weekly off (Sunday)', color: 'red' };
+    }
+    const bank = findHolidayEntry(key, bankHolidays);
+    if (bank) {
+      return {
+        key,
+        isOff: true,
+        kind: 'bank-holiday',
+        title: bank.title || 'Bank holiday',
+        color: 'red'
+      };
+    }
+    const college = findHolidayEntry(key, collegeHolidays);
+    if (college) {
+      return {
+        key,
+        isOff: true,
+        kind: 'college-holiday',
+        title: college.title || 'College holiday',
+        color: 'yellow'
+      };
+    }
+    if (isFixedHoliday(key)) {
+      return {
+        key,
+        isOff: true,
+        kind: 'saturday-off',
+        title: 'Off day (1st/3rd Saturday)',
+        color: 'yellow'
+      };
+    }
+    return { key, isOff: false, kind: null, title: '', color: null };
+  } catch (err) {
+    console.error('Error in classifyDayOff:', err);
     return { key, isOff: false, kind: null, title: '', color: null };
   }
-  if (isSunday(key)) {
-    return { key, isOff: true, kind: 'sunday', title: 'Weekly off (Sunday)', color: 'red' };
-  }
-  const bank = findHolidayEntry(key, bankHolidays);
-  if (bank) {
-    return {
-      key,
-      isOff: true,
-      kind: 'bank-holiday',
-      title: bank.title || 'Bank holiday',
-      color: 'red'
-    };
-  }
-  const college = findHolidayEntry(key, collegeHolidays);
-  if (college) {
-    return {
-      key,
-      isOff: true,
-      kind: 'college-holiday',
-      title: college.title || 'College holiday',
-      color: 'yellow'
-    };
-  }
-  if (isFixedHoliday(key)) {
-    return {
-      key,
-      isOff: true,
-      kind: 'saturday-off',
-      title: 'Off day (1st/3rd Saturday)',
-      color: 'yellow'
-    };
-  }
-  return { key, isOff: false, kind: null, title: '', color: null };
 };
 
 export const isDayOff = (key, options) => classifyDayOff(key, options).isOff;

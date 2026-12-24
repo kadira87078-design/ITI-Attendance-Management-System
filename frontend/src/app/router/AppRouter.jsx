@@ -16,6 +16,7 @@ import { PrincipalsPage } from '../../features/shared/principals/PrincipalsPage'
 import { AssignmentsPage } from '../../features/shared/assignments/AssignmentsPage';
 import { RequestsPage } from '../../features/shared/requests/RequestsPage';
 import { ProfilePage } from '../../features/shared/profile/ProfilePage';
+import { useAuth } from '../providers/AuthProvider';
 
 const NotFound = () => (
   <div className="not-allowed card">
@@ -25,6 +26,15 @@ const NotFound = () => (
   </div>
 );
 
+// The general Students Section does not exist for TEACHER: any direct
+// /students navigation is redirected to the Dashboard (students remain
+// visible to teachers only inside their assigned Trade details).
+const StudentsRoute = () => {
+  const { user } = useAuth();
+  if (user?.role === 'teacher') return <Navigate to="/dashboard" replace />;
+  return <StudentsPage />;
+};
+
 export const AppRouter = () => (
   <Routes>
     <Route path="/login" element={<Login />} />
@@ -32,7 +42,7 @@ export const AppRouter = () => (
     <Route path="/" element={<ProtectedRoute><AppShell /></ProtectedRoute>}>
       <Route index element={<Navigate to="/dashboard" replace />} />
       <Route path="dashboard" element={<DashboardPage />} />
-      <Route path="students" element={<StudentsPage />} />
+      <Route path="students" element={<StudentsRoute />} />
       <Route path="students/:id" element={<StudentDetailPage />} />
       <Route path="import-students" element={<RoleRoute roles={['admin']}><ImportStudentsPage /></RoleRoute>} />
       <Route path="trades" element={<TradesPage />} />

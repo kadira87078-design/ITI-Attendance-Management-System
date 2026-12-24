@@ -40,18 +40,28 @@ export const STATUS_PRIORITY = {
 export const round1 = (n) => Math.round(n * 10) / 10;
 
 export const holidayScopeOf = (holiday) => {
-  if (!holiday || typeof holiday !== 'object') return 'GLOBAL';
-  return String(holiday.scope || 'GLOBAL').trim().toUpperCase() === 'TRADE' ? 'TRADE' : 'GLOBAL';
+  try {
+    if (!holiday || typeof holiday !== 'object') return 'GLOBAL';
+    return String(holiday.scope || 'GLOBAL').trim().toUpperCase() === 'TRADE' ? 'TRADE' : 'GLOBAL';
+  } catch (err) {
+    console.error('Error in holidayScopeOf:', err);
+    return 'GLOBAL';
+  }
 };
 
 export const holidayTradeIds = (holiday) => {
-  if (!holiday || typeof holiday !== 'object') return [];
-  const raw = Array.isArray(holiday.tradeIds)
-    ? holiday.tradeIds
-    : holiday.tradeId
-      ? [holiday.tradeId]
-      : [];
-  return [...new Set(raw.map((t) => String(t || '').trim().toUpperCase()).filter(Boolean))];
+  try {
+    if (!holiday || typeof holiday !== 'object') return [];
+    const raw = Array.isArray(holiday.tradeIds)
+      ? holiday.tradeIds
+      : holiday.tradeId
+        ? [holiday.tradeId]
+        : [];
+    return [...new Set(raw.map((t) => String(t || '').trim().toUpperCase()).filter(Boolean))];
+  } catch (err) {
+    console.error('Error in holidayTradeIds:', err);
+    return [];
+  }
 };
 
 /**
@@ -61,16 +71,27 @@ export const holidayTradeIds = (holiday) => {
  * like GLOBAL, matching the backend listHolidays visibility rule.
  */
 export const isHolidayApplicable = (holiday, tradeId = '') => {
-  if (!holiday) return false;
-  if (holidayScopeOf(holiday) !== 'TRADE') return true;
-  const ids = holidayTradeIds(holiday);
-  if (!ids.length) return true;
-  const myTrade = String(tradeId || '').trim().toUpperCase();
-  return !!myTrade && ids.includes(myTrade);
+  try {
+    if (!holiday) return false;
+    if (holidayScopeOf(holiday) !== 'TRADE') return true;
+    const ids = holidayTradeIds(holiday);
+    if (!ids.length) return true;
+    const myTrade = String(tradeId || '').trim().toUpperCase();
+    return !!myTrade && ids.includes(myTrade);
+  } catch (err) {
+    console.error('Error in isHolidayApplicable:', err);
+    return false;
+  }
 };
 
-export const applicableHolidaysFor = (holidays = [], tradeId = '') =>
-  (holidays || []).filter((holiday) => isHolidayApplicable(holiday, tradeId));
+export const applicableHolidaysFor = (holidays = [], tradeId = '') => {
+  try {
+    return (holidays || []).filter((holiday) => isHolidayApplicable(holiday, tradeId));
+  } catch (err) {
+    console.error('Error in applicableHolidaysFor:', err);
+    return [];
+  }
+};
 
 /** True when `key` is an off day for a student of `tradeId`. */
 export const isOffDayFor = (key, holidays = [], bankHolidays = [], tradeId = '') =>

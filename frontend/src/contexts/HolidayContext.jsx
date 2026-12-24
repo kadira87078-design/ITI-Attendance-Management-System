@@ -25,14 +25,14 @@ export const HolidayProvider = ({ children }) => {
     getBankHolidays().then(setBankHolidays);
   }, []);
 
-  const addHoliday = useCallback(async (date, title = 'College holiday', scope = 'GLOBAL', tradeIds = []) => {
-    const list = await holidayService.addHoliday(date, title, scope, tradeIds);
+  const addHoliday = useCallback(async (dateKey, title = 'College holiday', scope = 'GLOBAL', tradeIds = []) => {
+    const list = await holidayService.addHoliday(dateKey, title, scope, tradeIds);
     setExtraHolidays(list);
     return list;
   }, []);
 
-  const removeHoliday = useCallback(async (date, holidayId = null) => {
-    const list = await holidayService.removeHoliday(date, holidayId);
+  const removeHoliday = useCallback(async (dateKey, holidayId = null) => {
+    const list = await holidayService.removeHoliday(dateKey, holidayId);
     setExtraHolidays(list);
     return list;
   }, []);
@@ -85,42 +85,53 @@ export const HolidayProvider = ({ children }) => {
   // and TRADE declarations, the GLOBAL declaration makes it an off day for
   // everyone; multiple TRADE declarations have their tradeId sets unioned.
   const allHolidays = useMemo(() => {
-    const byDate = new Map();
-    const add = (entry) => {
-      if (!entry.date) return;
-      const existing = byDate.get(entry.date);
-      if (!existing) {
-        byDate.set(entry.date, entry);
-        return;
-      }
-      const existingGlobal = holidayScopeOf(existing) !== 'TRADE';
-      const entryGlobal = holidayScopeOf(entry) !== 'TRADE';
-      if (entryGlobal && !existingGlobal) {
-        byDate.set(entry.date, { ...entry, title: entry.title || existing.title });
-      } else if (!existingGlobal && !entryGlobal) {
-        byDate.set(entry.date, {
-          ...existing,
-          tradeIds: [...new Set([...holidayTradeIds(existing), ...holidayTradeIds(entry)])]
+    try {
+      const byDate = new Map();
+      const add = (entry) => {
+        if (!entry || !entry.date) return;
+        const existing = byDate.get(entry.date);
+        if (!existing) {
+          byDate.set(entry.date, entry);
+          return;
+        }
+        const existingGlobal = holidayScopeOf(existing) !== 'TRADE';
+        const entryGlobal = holidayScopeOf(entry) !== 'TRADE';
+        if (entryGlobal && !existingGlobal) {
+          byDate.set(entry.date, { ...entry, title: entry.title || existing.title });
+        } else if (!existingGlobal && !entryGlobal) {
+          byDate.set(entry.date, {
+            ...existing,
+            tradeIds: [...new Set([...holidayTradeIds(existing), ...holidayTradeIds(entry)])]
+          });
+        }
+      };
+      // Filter out entries without a date property to prevent "date is not defined" errors
+      const safeExtraHolidays = (extraHolidays || []).filter((h) => h && h.date);
+      const safeBankHolidays = (bankHolidays || []).filter((h) => h && h.date);
+      for (const h of safeExtraHolidays) {
+        add({
+          date: h.date,
+          title: h.title || h.name || 'College holiday',
+          scope: h.scope || 'GLOBAL',
+          tradeIds: Array.isArray(h.tradeIds) ? h.tradeIds : []
         });
       }
-    };
-    for (const h of extraHolidays) {
-      add({
-        date: h.date,
-        title: h.title || h.name || 'College holiday',
-        scope: h.scope || 'GLOBAL',
-        tradeIds: Array.isArray(h.tradeIds) ? h.tradeIds : []
+      for (const h of safeBankHolidays) {
+        add({
+          date: h.date,
+          title: h.title || 'Bank holiday',
+          scope: 'GLOBAL',
+          tradeIds: []
+        });
+      }
+      return [...byDate.values()].sort((a, b) => {
+        if (!a || !a.date || !b || !b.date) return 0;
+        return a.date.localeCompare(b.date);
       });
+    } catch (err) {
+      console.error('Error computing allHolidays:', err);
+      return [];
     }
-    for (const h of bankHolidays) {
-      add({
-        date: h.date,
-        title: h.title || 'Bank holiday',
-        scope: 'GLOBAL',
-        tradeIds: []
-      });
-    }
-    return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
   }, [extraHolidays, bankHolidays]);
 
   return (

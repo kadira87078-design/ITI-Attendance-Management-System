@@ -97,7 +97,7 @@ const fetchStudentRecords = async (studentDocId, legacyUid) => {
   return Array.from(byDate.values());
 };
 
-const fetchStudentDateRecords = async (studentDocId, date, legacyUid) => {
+const fetchStudentDateRecords = async (studentDocId, dateKey, legacyUid) => {
   const byDate = new Map();
   let legacyError = null;
   const legacyKeys = [studentDocId, legacyUid].filter(
@@ -110,7 +110,7 @@ const fetchStudentDateRecords = async (studentDocId, date, legacyUid) => {
       studentUid: studentDocId
     });
     (history.records || [])
-      .filter((raw) => raw.date === date)
+      .filter((raw) => raw.date === dateKey)
       .forEach((raw) => {
         const rec = mapRecord(raw);
         rec.studentUid = studentDocId;
@@ -125,7 +125,7 @@ const fetchStudentDateRecords = async (studentDocId, date, legacyUid) => {
         query(
           collection(db, 'attendance_records'),
           where('studentId', '==', key),
-          where('date', '==', date)
+          where('date', '==', dateKey)
         )
       );
       snapshot.docs.forEach((docSnap) => {
@@ -143,13 +143,13 @@ const fetchStudentDateRecords = async (studentDocId, date, legacyUid) => {
   return Array.from(byDate.values());
 };
 
-const fetchDateRecords = async (date) => {
+const fetchDateRecords = async (dateKey) => {
   // Date-wide attendance comes from the scoped backend report endpoint
   // for every role: teachers cannot run date-wide direct queries under
   // the list rules, and the endpoint overlays lean
   // students/{id}/attendance/{date} times onto legacy records.
   try {
-    const data = await callFunction('getAttendanceReportData', { from: date, to: date });
+    const data = await callFunction('getAttendanceReportData', { from: dateKey, to: dateKey });
     return (data.records || []).map((record) => mapRecord(record));
   } catch (err) {
     throw normalizeError(err, 'Could not load attendance for this date.');
@@ -176,18 +176,18 @@ const fetchRangeRecords = async (start, end) => {
   }
 };
 
-const rowFor = (student, date, status, dayRecords = []) => {
-  const times = summarizeDayTimes(dayRecords);
-  return {
-    ...student,
-    date,
-    status: status || 'No record',
-    inTime: times.inTime,
-    outTime: times.outTime,
-    inLabel: times.inLabel,
-    outLabel: times.outLabel
+  const rowFor = (student, dateKey, status, dayRecords = []) => {
+    const times = summarizeDayTimes(dayRecords);
+    return {
+      ...student,
+      date: dateKey,
+      status: status || 'No record',
+      inTime: times.inTime,
+      outTime: times.outTime,
+      inLabel: times.inLabel,
+      outLabel: times.outLabel
+    };
   };
-};
 
 const groupByStudent = (records) => {
   const byStudent = new Map();
@@ -206,11 +206,11 @@ export const attendanceService = {
    * `records`: [{ studentUid|uid, status: 'PRESENT'|'ABSENT'|'LATE'|'HALF_DAY' }]
    * Returns { processed, skipped } from the backend.
    */
-  async markAttendance(date, records = []) {
+  async markAttendance(dateKey, records = []) {
     const payload = (records || [])
       .map((r) => ({
         studentUid: r.studentUid || r.uid,
-        date,
+        date: dateKey,
         status: String(r.status || '').toUpperCase()
       }))
       .filter((r) => r.studentUid && r.status);

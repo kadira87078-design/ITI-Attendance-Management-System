@@ -222,7 +222,7 @@ export const ImportStudentsPage = () => {
         <h3 className="section-title">2. Choose a file</h3>
         <p className="section-sub">
           Expected columns: <strong>Name</strong>, <strong>Roll Number</strong>,{' '}
-          <strong>Email</strong>, <strong>Phone</strong> (required) and optionally Trade, Batch,
+          <strong>Email</strong> (optional), <strong>Phone</strong> (optional) and optionally Trade, Batch,
           Status (ACTIVE / INACTIVE / SUSPENDED), Username. Extra columns are ignored.
         </p>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginTop: 14 }}>

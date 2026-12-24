@@ -51,14 +51,10 @@ export const StudentDetailPage = () => {
         setNotFound(true);
         return;
       }
-      // Teachers may only view students of their assigned trade.
-      // Phase 7/B2: case-insensitive trade comparison (legacy docs may
-      // store caller-case tradeId; trade codes are canonical upper-case).
-      const myTradeCodes = (user?.trades || []).map((c) => String(c).trim().toUpperCase());
-      if (user?.role === 'teacher' && !myTradeCodes.includes(String(s.tradeId || '').trim().toUpperCase())) {
-        setNotFound(true);
-        return;
-      }
+      // Teachers may only view students of their assigned trades; the
+      // backend getStudent enforces the teacher_assignments scope
+      // authoritatively (profile.trades holds only the primary trade, so
+      // a client-side check would wrongly block other assigned trades).
       setStudent(s);
 
       const tradeList = await tradeService.getTrades();
@@ -120,8 +116,8 @@ export const StudentDetailPage = () => {
       <div className="card" style={{ padding: 32, textAlign: 'center' }}>
         <h2 style={{ color: 'var(--navy)' }}>Student not found</h2>
         <p style={{ color: 'var(--muted)' }}>This record does not exist or you do not have access to it.</p>
-        <Link className="btn btn-primary" to="/students">
-          Back to Students
+        <Link className="btn btn-primary" to={user?.role === 'teacher' ? '/trades' : '/students'}>
+          {user?.role === 'teacher' ? 'Back to Trades' : 'Back to Students'}
         </Link>
       </div>
     );

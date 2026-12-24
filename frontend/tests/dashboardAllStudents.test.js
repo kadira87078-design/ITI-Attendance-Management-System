@@ -24,8 +24,8 @@ describe('Dashboard UI — Monthly Performance in Hero Card', () => {
   });
 
   it('integrates monthly metrics into the existing hero card', () => {
-    // Hero card should still exist with the title
-    assert.ok(dashboard.includes('Overall attendance · all trades'));
+    // Hero card should still exist with the title (role-aware scope label)
+    assert.ok(dashboard.includes('Overall attendance · {scopeLabel}'));
     
     // Hero card should show monthly metrics from allPerformance
     assert.ok(dashboard.includes('allPerformance.totalStudents'));
@@ -64,9 +64,10 @@ describe('Dashboard UI — Monthly Performance in Hero Card', () => {
     );
     
     // Should NOT have centerSub="Present" for the staff donut
+    const heroStart = dashboard.indexOf('Overall attendance · {scopeLabel}');
     const donutSection = dashboard.slice(
-      dashboard.indexOf('Overall attendance · all trades'),
-      dashboard.indexOf('Overall attendance · all trades') + 500
+      heroStart,
+      heroStart + 500
     );
     assert.ok(
       !donutSection.includes('centerSub="Present"') && !donutSection.includes("centerSub='Present'"),

@@ -15,7 +15,7 @@ import { useAuth } from '../../app/providers/AuthProvider';
 
 export const MENU_ITEMS = [
   { key: 'dashboard', label: 'Dashboard', to: '/dashboard', icon: LayoutDashboard, roles: ['admin', 'principal', 'teacher', 'student'] },
-  { key: 'students', label: 'Students', studentLabel: 'My Attendance', to: '/students', icon: Users, roles: ['admin', 'principal', 'teacher', 'student'] },
+  { key: 'students', label: 'Students', studentLabel: 'My Attendance', to: '/students', icon: Users, roles: ['admin', 'principal', 'student'] },
   { key: 'trades', label: 'Trades', to: '/trades', icon: GraduationCap, roles: ['admin', 'principal', 'teacher', 'student'] },
   { key: 'holidays', label: 'Holidays', to: '/holidays', icon: CalendarDays, roles: ['admin', 'principal', 'teacher', 'student'] },
   { key: 'teachers', label: 'Teachers', to: '/teachers', icon: UserCog, roles: ['admin', 'principal'] },

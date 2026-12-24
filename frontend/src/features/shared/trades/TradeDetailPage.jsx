@@ -53,12 +53,14 @@ export const TradeDetailPage = () => {
         setNotFound(true);
         return;
       }
-      // Teachers and students may only open their own assigned trade.
-      // Phase 2.2 (B2): case-insensitive comparison (legacy docs may store
-      // caller-case tradeId; trade doc IDs are canonical).
+      // Students may only open their own trade (profile trade). For
+      // TEACHER, getTradeByCode() already returns only trades visible via
+      // the backend listTrades scope (teacher_assignments); the profile
+      // holds only the primary trade, so a client-side profile check
+      // would wrongly block other assigned trades. Backend enforces scope.
       const myTradeCodes = (user.trades || []).map((c) => String(c).trim().toUpperCase());
       if (
-        (user?.role === 'teacher' || user?.role === 'student') &&
+        user?.role === 'student' &&
         !myTradeCodes.includes(String(found.code).trim().toUpperCase())
       ) {
         setNotFound(true);

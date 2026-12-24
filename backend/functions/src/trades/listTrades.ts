@@ -1,8 +1,8 @@
 /**
  * List trades with optional status filtering.
  *
- * PRINCIPAL may see all trades. TEACHER and STUDENT may read trades for
- * reference (rules allow authenticated reads). The enrollment count query is
+ * PRINCIPAL may see all trades. TEACHER only sees trades in their assigned
+ * scope; STUDENT only their own trade. The enrollment count query is
  * chunked and skipped entirely when there are no trades, which fixes the
  * `where("tradeId", "in", [])` crash on an empty database.
  */
@@ -11,7 +11,8 @@ import { onCall } from "firebase-functions/v2/https";
 import { HttpsError } from "firebase-functions/v2/https";
 import { adminDb } from "../utils/admin";
 import { getCallerUser, requireAnyAuthenticated } from "../utils/authz";
-import { chunk } from "../utils/scopes";
+import { chunk, getTeacherScope } from "../utils/scopes";
+import { resolveStudentDoc } from "../utils/students";
 import { isValidStatus, USER_STATUSES } from "../utils/permissions";
 
 export interface TradeRecord {
@@ -62,7 +63,27 @@ export const listTrades = onCall<ListTradesRequest>(
       return { trades: [] };
     }
 
-    const tradeIds = snapshot.docs.map((doc) => doc.id);
+    // Scope the visible trades per caller: TEACHER sees only assigned
+    // trades; STUDENT sees only their own trade. ADMIN/PRINCIPAL see all.
+    let visibleDocs = snapshot.docs;
+    if (caller.role === "TEACHER") {
+      const scope = await getTeacherScope(caller.uid);
+      const assigned = new Set(scope.tradeIds.map((id) => String(id || "").trim().toUpperCase()));
+      visibleDocs = visibleDocs.filter((doc) => assigned.has(String(doc.id || "").trim().toUpperCase()));
+    } else if (caller.role === "STUDENT") {
+      const studentDoc = await resolveStudentDoc(caller.uid);
+      const ownTradeId = studentDoc
+        ? String((studentDoc.data() ?? {}).tradeId || "").trim().toUpperCase()
+        : "";
+      visibleDocs = visibleDocs.filter(
+        (doc) => String(doc.id || "").trim().toUpperCase() === ownTradeId,
+      );
+    }
+    if (visibleDocs.length === 0) {
+      return { trades: [] };
+    }
+
+    const tradeIds = visibleDocs.map((doc) => doc.id);
     const countMap: Record<string, number> = {};
 
     for (const group of chunk(tradeIds)) {
@@ -78,7 +99,11 @@ export const listTrades = onCall<ListTradesRequest>(
       });
     }
 
-    const trades: TradeRecord[] = snapshot.docs.map((doc) => {
+    if (caller.role === "STUDENT" && visibleDocs.length > 0) {
+      countMap[visibleDocs[0].id] = 1;
+    }
+
+    const trades: TradeRecord[] = visibleDocs.map((doc) => {
       const data = doc.data() ?? {};
       return {
         id: doc.id,

@@ -184,6 +184,19 @@ function installDb() {
               }
               return querySnapshot(docs);
             }
+            if (field === "uid" && op === "==") {
+              // resolveStudentDoc queries by uid
+              const roleData = roleStores.students.get(value);
+              if (roleData) {
+                return querySnapshot([docSnapshot(value, roleData)]);
+              }
+              // Also check studentDocs for uid field
+              const studentDoc = studentDocs.find((doc) => doc.data().uid === value);
+              if (studentDoc) {
+                return querySnapshot([docSnapshot(studentDoc.id, studentDoc.data())]);
+              }
+              return querySnapshot([]);
+            }
             return querySnapshot([]);
           }),
         })),
@@ -383,7 +396,15 @@ describe("Trades - Cloud Functions", () => {
     });
 
     it("allows STUDENT to read trades for reference", async () => {
+      // Student must have a trade assigned to see it
       setCaller("student-1", "STUDENT");
+      roleStores.students.set("student-1", { 
+        uid: "student-1", 
+        role: "STUDENT", 
+        status: "ACTIVE", 
+        email: "student@iti.edu",
+        tradeId: "TRADE1"
+      });
       const result = await listTrades.run(requestWith({}, "student-1"));
       expect(result.trades).toBeDefined();
       expect(result.trades.length).toBeGreaterThan(0);

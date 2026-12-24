@@ -137,8 +137,10 @@ export const parseStudentImportFile = async (file) => {
 
 /**
  * Validate a single canonical student row and return { errors, normalized }.
- * Required: name, rollNumber, email, phone (the backend requires a valid email
- * and a unique valid phone for every new account it provisions).
+ * Required: name, rollNumber.
+ * Optional: email, phone, tradeId, batchId, status, username.
+ * (The backend requires a unique valid phone for every new account it provisions
+ * if phone is provided; email is optional and validated when supplied).
  */
 export const validateStudentRow = (row = {}) => {
   const errors = [];
@@ -154,23 +156,24 @@ export const validateStudentRow = (row = {}) => {
   else normalized.rollNumber = roll.toUpperCase();
 
   const email = String(row.email ?? '').trim();
-  if (!email) errors.push('Email is required.');
-  else if (!EMAIL_REGEX.test(email)) errors.push('Invalid email address.');
-  else normalized.email = email.toLowerCase();
+  if (email) {
+    if (!EMAIL_REGEX.test(email)) errors.push('Invalid email address.');
+    else normalized.email = email.toLowerCase();
+  }
 
   const rawPhone = String(row.phone ?? '').trim();
-  if (!rawPhone) {
-    errors.push('Phone number is required.');
-  } else if (!PHONE_INPUT_REGEX.test(rawPhone)) {
-    errors.push(
-      'Phone number may contain only digits, spaces, hyphens, dots, parentheses and an optional leading +.'
-    );
-  } else {
-    const digits = rawPhone.replace(/\D/g, '');
-    if (digits.length < 7 || digits.length > 15) {
-      errors.push('Phone number must contain between 7 and 15 digits.');
+  if (rawPhone) {
+    if (!PHONE_INPUT_REGEX.test(rawPhone)) {
+      errors.push(
+        'Phone number may contain only digits, spaces, hyphens, dots, parentheses and an optional leading +.'
+      );
     } else {
-      normalized.phone = digits;
+      const digits = rawPhone.replace(/\D/g, '');
+      if (digits.length < 7 || digits.length > 15) {
+        errors.push('Phone number must contain between 7 and 15 digits.');
+      } else {
+        normalized.phone = digits;
+      }
     }
   }
 
@@ -238,10 +241,10 @@ export const buildImportPreview = (rows = []) => {
     if (seenRolls.has(normalized.rollNumber)) {
       duplicateErrors.push(describe('Roll number', seenRolls.get(normalized.rollNumber)));
     }
-    if (seenEmails.has(normalized.email)) {
+    if (normalized.email && seenEmails.has(normalized.email)) {
       duplicateErrors.push(describe('Email', seenEmails.get(normalized.email)));
     }
-    if (seenPhones.has(normalized.phone)) {
+    if (normalized.phone && seenPhones.has(normalized.phone)) {
       duplicateErrors.push(describe('Phone number', seenPhones.get(normalized.phone)));
     }
     if (normalized.username && seenUsernames.has(normalized.username)) {
@@ -259,8 +262,8 @@ export const buildImportPreview = (rows = []) => {
     }
 
     seenRolls.set(normalized.rollNumber, rowNumber);
-    seenEmails.set(normalized.email, rowNumber);
-    seenPhones.set(normalized.phone, rowNumber);
+    if (normalized.email) seenEmails.set(normalized.email, rowNumber);
+    if (normalized.phone) seenPhones.set(normalized.phone, rowNumber);
     if (normalized.username) seenUsernames.set(normalized.username, rowNumber);
     validRows.push({ ...normalized, rowNumber });
   });

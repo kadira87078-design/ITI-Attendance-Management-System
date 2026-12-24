@@ -220,17 +220,22 @@ export const TradesPage = () => {
 
   // Teachers and students only see the trade(s) recorded on their own
   // profile (students never see other trades or other students' trades).
+  // For TEACHER: backend listTrades callable already scopes to assigned trades
+  // via getTeacherScope (reading teacher_assignments). Do NOT filter client-side.
   const isTeacher = user?.role === 'teacher';
   const isStudent = user?.role === 'student';
-  const myTrades = isTeacher || isStudent ? user.trades || [] : null;
-  // Phase 2.2 (B2): compare trade codes case-insensitively — legacy student
-  // docs may store caller-case tradeId while trade doc IDs are canonical.
-  const myTradeCodes = myTrades ? myTrades.map((c) => String(c).trim().toUpperCase()) : null;
-  const visibleTrades = myTradeCodes
-    ? trades.filter((trade) => myTradeCodes.includes(String(trade.code).trim().toUpperCase()))
-    : trades;
+  // Students still filter by their single assigned trade from profile.trades
+  const myTrades = isStudent ? user.trades || [] : null;
+  const myTradeCodes = isStudent ? myTrades ? myTrades.map((c) => String(c).trim().toUpperCase()) : null : null;
+  const tradesArray = Array.isArray(trades) ? trades : [];
+  // For TEACHER: backend listTrades callable already scopes to assigned trades
+  // via getTeacherScope (reading teacher_assignments). Do NOT filter client-side.
+  // For STUDENT: filter by their single assigned trade from profile.trades.
+  const visibleTrades = isStudent && myTradeCodes
+    ? tradesArray.filter((trade) => myTradeCodes.includes(String(trade.code).trim().toUpperCase()))
+    : tradesArray;
 
-  if (loading && !trades.length) return <Loader label="Loading trades…" />;
+  if (loading && !tradesArray.length) return <Loader label="Loading trades…" />;
 
   return (
     <div>
@@ -239,7 +244,7 @@ export const TradesPage = () => {
           <h1>Trades</h1>
           <p>
             {visibleTrades.length} trades · attendance for {today}
-            {(isTeacher || isStudent) && myTrades.length ? ` · Showing your trade: ${myTrades.join(', ')}` : ''}
+            {(isTeacher || isStudent) && myTrades && myTrades.length ? ` · Showing your trade: ${myTrades.join(', ')}` : ''}
           </p>
         </div>
         {(canExportCredentials || canCreate) && (

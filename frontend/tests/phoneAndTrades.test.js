@@ -34,10 +34,12 @@ describe('Issue 2 student trade visibility wiring', () => {
     assert.ok(assignments.length >= 2);
   });
 
-  it('scopes TradesPage visibility to own trades for students as well as teachers', () => {
+  it('scopes TradesPage visibility to own trades for students; teachers use backend listTrades scope', () => {
     const src = read('src/features/shared/trades/TradesPage.jsx');
     assert.ok(src.includes("const isStudent = user?.role === 'student';"));
-    assert.ok(src.includes("const myTrades = isTeacher || isStudent ? user.trades || [] : null;"));
+    // TEACHER: backend listTrades scopes via teacher_assignments; the
+    // profile holds only the primary trade, so no client-side filter.
+    assert.ok(src.includes("const myTrades = isStudent ? user.trades || [] : null;"));
     assert.ok(src.includes('No trade is assigned to you yet. Please contact your administrator'));
     assert.ok(src.includes("'Your assigned trade'"));
     // Phase 2.2 (B2): comparisons are case-insensitive.
@@ -56,7 +58,9 @@ describe('Issue 2 student trade visibility wiring', () => {
 
   it('guards TradeDetailPage for students and shows own attendance instead of a roster count', () => {
     const src = read('src/features/shared/trades/TradeDetailPage.jsx');
-    assert.ok(src.includes("(user?.role === 'teacher' || user?.role === 'student')"));
+    // Student guard only; teacher visibility is enforced by the backend
+    // listTrades scope in getTradeByCode (profile holds primary trade only).
+    assert.ok(src.includes("user?.role === 'student' &&"));
     assert.ok(src.includes('label="Your attendance"'));
     // Phase 2.2 (B2): guard comparison is case-insensitive.
     assert.ok(src.includes("myTradeCodes.includes(String(found.code).trim().toUpperCase())"));
@@ -100,16 +104,17 @@ describe('Phase 7 student details + admin email/principal controls', () => {
 });
 
 describe('Phase 7 Correction manual email + Login ID sign-in', () => {
-  it('student/teacher creation forms take a manual email (never generated)', () => {
+  it('student/teacher creation forms take a manual email (optional, never generated)', () => {
     const students = read('src/features/shared/students/StudentsPage.jsx');
-    assert.ok(students.includes("'Email *'"));
+    // Email field is present but optional (no * asterisk in edit mode)
+    assert.ok(students.includes("'Email (ADMIN only)'"));
     const studentService = read('src/services/studentService.js');
     assert.ok(!studentService.includes('@lmit.edu'));
-    assert.ok(studentService.includes("throw new Error('Email is required."));
+    assert.ok(!studentService.includes("throw new Error('Email is required."), 'email must be optional');
     const teacherService = read('src/services/teacherService.js');
     assert.ok(!teacherService.includes('@lmit.edu'));
     const teacherForm = read('src/features/shared/teachers/TeacherFormModal.jsx');
-    assert.ok(teacherForm.includes("'Email *'"));
+    assert.ok(teacherForm.includes("'Email *'"), 'teacher email is still required');
   });
 
   it('Login is Login ID + password only (backend resolution, no email path)', () => {
@@ -169,12 +174,22 @@ describe('Phase 8 account management + teacher access', () => {
 });
 
 describe('Issue 3 phone capture on registration forms', () => {
-  it('student create form requires phone and the service forwards it', () => {
+  it('student create form treats phone as optional and the service forwards it when supplied', () => {
     const page = read('src/features/shared/students/StudentsPage.jsx');
-    assert.ok(page.includes("label={editing ? 'Phone' : 'Phone *'}"));
-    assert.ok(page.includes('PHONE_REQUIRED_MESSAGE'));
+    assert.ok(!page.includes("'Phone *'"), 'student phone must be optional');
+    assert.ok(!page.includes('PHONE_REQUIRED_MESSAGE'));
     const service = read('src/services/studentService.js');
     assert.ok(service.includes('payload.phone = clean(data.phone)'));
+  });
+
+  it('teacher has no general Students Section: sidebar excludes teacher and /students redirects to dashboard', () => {
+    const sidebar = read('src/components/layout/Sidebar.jsx');
+    assert.ok(sidebar.includes("roles: ['admin', 'principal', 'student']"), 'sidebar students item must exclude teacher');
+    const router = read('src/app/router/AppRouter.jsx');
+    assert.ok(router.includes("user?.role === 'teacher'"), 'students route must special-case teacher');
+    assert.ok(router.includes('<Navigate to="/dashboard" replace />'), 'teacher /students must redirect, not render an access-denied page');
+    assert.ok(router.includes('path="students/:id"'), 'student detail (trade roster path) preserved');
+    assert.ok(router.includes('path="trades/:code"'), 'trade detail preserved');
   });
 
   it('teacher and principal forms require phone on create', () => {

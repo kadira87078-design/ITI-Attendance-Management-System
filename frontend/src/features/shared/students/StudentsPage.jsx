@@ -15,7 +15,7 @@ import { Input, Select } from '../../../components/common/Input';
 import { Loader } from '../../../components/common/Loader';
 import { todayKey } from '../../../utils/dateUtils';
 import { buildCredentialText } from '../../../utils/credentials';
-import { isValidPhoneInput, PHONE_REQUIRED_MESSAGE, PHONE_INVALID_MESSAGE } from '../../../utils/phone';
+import { isValidPhoneInput, PHONE_INVALID_MESSAGE } from '../../../utils/phone';
 
 const PAGE_SIZE = 25;
 
@@ -41,12 +41,11 @@ export const StudentsPage = () => {
   const { allHolidays: extraHolidays } = useHolidays();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
-
   const [date, setDate] = useState(params.get('date') || todayKey());
   const [search, setSearch] = useState(params.get('q') || '');
   const [status, setStatus] = useState(params.get('status') || '');
   // Student Section defaults to Unassigned Students for ADMIN/PRINCIPAL
-  // (teachers keep their scoped all-trades default).
+  // (teachers are blocked from the general Students Section below).
   const [tradeFilter, setTradeFilter] = useState(
     params.get('trade') || (user?.role === 'admin' || user?.role === 'principal' ? '__unassigned__' : ''),
   );
@@ -73,7 +72,9 @@ export const StudentsPage = () => {
   const [copyState, setCopyState] = useState('idle');
 
   const today = todayKey();
-  const canMarkAttendance = can('attendance.create');
+  // Attendance is marked separately via the existing external Python
+  // workflow; the Students/import workflow never marks attendance, so no
+  // marking controls are rendered here.
   const canAssign = can('student.assign');
   const canEdit = can('student.edit');
   const canCreate = can('student.create');
@@ -87,9 +88,6 @@ export const StudentsPage = () => {
   const [bulkStartRoll, setBulkStartRoll] = useState('');
   const [bulkEndRoll, setBulkEndRoll] = useState('');
   const [bulkPreview, setBulkPreview] = useState(null);
-  const [markSelections, setMarkSelections] = useState({});
-  const [markBusy, setMarkBusy] = useState(false);
-  const [markError, setMarkError] = useState('');
   const [bulkBusy, setBulkBusy] = useState(false);
   const [bulkError, setBulkError] = useState('');
 
@@ -161,6 +159,7 @@ export const StudentsPage = () => {
   }, [load]);
 
   useEffect(() => {
+    if (user?.role === 'student' || user?.role === 'teacher') return;
     setParams(
       {
         ...(search ? { q: search } : {}),
@@ -172,7 +171,7 @@ export const StudentsPage = () => {
     );
     setPage(1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [search, status, tradeFilter, date]);
+  }, [search, status, tradeFilter, date, user?.role]);
 
   const tradeById = useMemo(() => new Map(trades.map((t) => [t.code, t])), [trades]);
 
@@ -192,58 +191,6 @@ export const StudentsPage = () => {
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const pageRows = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
-
-  // Daily attendance marking (TEACHER for assigned students, ADMIN):
-  // defaults come from the already-loaded status for the selected date;
-  // the backend re-enforces scope + duplicate prevention authoritatively.
-  const selectionFor = (row) =>
-    markSelections[row.uid] ||
-    (row.attendanceStatus === 'Present'
-      ? 'PRESENT'
-      : row.attendanceStatus === 'Late'
-        ? 'LATE'
-        : row.attendanceStatus === 'Absent'
-          ? 'ABSENT'
-          : 'PRESENT');
-
-  const setSelectionForAll = (status) => {
-    setMarkSelections((current) => {
-      const next = { ...current };
-      filtered.forEach((row) => {
-        next[row.uid] = status;
-      });
-      return next;
-    });
-  };
-
-  const submitMarkAttendance = async () => {
-    setMarkError('');
-    setNotice('');
-    const records = filtered.map((row) => ({
-      studentUid: row.uid,
-      status: selectionFor(row)
-    }));
-    if (!records.length) {
-      setMarkError('No students to mark for the current filter.');
-      return;
-    }
-    setMarkBusy(true);
-    try {
-      const result = await attendanceService.markAttendance(date, records);
-      const processed = result?.processed?.length ?? records.length;
-      const skipped = result?.skipped?.length ?? 0;
-      setNotice(
-        `Attendance saved for ${date}: ${processed} recorded` +
-          (skipped ? `, ${skipped} skipped (already marked)` : '') +
-          '.'
-      );
-      load();
-    } catch (err) {
-      setMarkError(err.message || 'Could not save attendance.');
-    } finally {
-      setMarkBusy(false);
-    }
-  };
 
   // Refetch/validate trades immediately before opening the form so the
   // Trade dropdown never renders stale or empty data from a failed
@@ -283,30 +230,20 @@ export const StudentsPage = () => {
     setNotice('');
 
     if (!editing && !form.name.trim()) return setFormError('Name is required.');
-    if (!editing && !form.tradeId) {
-      return setFormError('Trade is required to create a student account. A Login ID ({RollNumber}{Trade}@LMIT) cannot be generated without a trade.');
-    }
     if (!form.rollNumber.trim()) return setFormError('Roll number is required.');
     if (!/^[0-9]+$/.test(form.rollNumber.trim())) {
       return setFormError('Roll Number must contain digits only (0–9).');
     }
-    // Phase 2: phone is required for new registrations; on edit it is
-    // optional (existing students may have none on file) but must be valid
-    // when supplied. The server enforces global uniqueness authoritatively.
-    if (!editing && !form.phone?.trim()) return setFormError(PHONE_REQUIRED_MESSAGE);
+    // Phone is optional; if supplied it must be valid.
     if (form.phone?.trim() && !isValidPhoneInput(form.phone)) {
       return setFormError(PHONE_INVALID_MESSAGE);
     }
-    // Phase 7 Correction: email is entered manually (never generated) and
-    // is required for new students; validated whenever supplied on edit.
-    if (!editing && !form.email?.trim()) {
-      return setFormError('Email is required. Enter the student\u2019s email address.');
-    }
+    // Email is optional; if supplied it must be valid.
     if (form.email?.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) {
       return setFormError('Enter a valid email address.');
     }
-    // Login ID (ROLL+TRADE@LMIT) and the fixed initial password are
-    // generated by the service/backend; no email/password entry is needed.
+    // Trade is optional; students can be created without an assigned trade.
+    // Login ID (ROLL+TRADE@LMIT) is only generated when a trade is assigned.
 
     setSubmitting(true);
     try {
@@ -571,6 +508,21 @@ export const StudentsPage = () => {
       : [])
   ];
 
+  // Teachers must not access the general Students Section.
+  // They can only view assigned students through the Dashboard or Assign page.
+  if (user?.role === 'teacher') {
+    return (
+      <div className="not-allowed card">
+        <h1>Access Denied</h1>
+        <p>Teachers do not have access to the general Students Section.</p>
+        <p>Assigned students are visible from your Dashboard.</p>
+        <Link className="btn btn-primary" to="/dashboard" style={{ marginTop: 14, display: 'inline-flex' }}>
+          Go to Dashboard
+        </Link>
+      </div>
+    );
+  }
+
   if (user?.role === 'student') {
     return (
       <div className="card" style={{ padding: 28, textAlign: 'center' }}>
@@ -735,66 +687,6 @@ export const StudentsPage = () => {
         </div>
       )}
 
-      {canMarkAttendance && !loading && filtered.length > 0 && (
-        <div className="card" style={{ marginBottom: 16 }}>
-          <h3 className="section-title" style={{ padding: '20px 22px 0' }}>
-            Mark attendance — {date}
-          </h3>
-          <p className="section-sub" style={{ padding: '0 22px' }}>
-            Applies to the {filtered.length} student(s) matching the current filters. Already-marked
-            students are skipped by the backend and reported, never overwritten.
-          </p>
-          <div style={{ padding: '0 22px 20px' }}>
-            {markError && (
-              <div className="error-banner" role="alert" style={{ marginBottom: 12 }}>
-                {markError}
-              </div>
-            )}
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
-              <Button type="button" onClick={() => setSelectionForAll('PRESENT')} disabled={markBusy}>
-                Mark all Present
-              </Button>
-              <Button type="button" onClick={() => setSelectionForAll('ABSENT')} disabled={markBusy}>
-                Mark all Absent
-              </Button>
-              <Button type="button" variant="primary" onClick={submitMarkAttendance} disabled={markBusy}>
-                {markBusy ? 'Saving…' : 'Save attendance'}
-              </Button>
-            </div>
-            <div style={{ display: 'grid', gap: 8 }}>
-              {filtered.map((row) => (
-                <label
-                  key={row.uid}
-                  style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}
-                >
-                  <span style={{ minWidth: 220 }}>
-                    {row.name}
-                    {row.rollNumber ? ` (${row.rollNumber})` : ''}
-                  </span>
-                  <select
-                    className="input"
-                    style={{ width: 160 }}
-                    aria-label={`Attendance for ${row.name}`}
-                    value={selectionFor(row)}
-                    disabled={markBusy}
-                    onChange={(e) =>
-                      setMarkSelections((current) => ({ ...current, [row.uid]: e.target.value }))
-                    }
-                  >
-                    <option value="PRESENT">Present</option>
-                    <option value="ABSENT">Absent</option>
-                    <option value="LATE">Late</option>
-                  </select>
-                  <span style={{ color: 'var(--muted)', fontSize: 12.5 }}>
-                    Current: {row.attendanceStatus || 'No record'}
-                  </span>
-                </label>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
       <div className="card">
         {loading ? (
           <Loader label="Loading students…" />
@@ -849,7 +741,7 @@ export const StudentsPage = () => {
             value={form.tradeId}
             onChange={(e) => changeTrade(e.target.value)}
           >
-            <option value="">{tradesLoading ? 'Loading trades…' : editing ? 'Select trade' : 'Select trade (required)'}</option>
+            <option value="">{tradesLoading ? 'Loading trades…' : editing ? 'Select trade' : 'Select trade (optional)'}</option>
             {trades.map((trade) => (
               <option key={trade.code} value={trade.code}>
                 {trade.code} — {trade.name}
@@ -890,14 +782,14 @@ export const StudentsPage = () => {
           </Select>
         </div>
         <Input
-          label={editing ? 'Phone' : 'Phone *'}
+          label="Phone"
           name="phone"
           value={form.phone || ''}
           onChange={(e) => setForm({ ...form, phone: e.target.value })}
           placeholder="Phone number"
         />
         <Input
-          label={editing ? 'Email (ADMIN only)' : 'Email *'}
+          label={editing ? 'Email (ADMIN only)' : 'Email'}
           name="email"
           value={form.email || ''}
           onChange={(e) => setForm({ ...form, email: e.target.value })}

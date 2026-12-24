@@ -20,12 +20,12 @@ describe('creation workflow credential display (Task 4 B2/B3)', () => {
     assert.ok(createIdx > -1 && stageIdx > createIdx, 'credentials must be staged only after successful creation');
   });
 
-  it('student creation rejects a missing trade in service and form (B1)', () => {
+  it('student creation accepts optional trade in service and form', () => {
     const service = read('src/services/studentService.js');
-    assert.ok(service.includes('Trade is required to create a student account'));
+    assert.ok(!service.includes('Trade is required to create a student account'), 'service must not require trade');
     const page = read('src/features/shared/students/StudentsPage.jsx');
-    assert.ok(page.includes('Trade is required to create a student account'));
-    assert.ok(!page.includes('Unassigned (no trade)'), 'create form must not offer unassigned creation');
+    assert.ok(!page.includes('Trade is required to create a student account'), 'form must not require trade');
+    assert.ok(page.includes('Trade is optional'), 'create form must allow unassigned creation');
   });
 
   it('teacher dialog shows backend credentials with copy, only after successful creation (B3)', () => {

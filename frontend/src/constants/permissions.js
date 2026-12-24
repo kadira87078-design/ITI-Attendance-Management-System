@@ -61,10 +61,8 @@ export const PERMISSIONS = {
   ],
   teacher: [
     'dashboard.view',
-    'student.view',
     'trade.view',
     'holiday.view',
-    'attendance.create',
     'request.create',
     'request.view',
     'profile.edit'

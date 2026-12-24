@@ -1,0 +1,25 @@
+Students discovered (deduplicated by UID): 21
+Students needing a Student Unique ID: 21
+Proposed assignments:
+  00001 -> Students/DmnC7wM2kvgBHZgd8bSbpSKx1Gh1 (uid=DmnC7wM2kvgBHZgd8bSbpSKx1Gh1, roll=01, name=Abdul Kadir)
+  00002 -> Students/ypShodt9stZrH8VEyXwbJ9bKIy72 (uid=ypShodt9stZrH8VEyXwbJ9bKIy72, roll=101, name=Rahul Sharma)
+  00003 -> Students/2ifrLJa8P3Uwmp2YC5pY2x7OGbx1 (uid=2ifrLJa8P3Uwmp2YC5pY2x7OGbx1, roll=102, name=Amit Kumar)
+  00004 -> Students/lrKTw0u3IrO5IL5DHbYBMfFK18g2 (uid=lrKTw0u3IrO5IL5DHbYBMfFK18g2, roll=103, name=Sameer Khan)
+  00005 -> Students/aHYu7miZRPVAIIGNl6u8FrtEug72 (uid=aHYu7miZRPVAIIGNl6u8FrtEug72, roll=104, name=Rohit Patel)
+  00006 -> Students/eCbUBzwxYQa86oS2Ib4x6mFBXhG2 (uid=eCbUBzwxYQa86oS2Ib4x6mFBXhG2, roll=105, name=Vikash Yadav)
+  00007 -> Students/7B79nX2bXqTqH5yabxZrGCyLsYp2 (uid=7B79nX2bXqTqH5yabxZrGCyLsYp2, roll=106, name=Arjun Singh)
+  00008 -> Students/h1g6aNnn77T0mtDdTnXKCMFGqvs1 (uid=h1g6aNnn77T0mtDdTnXKCMFGqvs1, roll=107, name=Mohammed Irfan)
+  00009 -> Students/WHfalvD135VYVjvuMuHrP94N5Ic2 (uid=WHfalvD135VYVjvuMuHrP94N5Ic2, roll=108, name=Sahil Shaikh)
+  00010 -> Students/Nl1C24X3UzTFamAyeLxXAweCws82 (uid=Nl1C24X3UzTFamAyeLxXAweCws82, roll=109, name=Nikhil Verma)
+  00011 -> Students/WFVydYZch5Y0BbXNTpAiS96I9292 (uid=WFVydYZch5Y0BbXNTpAiS96I9292, roll=110, name=Prakash Jadhav)
+  00012 -> Students/lFHV5SEB1PS0fHDGpNac9VjH4bG2 (uid=lFHV5SEB1PS0fHDGpNac9VjH4bG2, roll=111, name=Ankit Gupta)
+  00013 -> Students/cocTNyR7JbTeDdT450LAdlgCpal1 (uid=cocTNyR7JbTeDdT450LAdlgCpal1, roll=112, name=Imran Ansari)
+  00014 -> Students/K6ghRU53wxVVRPNHzJ9lqMpavf62 (uid=K6ghRU53wxVVRPNHzJ9lqMpavf62, roll=113, name=Sandeep More)
+  00015 -> Students/P5XUwel9ZIPdDlMIn77P0tOGt4I3 (uid=P5XUwel9ZIPdDlMIn77P0tOGt4I3, roll=114, name=Deepak Mishra)
+  00016 -> Students/ZjKP4C7cxYNo1OwiS2veYO8Gdkd2 (uid=ZjKP4C7cxYNo1OwiS2veYO8Gdkd2, roll=115, name=Aditya Pawar)
+  00017 -> Students/KYKWMVOaTSOussrn5YbihPLTecx1 (uid=KYKWMVOaTSOussrn5YbihPLTecx1, roll=116, name=Faizan Sheikh)
+  00018 -> Students/1lf6cL3VIOh9S1zor2q9Bfcu73T2 (uid=1lf6cL3VIOh9S1zor2q9Bfcu73T2, roll=117, name=Manish Tiwari)
+  00019 -> Students/iLwZRLGZqgPq457OYtwZAcBK4nx2 (uid=iLwZRLGZqgPq457OYtwZAcBK4nx2, roll=118, name=Rakesh Chauhan)
+  00020 -> Students/D19yVLjGLHXutMr5qKnfUVuBjFj2 (uid=D19yVLjGLHXutMr5qKnfUVuBjFj2, roll=119, name=Karan Mehta)
+  00021 -> Students/BLjYoNx5qyRvS66LvgwrDCLfSkB2 (uid=BLjYoNx5qyRvS66LvgwrDCLfSkB2, roll=120, name=Sunil Yadav)
+DRY RUN only. Re-run with APPLY=1 or --apply to write IDs.

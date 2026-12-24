@@ -106,7 +106,7 @@ const loadMonthSnapshot = (monthRefKey, extraHolidays = []) => {
   });
 };
 
-const recordDateInRange = (date, start, end) => date >= start && date <= end;
+const recordDateInRange = (dateKey, start, end) => dateKey >= start && dateKey <= end;
 
 // Attendance records are keyed by the identity stored on the record
 // (student document ID for sync/new-format records, Auth UID for legacy

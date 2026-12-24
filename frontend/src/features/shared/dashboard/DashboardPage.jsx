@@ -54,6 +54,9 @@ export const DashboardPage = () => {
   const today = todayKey();
   const isStudent = user?.role === 'student';
   const canViewAllStudentsPerformance = ['admin', 'principal', 'teacher'].includes(user?.role);
+  // Teachers only see their assigned trades; admin/principal see all.
+  const isTeacher = user?.role === 'teacher';
+  const scopeLabel = isTeacher ? 'Assigned trades' : 'All trades';
   const studentUid = isStudent ? user?.studentId || user?.uid || '' : '';
 
   const load = useCallback(async () => {
@@ -307,10 +310,10 @@ export const DashboardPage = () => {
 
       {!isStudent && allPerformance && (
         <div className="grid-kpi">
-          <StatCard label="Total Students (Monthly)" value={allPerformance.totalStudents} sub="All trades" />
+          <StatCard label="Total Students (Monthly)" value={allPerformance.totalStudents} sub={scopeLabel} />
           <StatCard label="Total Present (Monthly)" value={allPerformance.totalPresent} accent="#138454" sub="This month" />
           <StatCard label="Total Absent (Monthly)" value={allPerformance.totalAbsent} accent="#c33e49" sub="This month" />
-          <StatCard label="Monthly Attendance %" value={`${allPerformance.percent}%`} accent="#2864dc" sub={`${allPerformance.workingDays} working days`} />
+          <StatCard label="Monthly Attendance %" value={`${allPerformance.percent}%`} accent="#2864dc" sub={`${allPerformance.applicableWorkingDays} student working days`} />
           <StatCard label="Total Trades" value={tradeBars.length} sub="This month" />
         </div>
       )}
@@ -328,7 +331,7 @@ export const DashboardPage = () => {
         <div className="card hero">
           <Donut percent={allPerformance.percent} centerLabel={`${allPerformance.percent}%`} centerSub="Monthly Attendance" />
           <div style={{ flex: '1 1 280px' }}>
-            <h2>Overall attendance · all trades</h2>
+            <h2>Overall attendance · {scopeLabel}</h2>
             <p>
               {monthLabel(monthRef)} · {tradeBars.length} trades · {allPerformance.totalStudents} students
             </p>
@@ -364,7 +367,7 @@ export const DashboardPage = () => {
           <div style={{ minWidth: 220, flex: 1 }}>
             <h2>Your attendance this month</h2>
             <p>
-              {ownMonth.present} of {ownMonth.workingDays} working days present ·{' '}
+              {ownMonth.presentDays} of {ownMonth.workingDays} working days present ·{' '}
               {fmtDate(selected)}
             </p>
             {last7.length > 0 && (
