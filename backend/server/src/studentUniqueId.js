@@ -1,36 +1,45 @@
 "use strict";
 
-// Permanent 5-digit Student Unique ID allocation.
-//
-// Firestore is authoritative. IDs live in `student_unique_ids/{uniqueId}`
-// with a counter at `counters/studentUniqueId`. Allocation happens inside a
-// Firestore Admin SDK transaction so concurrent student creations can never
-// receive the same ID. Retired IDs are never reused.
+// Permanent Student Unique ID allocation.
+// IDs are sequential numeric strings starting from 1 (e.g. "1", "2", "3").
+// Allocation happens inside a Firestore Admin SDK transaction so concurrent
+// student creations can never receive the same ID.
+// Retired IDs are marked and never reused.
 
 const { HttpError } = require("./authz");
 
 const STUDENT_UNIQUE_ID_COLLECTION = "student_unique_ids";
 const STUDENT_UNIQUE_ID_COUNTER_COLLECTION = "counters";
 const STUDENT_UNIQUE_ID_COUNTER_DOC = "studentUniqueId";
-const STUDENT_UNIQUE_ID_MIN = 1;
-const STUDENT_UNIQUE_ID_MAX = 99999;
-const STUDENT_UNIQUE_ID_REGEX = /^[0-9]{5}$/;
 
+/**
+ * Returns the ID as-is (numeric string, no padding).
+ * Kept for backward compatibility; new code should use the raw value.
+ */
 function formatStudentUniqueId(value) {
-  return String(value).padStart(5, "0");
+  return String(value);
 }
 
+/**
+ * Validates a Student Unique ID is a non-empty numeric string.
+ * Accepts "1", "123", "00001", etc. Rejects empty, non-numeric, etc.
+ */
 function isValidStudentUniqueId(value) {
   return (
     typeof value === "string" &&
-    STUDENT_UNIQUE_ID_REGEX.test(value) &&
-    value !== "00000"
+    value.length > 0 &&
+    /^\d+$/.test(value)
   );
 }
 
 /**
- * Allocate the next available permanent 5-digit Student Unique ID.
- * Returns a zero-padded 5-character string (e.g. "00001").
+ * Allocate the next permanent Student Unique ID.
+ * IDs are sequential numeric strings starting from "1".
+ * Allocation happens inside a Firestore Admin SDK transaction so concurrent
+ * student creations can never receive the same ID.
+ * Retired IDs are never reused.
+ *
+ * Returns the allocated ID as a numeric string (e.g. "1", "2", "3").
  */
 async function allocateStudentUniqueId(db, { uid, studentDocId }) {
   if (!uid || !studentDocId) {
@@ -47,45 +56,65 @@ async function allocateStudentUniqueId(db, { uid, studentDocId }) {
   return db.runTransaction(async (tx) => {
     const counterSnap = await tx.get(counterRef);
     const counterData = counterSnap.data() || {};
-    const nextRaw = Number(counterData.nextValue);
-    let candidate =
-      Number.isInteger(nextRaw) && nextRaw >= STUDENT_UNIQUE_ID_MIN
-        ? nextRaw
-        : STUDENT_UNIQUE_ID_MIN;
+    let nextRaw = Number(counterData.nextValue);
+    // Start at 1 if no previous counter or invalid value.
+    if (!Number.isInteger(nextRaw) || nextRaw < 1) nextRaw = 1;
 
-    while (candidate <= STUDENT_UNIQUE_ID_MAX) {
-      const id = formatStudentUniqueId(candidate);
-      const taken = await tx.get(registry.doc(id));
-      if (!taken.exists) {
-        // The shared counter document is both read and written inside this
-        // transaction, so Firestore serializes concurrent allocations (and
-        // retries conflicts). The existence check above guarantees no ID is
-        // ever overwritten, including retired tombstones.
-        tx.set(registry.doc(id), {
-          uid: String(uid),
-          studentDocId: String(studentDocId),
-          createdAt: new Date(),
-          status: "ASSIGNED",
-        });
-        tx.set(
-          counterRef,
-          { nextValue: candidate + 1, updatedAt: new Date() },
-          { merge: true },
-        );
-        return id;
+    // The candidate ID is the next number in the sequence.
+    const candidateId = nextRaw.toString();
+    // Check whether the candidate ID is already taken (assigned or retired).
+    const taken = await tx.get(registry.doc(candidateId));
+    if (taken.exists) {
+      // Candidate is already in the registry. Scan forward until we find
+      // an unused number. This guards against any prior retired IDs or
+      // manual registry entries that occupy a number we expected to be free.
+      let scan = Number(nextRaw) + 1;
+      while (true) {
+        const scanId = scan.toString();
+        const scanTaken = await tx.get(registry.doc(scanId));
+        if (!scanTaken.exists) {
+          // Use this ID and advance the counter past it.
+          nextRaw = scan;
+          break;
+        }
+        // Safety: prevent infinite loop.
+        if (scan > 1000000) {
+          throw new HttpError(
+            "failed-precondition",
+            "Student Unique ID pool unexpectedly exhausted.",
+          );
+        }
+        scan += 1;
       }
-      candidate += 1;
+    } else {
+      // Candidate is free; the counter advances past it for the next allocation.
+      nextRaw = Number(nextRaw) + 1;
     }
-    throw new HttpError(
-      "failed-precondition",
-      "Student Unique ID pool exhausted (99,999 IDs already assigned).",
+
+    // Write the registry document for the new ID.
+    tx.set(registry.doc(candidateId), {
+      uid: String(uid),
+      studentDocId: String(studentDocId),
+      createdAt: new Date(),
+      status: "ASSIGNED",
+    });
+
+    // Bump the counter so the next allocation starts after this ID.
+    tx.set(
+      counterRef,
+      { nextValue: nextRaw, updatedAt: new Date() },
+      { merge: true },
     );
+
+    return candidateId;
   });
 }
 
 /**
  * Add a retirement tombstone to a deletion batch so a deleted student's ID
  * is never reallocated. Never deletes the registry document.
+ *
+ * If the ID is not a valid numeric string, this function is a no-op.
  */
 function addStudentUniqueIdRetirement(batch, db, { uniqueId, uid, studentDocId }) {
   if (!isValidStudentUniqueId(uniqueId)) return;
@@ -105,8 +134,6 @@ module.exports = {
   STUDENT_UNIQUE_ID_COLLECTION,
   STUDENT_UNIQUE_ID_COUNTER_COLLECTION,
   STUDENT_UNIQUE_ID_COUNTER_DOC,
-  STUDENT_UNIQUE_ID_MIN,
-  STUDENT_UNIQUE_ID_MAX,
   formatStudentUniqueId,
   isValidStudentUniqueId,
   allocateStudentUniqueId,

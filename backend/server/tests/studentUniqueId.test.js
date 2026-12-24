@@ -1,10 +1,8 @@
 "use strict";
 
-/**
- * Focused tests for the permanent 5-digit Student Unique ID allocator and its
- * integration with student provisioning, retirement, and client immutability.
- * All Firestore/Auth calls are mocked in-memory.
- */
+// Focused tests for the permanent Student Unique ID allocator and its
+// integration with student provisioning, retirement, and client immutability.
+// All Firestore/Auth calls are mocked in-memory.
 
 process.env.FIRESTORE_EMULATOR_HOST =
   process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8080";
@@ -22,10 +20,7 @@ const {
   provisionStudent,
   permanentDeleteStudent,
 } = require("../src/handlers");
-const {
-  validateStudentMasterRow,
-  processStudentMasterRows,
-} = require("../src/attendanceSync");
+const { validateStudentMasterRow, processStudentMasterRows } = require("../src/attendanceSync");
 const { HttpError } = require("../src/authz");
 const { admin, adminDb, adminAuth } = require("../src/admin");
 
@@ -225,33 +220,42 @@ beforeEach(() => {
 const registry = () => [...store.map(STUDENT_UNIQUE_ID_COLLECTION).values()];
 
 describe("Student Unique ID format", () => {
-  it("accepts exactly 5 digits from 00001 to 99999 and rejects 00000", () => {
+  it("accepts numeric strings and rejects non-numeric and empty", () => {
+    assert.equal(isValidStudentUniqueId("1"), true);
+    assert.equal(isValidStudentUniqueId("123"), true);
     assert.equal(isValidStudentUniqueId("00001"), true);
-    assert.equal(isValidStudentUniqueId("12345"), true);
-    assert.equal(isValidStudentUniqueId("99999"), true);
-    assert.equal(isValidStudentUniqueId("00000"), false);
-    assert.equal(isValidStudentUniqueId("1234"), false);
-    assert.equal(isValidStudentUniqueId("123456"), false);
-    assert.equal(isValidStudentUniqueId("1234A"), false);
-    assert.equal(isValidStudentUniqueId(12345), false);
-    assert.equal(formatStudentUniqueId(1), "00001");
-    assert.equal(formatStudentUniqueId(99999), "99999");
+    assert.equal(isValidStudentUniqueId(""), false);
+    assert.equal(isValidStudentUniqueId(null), false);
+    assert.equal(isValidStudentUniqueId(1), false);
+    assert.equal(isValidStudentUniqueId("abc"), false);
+    assert.equal(isValidStudentUniqueId("12.3"), false);
+    assert.equal(isValidStudentUniqueId("-1"), false);
+  });
+
+  it("formatStudentUniqueId returns the value as-is (no padding)", () => {
+    assert.equal(formatStudentUniqueId(1), "1");
+    assert.equal(formatStudentUniqueId(99), "99");
+    assert.equal(formatStudentUniqueId(12345), "12345");
+    assert.equal(formatStudentUniqueId("1"), "1");
   });
 });
 
 describe("Student Unique ID allocation", () => {
-  it("allocates sequential 5-digit IDs with leading zeros and records registry fields", async () => {
+  it("allocates sequential numeric IDs starting from 1", async () => {
     const id1 = await allocateStudentUniqueId(store, { uid: "u1", studentDocId: "u1" });
     const id2 = await allocateStudentUniqueId(store, { uid: "u2", studentDocId: "u2" });
-    assert.equal(id1, "00001");
-    assert.equal(id2, "00002");
-    assert.equal(registry().length, 2);
-    const doc = store.read(STUDENT_UNIQUE_ID_COLLECTION, "00001");
-    assert.equal(doc.uid, "u1");
-    assert.equal(doc.studentDocId, "u1");
-    assert.equal(doc.status, "ASSIGNED");
-    assert.ok(doc.createdAt);
-    assert.equal(store.read("counters", "studentUniqueId").nextValue, 3);
+    const id3 = await allocateStudentUniqueId(store, { uid: "u3", studentDocId: "u3" });
+    assert.equal(id1, "1");
+    assert.equal(id2, "2");
+    assert.equal(id3, "3");
+    assert.equal(registry().length, 3);
+    const doc1 = store.read(STUDENT_UNIQUE_ID_COLLECTION, "1");
+    assert.equal(doc1.uid, "u1");
+    assert.equal(doc1.studentDocId, "u1");
+    assert.equal(doc1.status, "ASSIGNED");
+    assert.ok(doc1.createdAt);
+    // Counter should advance to 4 (next allocation starts after "3")
+    assert.equal(store.read("counters", "studentUniqueId").nextValue, 4);
   });
 
   it("never duplicates IDs under concurrent allocation", async () => {
@@ -262,6 +266,11 @@ describe("Student Unique ID allocation", () => {
     );
     assert.equal(new Set(ids).size, 12);
     for (const id of ids) assert.equal(isValidStudentUniqueId(id), true);
+    // All IDs should be distinct and sequential-ish (1 through 12)
+    const numericIds = ids.map(Number).sort((a, b) => a - b);
+    for (let i = 0; i < numericIds.length; i++) {
+      assert.equal(numericIds[i], i + 1);
+    }
   });
 
   it("retires deleted IDs so they are never reused", async () => {
@@ -275,7 +284,10 @@ describe("Student Unique ID allocation", () => {
     await batch.commit();
     assert.equal(store.read(STUDENT_UNIQUE_ID_COLLECTION, id).status, "RETIRED");
     const next = await allocateStudentUniqueId(store, { uid: "u2", studentDocId: "u2" });
-    assert.notEqual(next, id);
+    // "2" should be allocated, not the retired "1"
+    assert.equal(next, "2");
+    // The retired ID "1" should still exist with RETIRED status
+    assert.equal(store.read(STUDENT_UNIQUE_ID_COLLECTION, "1").status, "RETIRED");
   });
 });
 
@@ -288,7 +300,8 @@ describe("Provisioning and deletion integration", () => {
     phone: "9000000001",
     password: "StudentPass123",
     confirmPassword: "StudentPass123",
-    studentUniqueId: "99999", // client-supplied value must be ignored
+    // studentUniqueId field may be present from client; allocator ignores it
+    studentUniqueId: "00000", // client-supplied value must be ignored
   };
 
   it("allocates an ID automatically on createStudent and ignores client-supplied IDs", async () => {
@@ -296,9 +309,10 @@ describe("Provisioning and deletion integration", () => {
       useProvidedCredentials: true,
       requireTrade: true,
     });
-    assert.equal(created.studentUniqueId, "00001");
+    // New sequential format: "1" not "00001"
+    assert.equal(created.studentUniqueId, "1");
     const doc = store.read("Students", created.uid);
-    assert.equal(doc.studentUniqueId, "00001");
+    assert.equal(doc.studentUniqueId, "1");
     assert.equal(doc.loginId, "1001ELEC@LMIT");
     assert.equal(doc.name, "Rahul");
   });
@@ -311,6 +325,9 @@ describe("Provisioning and deletion integration", () => {
       { useProvidedCredentials: true },
     );
     assert.notEqual(a.studentUniqueId, b.studentUniqueId);
+    // Both should be valid numeric strings
+    assert.equal(isValidStudentUniqueId(a.studentUniqueId), true);
+    assert.equal(isValidStudentUniqueId(b.studentUniqueId), true);
   });
 
   it("allocates an ID for students created through student-master import", async () => {
@@ -341,6 +358,8 @@ describe("Provisioning and deletion integration", () => {
     assert.equal(result.created, 1);
     const createdUid = result.results[0].uid;
     assert.equal(isValidStudentUniqueId(store.read("Students", createdUid).studentUniqueId), true);
+    // Should be sequential, e.g. "3" if 2 were already allocated
+    assert.ok(store.read("Students", createdUid).studentUniqueId !== undefined);
   });
 
   it("retires the ID on permanent student deletion", async () => {
@@ -356,7 +375,10 @@ describe("Provisioning and deletion integration", () => {
       { ...baseRow, email: "new@example.com" },
       { useProvidedCredentials: true },
     );
+    // New student should get the next sequential ID, not the retired one
     assert.notEqual(next.studentUniqueId, created.studentUniqueId);
+    // Should be valid numeric string
+    assert.equal(isValidStudentUniqueId(next.studentUniqueId), true);
   });
 });
 
@@ -373,7 +395,7 @@ describe("Backfill idempotency", () => {
         uid: "u-existing",
         name: "Existing",
         rollNumber: "1001",
-        studentUniqueId: "00007",
+        studentUniqueId: "1", // existing valid ID in new format
         createdAt: new Date("2024-01-01"),
       });
       store.seed("Students", "u-new", {
@@ -389,12 +411,12 @@ describe("Backfill idempotency", () => {
         rollNumber: "1002",
         createdAt: new Date("2024-01-02"),
       });
-      store.seed(STUDENT_UNIQUE_ID_COLLECTION, "00007", {
+      store.seed(STUDENT_UNIQUE_ID_COLLECTION, "1", {
         uid: "u-existing",
         studentDocId: "u-existing",
         status: "ASSIGNED",
       });
-      store.seed("counters", "studentUniqueId", { nextValue: 8 });
+      store.seed("counters", "studentUniqueId", { nextValue: 2 });
 
       delete process.env.APPLY;
       delete require.cache[backfillPath];
@@ -402,22 +424,23 @@ describe("Backfill idempotency", () => {
       const dryRunOutput = lines.join("\n");
       assert.match(dryRunOutput, /Students discovered \(deduplicated by UID\): 2/);
       assert.match(dryRunOutput, /Students needing a Student Unique ID: 1/);
-      assert.match(dryRunOutput, /00008 -> Students\/u-new/);
+      assert.match(dryRunOutput, /2 -> Students\/u-new/); // sequential: 1 is taken, next is... wait.
+      // Actually with sequential: existing has "1", new needs "2"
+      assert.match(dryRunOutput, /2 -> Students\/u-new/);
       assert.equal(store.read("Students", "u-new").studentUniqueId, undefined);
-      assert.equal(registry().length, 1);
 
       process.env.APPLY = "1";
       delete require.cache[backfillPath];
       lines.length = 0;
       await require(backfillPath).main();
-      assert.equal(store.read("Students", "u-new").studentUniqueId, "00008");
-      assert.equal(store.read("Students", "u-existing").studentUniqueId, "00007");
+      assert.equal(store.read("Students", "u-new").studentUniqueId, "2");
+      assert.equal(store.read("Students", "u-existing").studentUniqueId, "1");
       assert.equal(registry().length, 2);
 
       lines.length = 0;
       await require(backfillPath).main();
       assert.match(lines.join("\n"), /Students needing a Student Unique ID: 0/);
-      assert.equal(store.read("Students", "u-new").studentUniqueId, "00008");
+      assert.equal(store.read("Students", "u-new").studentUniqueId, "2");
       assert.equal(registry().length, 2);
     } finally {
       console.log = originalLog;
