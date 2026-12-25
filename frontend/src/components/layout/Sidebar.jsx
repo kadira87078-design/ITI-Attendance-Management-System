@@ -1,4 +1,4 @@
-import { NavLink } from 'react-router-dom';
+import { NavLink, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard,
   Users,
@@ -9,6 +9,7 @@ import {
   FileText,
   UserRound,
   ShieldCheck,
+  LogOut,
   X
 } from 'lucide-react';
 import { useAuth } from '../../app/providers/AuthProvider';
@@ -26,10 +27,21 @@ export const MENU_ITEMS = [
 ];
 
 export const Sidebar = ({ open = false, onClose }) => {
-  const { user } = useAuth();
+  const { user, logout } = useAuth();
+  const navigate = useNavigate();
   const items = MENU_ITEMS.filter((m) => m.roles.includes(user?.role));
   const studentsTo =
     user?.role === 'student' && user?.studentId ? `/students/${user.studentId}` : '/students';
+
+  // Mobile More-menu logout (rendered only at mobile widths via CSS; the
+  // desktop sidebar is unchanged). Reuses the same logout flow as the
+  // navbar user menu, with a simple confirmation first.
+  const handleMobileLogout = () => {
+    if (!window.confirm('Log out of the Attendance System?')) return;
+    onClose?.();
+    logout();
+    navigate('/login', { replace: true });
+  };
 
   return (
     <>
@@ -74,6 +86,15 @@ export const Sidebar = ({ open = false, onClose }) => {
             );
           })}
         </nav>
+        <button
+          type="button"
+          className="side-link side-logout-mobile"
+          onClick={handleMobileLogout}
+          aria-label="Logout"
+        >
+          <LogOut size={19} aria-hidden="true" />
+          <span>Logout</span>
+        </button>
         <div className="side-foot">
           Lalji Mehrotra Technical Institute
           <br />

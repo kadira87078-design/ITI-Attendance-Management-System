@@ -1663,3 +1663,60 @@ table.tbl {
     font-size: 9.5px;
   }
 }
+
+/* Mobile More-menu logout + notification panel containment.
+   Mobile-only (<=900px): desktop navigation/panels are unchanged. */
+.side-logout-mobile {
+  display: none;
+}
+@media (max-width: 900px) {
+  body {
+    overflow-x: hidden;
+    overflow-x: clip;
+  }
+  .side-logout-mobile {
+    display: flex;
+    width: calc(100% - 24px);
+    margin: 2px 12px 12px;
+    background: none;
+    border: 0;
+    cursor: pointer;
+    font: inherit;
+    text-align: left;
+  }
+  .side-logout-mobile:hover {
+    background: var(--navy-2);
+    color: #fff;
+  }
+  /* Header must never exceed the viewport width. */
+  .topbar-left,
+  .crumb {
+    min-width: 0;
+  }
+  .crumb strong {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .user-chip {
+    min-width: 0;
+    padding: 5px 2px;
+  }
+  /* Notification/user panels: fixed within the viewport (with side
+     margins + safe-area), scroll internally when content is long. */
+  .dropdown-menu {
+    position: fixed;
+    top: calc(66px + env(safe-area-inset-top, 0px));
+    right: 10px;
+    left: 10px;
+    width: auto;
+    max-width: none;
+    max-height: calc(100dvh - 92px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .dd-item,
+  .dd-item .nt-title {
+    overflow-wrap: anywhere;
+  }
+}
