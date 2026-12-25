@@ -19,17 +19,30 @@ export const ForgotPassword = () => {
 
   const submitEmail = async (e) => {
     e.preventDefault();
-    if (!email.trim()) {
+    const value = email.trim();
+    if (!value) {
       setError('Please enter your email address.');
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) {
+      setError('Please enter a valid email address.');
       return;
     }
     setError('');
     setLoading(true);
     try {
-      await authService.requestAdminPasswordReset(email.trim());
+      await authService.requestAdminPasswordReset(value);
       setStep('otp');
     } catch (err) {
-      setError(err.message || 'Could not process the request. Please try again.');
+      // The backend is authoritative: it only sends an OTP when the email
+      // belongs to an ACTIVE ADMIN profile, and rejects every other
+      // address (teacher/student/unknown) without sending anything.
+      // Surface that rejection with the Admin-only restriction message.
+      if (/no admin account found/i.test(String(err?.message || ''))) {
+        setError('Only Admin can reset password. Please contact your Administrator.');
+      } else {
+        setError(err.message || 'Could not process the request. Please try again.');
+      }
     } finally {
       setLoading(false);
     }
@@ -81,7 +94,7 @@ export const ForgotPassword = () => {
         <img className="logo" src="/assets/logo.png" alt="Lalji Mehrotra Technical Institute logo" />
         <h1>Forgot password</h1>
         <p className="login-sub">
-          {step === 'email' && 'Enter your ADMIN email address. A verification code will be sent to that address.'}
+          {step === 'email' && 'Enter your registered email address. A verification code will be sent to that address.'}
           {step === 'otp' && 'Enter the verification code sent to your email.'}
           {step === 'password' && 'Set a new password for your ADMIN account.'}
           {step === 'done' && 'Your password has been changed successfully.'}
@@ -101,7 +114,7 @@ export const ForgotPassword = () => {
                 name="email"
                 type="email"
                 autoComplete="email"
-                placeholder="Your ADMIN email"
+                placeholder="Your registered email address"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
               />

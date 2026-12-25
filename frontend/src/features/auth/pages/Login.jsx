@@ -15,9 +15,6 @@ export const Login = () => {
   const [error, setError] = useState('');
   const [fieldErrors, setFieldErrors] = useState({});
   const [loading, setLoading] = useState(false);
-  // The Forgot password? link is shown only when the selected account type
-  // is ADMIN (teachers and principals never see it).
-  const [fpRole, setFpRole] = useState('admin');
 
   useEffect(() => {
     document.title = 'Login | Lalji Mehrotra Technical Institute Attendance System';
@@ -120,23 +117,7 @@ export const Login = () => {
         </form>
 
         <div style={{ textAlign: 'center', marginTop: 14 }}>
-          <label htmlFor="fp-role" style={{ color: 'var(--muted)', fontSize: 12.5 }}>Account type</label>
-          <select
-            id="fp-role"
-            value={fpRole}
-            onChange={(e) => setFpRole(e.target.value)}
-            style={{ marginTop: 4 }}
-          >
-            <option value="admin">ADMIN</option>
-            <option value="principal">PRINCIPAL</option>
-            <option value="teacher">TEACHER</option>
-            <option value="student">STUDENT</option>
-          </select>
-          {fpRole === 'admin' && (
-            <div style={{ marginTop: 14 }}>
-              <Link to="/forgot-password">Forgot password?</Link>
-            </div>
-          )}
+          <Link to="/forgot-password">Forgot password?</Link>
         </div>
 
         <p style={{ margin: '14px 0 0', color: 'var(--muted)', fontSize: 12.5, textAlign: 'center' }}>
