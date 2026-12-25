@@ -42,10 +42,11 @@ export const ProfilePage = () => {
   // Fix E: display-name self-editing is reserved for ADMIN/PRINCIPAL;
   // TEACHER/STUDENT names are managed by the Administrator.
   const canEditDisplayName = (isAdmin || isPrincipal) && can('profile.edit');
-  // Fix F: students cannot edit their own contact details. Teachers and
+  // Teacher and student contact details are predefined and managed by the
+  // Administrator only (read-only here; enforced server-side too).
   // ADMIN/PRINCIPAL may edit their own phone/home address via the trusted
   // backend callable (Fix A + C uniqueness enforcement).
-  const canEditContact = (isAdmin || isPrincipal || isTeacher) && can('profile.edit');
+  const canEditContact = (isAdmin || isPrincipal) && can('profile.edit');
 
   const saveDisplayName = async () => {
     setNameError('');

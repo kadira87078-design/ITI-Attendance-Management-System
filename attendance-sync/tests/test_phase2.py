@@ -194,7 +194,14 @@ class FakeBackend:
 
     @property
     def requests(self):
-        return self.httpd.requests
+        # Only syncAttendance payloads (with data.records). The post-sync
+        # Excel archive hook also reads from the backend (student
+        # listing/history); those reads must not inflate sync counts.
+        return [
+            r
+            for r in self.httpd.requests
+            if isinstance(r.get("data"), dict) and "records" in r["data"]
+        ]
 
     @property
     def records(self):

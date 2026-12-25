@@ -239,6 +239,7 @@ export const AssignmentsPage = () => {
     await callFunction('createPrincipal', {
       name: values.name,
       email: values.email,
+      loginId: values.loginId,
       password: values.password,
       confirmPassword: values.confirmPassword,
       status: values.status,

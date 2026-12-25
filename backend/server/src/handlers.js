@@ -402,12 +402,13 @@ async function reservePhoneNumber(phone, ownerUid, previousPhone = "") {
 // updateOwnProfile; direct client writes to users/students/teachers are
 // denied in Firestore rules):
 //   - ADMIN / PRINCIPAL: own display name, phone, home address
-//   - TEACHER: own phone, home address (display name is Administrator-managed)
+//   - TEACHER: nothing self-service (contact details and display name are
+//     predefined and Administrator-managed; teachers may only view them)
 //   - STUDENT: nothing (contact details are Administrator-managed)
 const SELF_PROFILE_EDITABLE_FIELDS = {
   ADMIN: ["name", "phone", "address"],
   PRINCIPAL: ["name", "phone", "address"],
-  TEACHER: ["phone", "address"],
+  TEACHER: [],
   STUDENT: [],
 };
 
@@ -2409,6 +2410,20 @@ async function assignTeacherToTrade(ctx) {
   }
 
   const now = new Date();
+  // Keep the teacher Login ID consistent with the newly assigned trade:
+  // switching trade (e.g. ELEC -> AI) recalculates
+  // {Trade}{DDMMYYYY}@LMIT, updates the profile/users mirror and swaps the
+  // login_id_registry entry in the same batch, so the existing password
+  // keeps working with the new Login ID and the Excel credential export
+  // shows the current credentials. Throws already-exists on collision
+  // before anything is written.
+  const currentTeacher = teacherDoc.data() || {};
+  const loginPlan = await planTeacherLoginIdChange(
+    normalizedTeacherUid,
+    currentTeacher,
+    normalizedTradeId,
+    currentTeacher.joiningDate,
+  );
   try {
     const batch = adminDb.batch();
     batch.create(assignmentRef, {
@@ -2416,7 +2431,28 @@ async function assignTeacherToTrade(ctx) {
       tradeId: normalizedTradeId,
       createdAt: now,
     });
-    batch.update(teacherRef, { tradeId: normalizedTradeId });
+    const profileUpdate = { tradeId: normalizedTradeId, updatedAt: now };
+    if (loginPlan.nextLoginId) profileUpdate.loginId = loginPlan.nextLoginId;
+    batch.update(teacherRef, profileUpdate);
+    if (loginPlan.nextLoginId) {
+      const newRegRef = registryRef(loginPlan.nextLoginId);
+      if (newRegRef) {
+        batch.set(
+          newRegRef,
+          { role: "TEACHER", accountUid: normalizedTeacherUid, createdAt: now, updatedAt: now },
+          { merge: true },
+        );
+      }
+      if (loginPlan.previousLoginId) {
+        const oldRegRef = registryRef(loginPlan.previousLoginId);
+        if (oldRegRef) {
+          const oldRegSnap = await oldRegRef.get();
+          if (oldRegSnap.exists && (oldRegSnap.data() || {}).accountUid === normalizedTeacherUid) {
+            batch.delete(oldRegRef);
+          }
+        }
+      }
+    }
     await batch.commit();
   } catch (err) {
     if (isAlreadyExistsError(err)) {
@@ -2442,6 +2478,7 @@ async function assignTeacherToTrade(ctx) {
   return {
     tradeId: normalizedTradeId,
     teacherUid: normalizedTeacherUid,
+    loginId: loginPlan.nextLoginId || currentTeacher.loginId || null,
     notice: "Teacher assigned to trade successfully.",
   };
 }
@@ -2549,8 +2586,35 @@ async function removeTeacherAssignment(ctx) {
 // Principal provisioning (ADMIN only) and credential exports
 // ---------------------------------------------------------------------------
 
+// Custom Principal Login IDs are chosen by the Admin at creation time
+// (never auto-generated sequentially). Normalized to upper-case like every
+// other Login ID, must end with @LMIT, and predictable sequential forms
+// (PRINCIPAL001@LMIT, ...) are rejected so IDs stay strong/distinctive.
+function normalizeCustomPrincipalLoginId(value) {
+  if (typeof value !== "string" || !value.trim()) {
+    throw new HttpError(
+      "invalid-argument",
+      "Login ID is required. Enter a custom Login ID (for example HEADLMIT2026@LMIT).",
+    );
+  }
+  const normalized = value.trim().toUpperCase();
+  if (/^PRINCIPAL\d{3}@LMIT$/.test(normalized)) {
+    throw new HttpError(
+      "invalid-argument",
+      "Login ID must be distinctive; predictable sequential IDs (for example PRINCIPAL001@LMIT) are not allowed.",
+    );
+  }
+  if (!/^[A-Z0-9][A-Z0-9._-]{5,40}@LMIT$/.test(normalized)) {
+    throw new HttpError(
+      "invalid-argument",
+      "Login ID must be 6-41 characters before @LMIT, contain only letters, numbers, dot, underscore or hyphen, and end with @LMIT.",
+    );
+  }
+  return normalized;
+}
+
 async function provisionPrincipal(caller, row) {
-  const { name, email, password, confirmPassword, status, phone } = row || {};
+  const { name, email, password, confirmPassword, status, phone, loginId: loginIdInput } = row || {};
   if (!name || typeof name !== "string" || name.trim().length === 0) {
     throw new HttpError("invalid-argument", "Name is required.");
   }
@@ -2582,9 +2646,23 @@ async function provisionPrincipal(caller, row) {
   // Phase 2: every new registration (including PRINCIPAL) requires a valid,
   // globally unique phone number.
   const principalPhone = requirePhoneNumber(phone);
-  // Login ID is generated on the trusted backend (PRINCIPAL001@LMIT, ...);
-  // it is never derived from the email and never supplied by the frontend.
-  const principalLoginId = await nextSequentialLoginId("PRINCIPAL");
+  // Login ID is chosen by the Admin at creation time (custom, distinctive);
+  // it is never auto-generated sequentially and never derived from the email.
+  // Validated and uniqueness-checked before any Auth account is created, so
+  // a duplicate/invalid ID leaves no orphan account behind.
+  const principalLoginId = normalizeCustomPrincipalLoginId(loginIdInput);
+  const principalRegSnap = await registryRef(principalLoginId).get();
+  if (principalRegSnap.exists) {
+    throw new HttpError("already-exists", `Login ID ${principalLoginId} is already in use.`);
+  }
+  const principalLoginClash = await adminDb
+    .collection("Principals")
+    .where("loginId", "==", principalLoginId)
+    .limit(1)
+    .get();
+  if (!principalLoginClash.empty) {
+    throw new HttpError("already-exists", `Login ID ${principalLoginId} is already in use.`);
+  }
 
   let userRecord;
   try {
@@ -3504,22 +3582,36 @@ async function exportTradeCredentials(ctx) {
   const tradeId = tradeDoc.id;
 
   if (kind === "teacher") {
+    // A teacher belongs to this export when their profile trade matches OR
+    // they hold a teacher assignment for the trade (assignments are managed
+    // on the Assign page and historically did not always update the profile
+    // tradeId). Union both, de-duplicated by document, so trade-changed and
+    // assignment-only teachers are never silently missing.
     const snapshot = await adminDb.collection("Teachers").where("tradeId", "==", tradeId).get();
-    const rows = snapshot.docs
+    const byId = new Map(snapshot.docs.map((doc) => [doc.id, doc]));
+    const assignmentSnap = await adminDb
+      .collection("teacher_assignments")
+      .where("tradeId", "==", tradeId)
+      .get();
+    for (const aDoc of assignmentSnap.docs || []) {
+      const teacherUid = String((aDoc.data() || {}).teacherUid || "").trim();
+      if (!teacherUid || byId.has(teacherUid)) continue;
+      const teacherDoc = await adminDb.collection("Teachers").doc(teacherUid).get();
+      if (teacherDoc.exists) byId.set(teacherUid, teacherDoc);
+    }
+    const rows = [...byId.values()]
       .map((doc) => {
         const d = doc.data() || {};
+        const joining = String(d.joiningDate || "").trim();
+        const derivedLoginId = /^\d{4}-\d{2}-\d{2}$/.test(joining)
+          ? `${tradeId}${joining.slice(8, 10)}${joining.slice(5, 7)}${joining.slice(0, 4)}@LMIT`
+          : "";
         return {
           teacherName: d.name || "",
           teacherId: d.teacherId || doc.id,
           trade: tradeId,
           batch: d.batchId || "",
-          loginId:
-            d.loginId ||
-            (d.joiningYear
-              ? `${tradeId}@${d.joiningYear}`
-              : d.joiningDate
-                ? `${tradeId}@${String(d.joiningDate).slice(0, 4)}`
-                : ""),
+          loginId: d.loginId || derivedLoginId,
           passwordPolicy: "teacher",
         };
       })
@@ -5760,7 +5852,93 @@ async function submitHolidayRequest(ctx) {
     action: AuditAction.REQUEST_SUBMITTED,
     details: { requestId: ref.id, requesterRole: caller.role, fromDate, toDate, tradeId },
   });
+  // Notify every ACTIVE principal (persistent notifications collection,
+  // one document per principal with a deterministic id per request, so
+  // retries cannot duplicate). Notification failure is logged but never
+  // fails the already-saved request itself.
+  try {
+    const principalsSnap = await adminDb.collection("Principals").get();
+    const activePrincipals = (principalsSnap.docs || []).filter((doc) => {
+      if (doc.id === caller.uid) return false;
+      const d = doc.data() || {};
+      return d.isActive === true || String(d.status || "").toUpperCase() === "ACTIVE";
+    });
+    if (activePrincipals.length > 0) {
+      const notifBatch = adminDb.batch();
+      for (const pDoc of activePrincipals) {
+        const notifRef = adminDb
+          .collection("notifications")
+          .doc(`holiday_${ref.id}_${pDoc.id}`);
+        notifBatch.set(notifRef, {
+          userId: pDoc.id,
+          audienceUserId: pDoc.id,
+          audienceRole: "principal",
+          title: "New holiday request",
+          body: `${requesterName || "A user"} submitted a holiday request from ${fromDate} to ${toDate}${tradeId ? ` (${tradeId})` : ""}.`,
+          link: "/requests",
+          type: "HOLIDAY_REQUEST_SUBMITTED",
+          requestId: ref.id,
+          read: false,
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+      await notifBatch.commit();
+    }
+  } catch (err) {
+    console.error("Failed to create principal holiday-request notifications.", err);
+  }
   return { requestId: ref.id, status: "PENDING", fromDate, toDate, tradeId: tradeId || null };
+}
+
+async function listMyNotifications(ctx) {
+  const caller = await ctx.requireAnyAuthenticated();
+  const snapshot = await adminDb
+    .collection("notifications")
+    .where("audienceUserId", "==", caller.uid)
+    .limit(100)
+    .get();
+  const notifications = (snapshot.docs || []).map((doc) =>
+    normalizeFirestoreValue({ id: doc.id, ...(doc.data() || {}) }),
+  );
+  notifications.sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+  return { notifications };
+}
+
+async function markNotificationRead(ctx) {
+  const caller = await ctx.requireAnyAuthenticated();
+  const notificationId = trimString((ctx.data || {}).notificationId);
+  if (!notificationId) {
+    throw new HttpError("invalid-argument", "Notification ID is required.");
+  }
+  const ref = adminDb.collection("notifications").doc(notificationId);
+  const snap = await ref.get();
+  if (!snap.exists) {
+    throw new HttpError("not-found", "Notification not found.");
+  }
+  if ((snap.data() || {}).audienceUserId !== caller.uid) {
+    throw new HttpError("permission-denied", "Notification belongs to another user.");
+  }
+  await ref.update({ read: true, updatedAt: new Date() });
+  return { notificationId, read: true };
+}
+
+async function markAllNotificationsRead(ctx) {
+  const caller = await ctx.requireAnyAuthenticated();
+  const snapshot = await adminDb
+    .collection("notifications")
+    .where("audienceUserId", "==", caller.uid)
+    .limit(200)
+    .get();
+  const batch = adminDb.batch();
+  let updated = 0;
+  for (const doc of snapshot.docs || []) {
+    if ((doc.data() || {}).read === true) continue;
+    batch.update(doc.ref, { read: true, updatedAt: new Date() });
+    updated += 1;
+  }
+  if (updated > 0) await batch.commit();
+  return { updated };
 }
 
 async function listHolidayRequests(ctx) {
@@ -7016,6 +7194,49 @@ async function assignStudentsByRollRange(ctx) {
   };
 }
 
+// Plans a teacher Login ID change for a trade change: the Login ID is
+// {Trade}{DDMMYYYY}@LMIT derived from the effective trade + joining date.
+// Returns { nextLoginId, previousLoginId } (both null when nothing changes:
+// legacy teachers without a Login ID are never renamed, and a missing/
+// non-canonical joining date keeps the existing Login ID). Throws
+// already-exists when the derived Login ID belongs to another account.
+// Shared by updateTeacher (profile edit) and assignTeacherToTrade so a
+// trade switch through either path keeps Login ID, registry and the Excel
+// credential export consistent.
+async function planTeacherLoginIdChange(uid, currentTeacher, effectiveTradeId, effectiveJoiningDateRaw) {
+  if (!currentTeacher || !currentTeacher.loginId) {
+    return { nextLoginId: null, previousLoginId: null };
+  }
+  const raw = String(effectiveJoiningDateRaw || "").trim();
+  const compact = /^\d{4}-\d{2}-\d{2}$/.test(raw)
+    ? `${raw.slice(8, 10)}${raw.slice(5, 7)}${raw.slice(0, 4)}`
+    : null;
+  const trade = String(effectiveTradeId || "").trim().toUpperCase();
+  if (!trade || !compact) return { nextLoginId: null, previousLoginId: null };
+  const nextLoginId = `${trade}${compact}@LMIT`;
+  if (nextLoginId === String(currentTeacher.loginId).toUpperCase()) {
+    return { nextLoginId: null, previousLoginId: null };
+  }
+  const regSnap = await registryRef(nextLoginId).get();
+  const loginClash = regSnap.exists && (regSnap.data() || {}).accountUid !== uid;
+  const sameTradeSnap = await adminDb
+    .collection("Teachers")
+    .where("tradeId", "==", trade)
+    .get();
+  const teacherClash = sameTradeSnap.docs.some((doc) => {
+    if (doc.id === uid) return false;
+    const d = doc.data() || {};
+    return d.loginId && String(d.loginId).toUpperCase() === nextLoginId;
+  });
+  if (loginClash || teacherClash) {
+    throw new HttpError(
+      "already-exists",
+      `A teacher account with Login ID ${nextLoginId} already exists.`,
+    );
+  }
+  return { nextLoginId, previousLoginId: String(currentTeacher.loginId) };
+}
+
 async function updateTeacher(ctx) {
   const caller = await ctx.requireAdmin();
   const {
@@ -7073,37 +7294,17 @@ async function updateTeacher(ctx) {
   if (teacherIdInput !== undefined) {
     updateData.teacherId = String(teacherIdInput).trim() || null;
   }
-  if (currentTeacher.loginId) {
+  {
     const effectiveDateRaw =
       joiningDate !== undefined && joiningDate !== null && String(joiningDate).trim() !== ""
         ? String(joiningDate).trim()
         : String(currentTeacher.joiningDate || "").trim();
-    const effectiveDateCompact = /^\d{4}-\d{2}-\d{2}$/.test(effectiveDateRaw)
-      ? `${effectiveDateRaw.slice(8, 10)}${effectiveDateRaw.slice(5, 7)}${effectiveDateRaw.slice(0, 4)}`
-      : null;
     const effectiveTrade = String(updateData.tradeId || currentTeacher.tradeId || "").trim().toUpperCase();
-    const nextLoginId = effectiveTrade && effectiveDateCompact ? `${effectiveTrade}${effectiveDateCompact}@LMIT` : null;
-    if (nextLoginId && nextLoginId !== String(currentTeacher.loginId).toUpperCase()) {
-      const regSnap = await registryRef(nextLoginId).get();
-      const loginClash = regSnap.exists && (regSnap.data() || {}).accountUid !== uid;
-      const sameTradeSnap = await adminDb
-        .collection("Teachers")
-        .where("tradeId", "==", effectiveTrade)
-        .get();
-      const teacherClash = sameTradeSnap.docs.some((doc) => {
-        if (doc.id === uid) return false;
-        const d = doc.data() || {};
-        return d.loginId && String(d.loginId).toUpperCase() === nextLoginId;
-      });
-      if (loginClash || teacherClash) {
-        throw new HttpError(
-          "already-exists",
-          `A teacher account with Login ID ${nextLoginId} already exists.`,
-        );
-      }
-      updateData.loginId = nextLoginId;
-      usersSync.loginId = nextLoginId;
-      previousTeacherLoginId = String(currentTeacher.loginId);
+    const plan = await planTeacherLoginIdChange(uid, currentTeacher, effectiveTrade, effectiveDateRaw);
+    if (plan.nextLoginId) {
+      updateData.loginId = plan.nextLoginId;
+      usersSync.loginId = plan.nextLoginId;
+      previousTeacherLoginId = plan.previousLoginId;
     }
   }
 
@@ -7402,6 +7603,9 @@ module.exports = {
   planTradePermanentDeletion,
   planBatchPermanentDeletion,
   submitHolidayRequest,
+  listMyNotifications,
+  markNotificationRead,
+  markAllNotificationsRead,
   createHoliday,
   listHolidays,
   updateHoliday,
@@ -7491,6 +7695,9 @@ module.exports.handlers = {
   planTradePermanentDeletion,
   planBatchPermanentDeletion,
   submitHolidayRequest,
+  listMyNotifications,
+  markNotificationRead,
+  markAllNotificationsRead,
   createHoliday,
   listHolidays,
   updateHoliday,

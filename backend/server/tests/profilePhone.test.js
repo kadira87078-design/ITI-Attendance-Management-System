@@ -37,6 +37,12 @@ const {
   updatePrincipal,
   permanentDeletePrincipal,
   planPrincipalPermanentDeletion,
+  assignTeacherToTrade,
+  exportTradeCredentials,
+  submitHolidayRequest,
+  listMyNotifications,
+  markNotificationRead,
+  markAllNotificationsRead,
 } = require("../src/handlers");
 const { requireAnyAuthenticated, requireAdmin } = require("../src/authz");
 const { adminDb, adminAuth } = require("../src/admin");
@@ -381,7 +387,7 @@ describe("self-profile field matrix", () => {
   it("exposes the documented editable fields per role", () => {
     assert.deepEqual(allowedSelfProfileFields("ADMIN"), ["name", "phone", "address"]);
     assert.deepEqual(allowedSelfProfileFields("PRINCIPAL"), ["name", "phone", "address"]);
-    assert.deepEqual(allowedSelfProfileFields("TEACHER"), ["phone", "address"]);
+    assert.deepEqual(allowedSelfProfileFields("TEACHER"), []);
     assert.deepEqual(allowedSelfProfileFields("STUDENT"), []);
     assert.deepEqual(allowedSelfProfileFields("UNKNOWN"), []);
   });
@@ -464,26 +470,23 @@ describe("updateOwnProfile", () => {
     }
   });
 
-  it("TEACHER can edit phone/address but display-name edits are rejected server-side (Fix E)", async () => {
+  it("TEACHER cannot edit any own profile/contact detail server-side (Admin-managed)", async () => {
     const teacher = { uid: "teacher-1", role: "TEACHER", status: "ACTIVE" };
-    await assert.rejects(
-      updateOwnProfile(makeCtx(teacher, { name: "Renamed Teacher" })),
-      (err) => err.code === "permission-denied",
-    );
-    assert.equal(store.read("Teachers", "teacher-1").name, "Teacher One");
-
-    await updateOwnProfile(
-      makeCtx(teacher, { phone: "98765 43210", address: "Teacher Home" }),
-    );
-    const user = store.read("Teachers", "teacher-1");
-    const roleDoc = store.read("Teachers", "teacher-1");
-    assert.equal(user.phone, "9876543210");
-    assert.equal(user.phoneNormalized, "9876543210");
-    assert.equal(user.address, "Teacher Home");
-    assert.equal(roleDoc.phone, "9876543210");
-    assert.equal(roleDoc.phoneNormalized, "9876543210");
-    assert.equal(roleDoc.address, "Teacher Home");
-    assert.equal(roleDoc.name, "Teacher One");
+    for (const payload of [
+      { name: "Renamed Teacher" },
+      { phone: "9876543210" },
+      { address: "Teacher Home" },
+      { phone: "9876543210", address: "Teacher Home" },
+    ]) {
+      await assert.rejects(
+        updateOwnProfile(makeCtx(teacher, payload)),
+        (err) => err.code === "permission-denied",
+      );
+    }
+    const saved = store.read("Teachers", "teacher-1");
+    assert.equal(saved.name, "Teacher One");
+    assert.equal(saved.phone || "", "");
+    assert.equal(saved.address || "", "");
   });
 
   it("STUDENT cannot edit any profile or contact detail (Fix F)", async () => {
@@ -699,6 +702,7 @@ describe("Phase 7 email generation + ADMIN email management", () => {
     await provisionPrincipal(caller, {
       name: "Manual Principal",
       email: "Manual.Principal@Example.edu",
+      loginId: "manualhead2026@lmit",
       password: "Sup3rSecret123!",
       confirmPassword: "Sup3rSecret123!",
       phone: "9812345676",
@@ -708,6 +712,47 @@ describe("Phase 7 email generation + ADMIN email management", () => {
     const doc = store.read("Principals", "provisioned-student-1");
     assert.equal(doc.email, "manual.principal@example.edu");
     assert.equal(doc.phone, "9812345676");
+    assert.equal(doc.loginId, "MANUALHEAD2026@LMIT");
+    assert.equal(store.read("login_id_registry", "MANUALHEAD2026@LMIT").accountUid, "provisioned-student-1");
+  });
+
+  it("provisionPrincipal requires a custom Login ID and rejects sequential/duplicate/invalid forms", async () => {
+    const caller = { uid: "admin-1", role: "ADMIN", status: "ACTIVE" };
+    const base = {
+      name: "Custom Principal",
+      email: "custom.principal@example.edu",
+      password: "Sup3rSecret123!",
+      confirmPassword: "Sup3rSecret123!",
+      phone: "9812345677",
+    };
+    // Missing Login ID: no sequential fallback, no account created.
+    await assert.rejects(
+      provisionPrincipal(caller, { ...base }),
+      (err) => err.code === "invalid-argument" && /Login ID is required/.test(err.message),
+    );
+    // Predictable sequential pattern rejected.
+    await assert.rejects(
+      provisionPrincipal(caller, { ...base, loginId: "PRINCIPAL007@LMIT" }),
+      (err) => err.code === "invalid-argument" && /distinctive/.test(err.message),
+    );
+    // Invalid format rejected.
+    for (const bad of ["abc@LMIT", "bad id@LMIT", "no-suffix", "HEAD@GMAIL.COM"]) {
+      await assert.rejects(
+        provisionPrincipal(caller, { ...base, loginId: bad }),
+        (err) => err.code === "invalid-argument",
+      );
+    }
+    assert.equal(original.createdUserParams.length, 0);
+    // Duplicate (registry) rejected before creating the Auth account.
+    store.seed("login_id_registry", "TAKENHEAD2026@LMIT", {
+      role: "PRINCIPAL",
+      accountUid: "someone-else",
+    });
+    await assert.rejects(
+      provisionPrincipal(caller, { ...base, loginId: "takenhead2026@lmit" }),
+      (err) => err.code === "already-exists" && /already in use/.test(err.message),
+    );
+    assert.equal(original.createdUserParams.length, 0);
   });
 
   it("ADMIN email change syncs Auth + Firestore for a student", async () => {
@@ -1308,5 +1353,134 @@ describe("Teacher joining date and account status persistence", () => {
     const inactive = await listStudents(makeCtx(admin, { status: "INACTIVE", page: 1, pageSize: 50 }));
     assert.ok(inactive.students.some((s) => s.studentDocId === "student-legacy-i" && s.status === "INACTIVE"));
     assert.ok(!inactive.students.some((s) => s.status === "ACTIVE"));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Trade-change Login ID sync, credential export, holiday notifications
+// ---------------------------------------------------------------------------
+describe("teacher trade change keeps Login ID, registry and Excel export in sync", () => {
+  const admin = { uid: "admin-1", role: "ADMIN", status: "ACTIVE" };
+
+  function seedTeacherElec() {
+    store.seed("Trades", "ELEC", { code: "ELEC", name: "Electrician", status: "ACTIVE" });
+    store.seed("Trades", "AI", { code: "AI", name: "Artificial Intelligence", status: "ACTIVE" });
+    store.seed("Teachers", "teacher-1", {
+      uid: "teacher-1",
+      name: "Teacher One",
+      role: "TEACHER",
+      status: "ACTIVE",
+      tradeId: "ELEC",
+      loginId: "ELEC15012020@LMIT",
+      joiningDate: "2020-01-15",
+      joiningYear: 2020,
+      phone: "9812345692",
+      email: "teacher.one@example.edu",
+    });
+    store.seed("login_id_registry", "ELEC15012020@LMIT", {
+      role: "TEACHER",
+      accountUid: "teacher-1",
+    });
+  }
+
+  it("assignTeacherToTrade ELEC->AI recalculates Login ID and swaps registry (same UID)", async () => {
+    seedTeacherElec();
+    const result = await assignTeacherToTrade(
+      makeCtx(admin, { teacherUid: "teacher-1", tradeId: "AI" }),
+    );
+    assert.equal(result.tradeId, "AI");
+    assert.equal(result.loginId, "AI15012020@LMIT");
+    const profile = store.read("Teachers", "teacher-1");
+    assert.equal(profile.tradeId, "AI");
+    assert.equal(profile.loginId, "AI15012020@LMIT");
+    assert.equal(profile.uid, "teacher-1");
+    assert.equal(store.read("login_id_registry", "AI15012020@LMIT").accountUid, "teacher-1");
+    assert.equal(store.read("login_id_registry", "ELEC15012020@LMIT"), undefined);
+  });
+
+  it("exportTradeCredentials includes assignment-only teachers with their current Login ID, once", async () => {
+    seedTeacherElec();
+    // Assignment-only teacher: profile trade empty, assignment to AI.
+    store.seed("Teachers", "teacher-assign", {
+      uid: "teacher-assign",
+      name: "Assigned Only",
+      role: "TEACHER",
+      status: "ACTIVE",
+      tradeId: "",
+      loginId: "AI01022021@LMIT",
+      joiningDate: "2021-02-01",
+      joiningYear: 2021,
+      email: "assigned.only@example.edu",
+    });
+    store.seed("teacher_assignments", "teacher-assign_AI", {
+      teacherUid: "teacher-assign",
+      tradeId: "AI",
+    });
+    await assignTeacherToTrade(makeCtx(admin, { teacherUid: "teacher-1", tradeId: "AI" }));
+
+    const exported = await exportTradeCredentials(
+      makeCtx(admin, { kind: "teacher", tradeId: "AI" }),
+    );
+    const names = exported.rows.map((r) => r.teacherName);
+    assert.deepEqual(names, [...names].sort());
+    const moved = exported.rows.find((r) => r.teacherName === "Teacher One");
+    assert.ok(moved, "trade-changed teacher must appear in the new trade export");
+    assert.equal(moved.loginId, "AI15012020@LMIT");
+    const assigned = exported.rows.find((r) => r.teacherName === "Assigned Only");
+    assert.ok(assigned, "assignment-only teacher must appear in the export");
+    assert.equal(assigned.loginId, "AI01022021@LMIT");
+    assert.equal(exported.rows.filter((r) => r.teacherName === "Teacher One").length, 1);
+
+    const oldTrade = await exportTradeCredentials(
+      makeCtx(admin, { kind: "teacher", tradeId: "ELEC" }),
+    );
+    assert.ok(!oldTrade.rows.some((r) => r.teacherName === "Teacher One"));
+  });
+});
+
+describe("holiday request creates persistent principal notifications", () => {
+  const teacher = { uid: "teacher-1", role: "TEACHER", status: "ACTIVE", email: "teacher.one@example.edu" };
+  const principal = { uid: "principal-1", role: "PRINCIPAL", status: "ACTIVE" };
+
+  const holidayCtx = (user, data) => ({
+    data,
+    requireTeacherOrStudent: async () => user,
+    requireAnyAuthenticated: async () => requireAnyAuthenticated(user),
+  });
+
+  it("submitHolidayRequest notifies each active principal exactly once; read state persists per principal", async () => {
+    store.seed("Teachers", "teacher-1", {
+      uid: "teacher-1",
+      name: "Teacher One",
+      role: "TEACHER",
+      status: "ACTIVE",
+      email: "teacher.one@example.edu",
+    });
+    const submitted = await submitHolidayRequest(
+      holidayCtx(teacher, { fromDate: "2026-12-26", toDate: "2026-12-27", reason: "Family function" }),
+    );
+    assert.equal(submitted.status, "PENDING");
+
+    const list = await listMyNotifications(makeCtx(principal, {}));
+    assert.equal(list.notifications.length, 1);
+    const notif = list.notifications[0];
+    assert.equal(notif.type, "HOLIDAY_REQUEST_SUBMITTED");
+    assert.equal(notif.requestId, submitted.requestId);
+    assert.equal(notif.link, "/requests");
+    assert.match(notif.body, /Teacher One/);
+    assert.equal(notif.read, false);
+
+    // Teacher does not receive the principal notification.
+    const teacherList = await listMyNotifications(makeCtx(teacher, {}));
+    assert.equal(teacherList.notifications.length, 0);
+
+    // Mark read persists; other users cannot mark it.
+    await assert.rejects(
+      markNotificationRead(makeCtx(teacher, { notificationId: notif.id })),
+      (err) => err.code === "permission-denied",
+    );
+    await markNotificationRead(makeCtx(principal, { notificationId: notif.id }));
+    const relisted = await listMyNotifications(makeCtx(principal, {}));
+    assert.equal(relisted.notifications[0].read, true);
   });
 });

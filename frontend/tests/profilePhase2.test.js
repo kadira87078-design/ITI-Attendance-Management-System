@@ -36,10 +36,10 @@ describe('Phase 2 profile self-service (frontend wiring)', () => {
     );
   });
 
-  it('ProfilePage gates display name to ADMIN/PRINCIPAL and contact editing away from STUDENT', () => {
+  it('ProfilePage gates display name to ADMIN/PRINCIPAL and contact editing away from TEACHER/STUDENT', () => {
     const src = read('src/features/shared/profile/ProfilePage.jsx');
     assert.ok(src.includes("const canEditDisplayName = (isAdmin || isPrincipal) && can('profile.edit');"));
-    assert.ok(src.includes("const canEditContact = (isAdmin || isPrincipal || isTeacher) && can('profile.edit');"));
+    assert.ok(src.includes("const canEditContact = (isAdmin || isPrincipal) && can('profile.edit');"));
     // Contact saves are diff-only (changed fields) so an unchanged legacy
     // phone can never block an address-only save (Issue 1).
     assert.ok(src.includes('authService.updateOwnProfileFields(payload, user.role)'));
@@ -67,6 +67,26 @@ describe('Phase 2 profile self-service (frontend wiring)', () => {
     const contactEditBlock = src.slice(contactIdx, readOnlyIdx);
     assert.ok(contactEditBlock.includes('name="phone"'));
     assert.ok(contactEditBlock.includes('name="address"'));
+  });
+});
+
+describe('Principal custom Login ID + persistent notifications (frontend wiring)', () => {
+  it('Principal creation requires an Admin-entered custom Login ID (no sequential generation in UI)', () => {
+    const modal = read('src/features/shared/principals/PrincipalFormModal.jsx');
+    assert.ok(modal.includes('name="loginId"'), 'create form must include the Login ID input');
+    assert.ok(modal.includes('Login ID (custom)'), 'Login ID input must be labelled custom');
+    assert.ok(modal.includes('loginId: values.loginId') === false, 'modal submits form values, not a generated ID');
+    assert.ok(modal.includes('form.loginId.trim().toUpperCase()'), 'Login ID is normalized before submit');
+    assert.ok(!modal.includes('PRINCIPAL001@LMIT`'), 'no hard-coded sequential Login ID in the modal');
+    const assign = read('src/features/shared/assignments/AssignmentsPage.jsx');
+    assert.ok(assign.includes('loginId: values.loginId'), 'createPrincipal call must forward the custom Login ID');
+  });
+
+  it('NotificationContext loads persistent server notifications and syncs read state', () => {
+    const src = read('src/contexts/NotificationContext.jsx');
+    assert.ok(src.includes("callFunction('listMyNotifications'"), 'must fetch backend notifications');
+    assert.ok(src.includes("callFunction('markNotificationRead'"), 'must persist single read state');
+    assert.ok(src.includes("callFunction('markAllNotificationsRead'"), 'must persist mark-all-read state');
   });
 });
 
