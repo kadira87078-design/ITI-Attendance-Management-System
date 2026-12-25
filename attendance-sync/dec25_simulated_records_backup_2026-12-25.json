@@ -1,0 +1,368 @@
+{
+  "exportedAt": "2026-12-25T04:47:11.105036+00:00",
+  "project": "iti-attendance-system-dd901",
+  "scope": "attendance_records where date == 2026-12-25 (simulated test records)",
+  "count": 20,
+  "records": [
+    {
+      "docId": "ypShodt9stZrH8VEyXwbJ9bKIy72_2026-12-25",
+      "studentId": "ypShodt9stZrH8VEyXwbJ9bKIy72",
+      "rollNumber": "101",
+      "name": "Rahul Sharma",
+      "studentUniqueId": "2",
+      "date": "2026-12-25",
+      "status": "PRESENT",
+      "inTime": "2026-12-25T09:00:00+00:00",
+      "outTime": "2026-12-25T17:00:00+00:00",
+      "fields": {
+        "outTime": "2026-12-25T17:00:00+00:00",
+        "inTime": "2026-12-25T09:00:00+00:00",
+        "status": "PRESENT",
+        "date": "2026-12-25",
+        "studentId": "ypShodt9stZrH8VEyXwbJ9bKIy72"
+      }
+    },
+    {
+      "docId": "2ifrLJa8P3Uwmp2YC5pY2x7OGbx1_2026-12-25",
+      "studentId": "2ifrLJa8P3Uwmp2YC5pY2x7OGbx1",
+      "rollNumber": "102",
+      "name": "Amit Kumar",
+      "studentUniqueId": "3",
+      "date": "2026-12-25",
+      "status": "PRESENT",
+      "inTime": "2026-12-25T09:30:00+00:00",
+      "outTime": "2026-12-25T17:30:00+00:00",
+      "fields": {
+        "outTime": "2026-12-25T17:30:00+00:00",
+        "inTime": "2026-12-25T09:30:00+00:00",
+        "status": "PRESENT",
+        "date": "2026-12-25",
+        "studentId": "2ifrLJa8P3Uwmp2YC5pY2x7OGbx1"
+      }
+    },
+    {
+      "docId": "lrKTw0u3IrO5IL5DHbYBMfFK18g2_2026-12-25",
+      "studentId": "lrKTw0u3IrO5IL5DHbYBMfFK18g2",
+      "rollNumber": "103",
+      "name": "Sameer Khan",
+      "studentUniqueId": "4",
+      "date": "2026-12-25",
+      "status": "PRESENT",
+      "inTime": "2026-12-25T09:15:00+00:00",
+      "outTime": "2026-12-25T17:15:00+00:00",
+      "fields": {
+        "outTime": "2026-12-25T17:15:00+00:00",
+        "inTime": "2026-12-25T09:15:00+00:00",
+        "status": "PRESENT",
+        "date": "2026-12-25",
+        "studentId": "lrKTw0u3IrO5IL5DHbYBMfFK18g2"
+      }
+    },
+    {
+      "docId": "aHYu7miZRPVAIIGNl6u8FrtEug72_2026-12-25",
+      "studentId": "aHYu7miZRPVAIIGNl6u8FrtEug72",
+      "rollNumber": "104",
+      "name": "Rohit Patel",
+      "studentUniqueId": "5",
+      "date": "2026-12-25",
+      "status": "PRESENT",
+      "inTime": "2026-12-25T09:20:00+00:00",
+      "outTime": "2026-12-25T17:20:00+00:00",
+      "fields": {
+        "outTime": "2026-12-25T17:20:00+00:00",
+        "inTime": "2026-12-25T09:20:00+00:00",
+        "status": "PRESENT",
+        "date": "2026-12-25",
+        "studentId": "aHYu7miZRPVAIIGNl6u8FrtEug72"
+      }
+    },
+    {
+      "docId": "eCbUBzwxYQa86oS2Ib4x6mFBXhG2_2026-12-25",
+      "studentId": "eCbUBzwxYQa86oS2Ib4x6mFBXhG2",
+      "rollNumber": "105",
+      "name": "Vikash Yadav",
+      "studentUniqueId": "6",
+      "date": "2026-12-25",
+      "status": "PRESENT",
+      "inTime": "2026-12-25T09:10:00+00:00",
+      "outTime": "2026-12-25T17:10:00+00:00",
+      "fields": {
+        "outTime": "2026-12-25T17:10:00+00:00",
+        "inTime": "2026-12-25T09:10:00+00:00",
+        "status": "PRESENT",
+        "date": "2026-12-25",
+        "studentId": "eCbUBzwxYQa86oS2Ib4x6mFBXhG2"
+      }
+    },
+    {
+      "docId": "7B79nX2bXqTqH5yabxZrGCyLsYp2_2026-12-25",
+      "studentId": "7B79nX2bXqTqH5yabxZrGCyLsYp2",
+      "rollNumber": "106",
+      "name": "Arjun Singh",
+      "studentUniqueId": "7",
+      "date": "2026-12-25",
+      "status": "PRESENT",
+      "inTime": "2026-12-25T09:35:00+00:00",
+      "outTime": "2026-12-25T17:35:00+00:00",
+      "fields": {
+        "outTime": "2026-12-25T17:35:00+00:00",
+        "inTime": "2026-12-25T09:35:00+00:00",
+        "status": "PRESENT",
+        "date": "2026-12-25",
+        "studentId": "7B79nX2bXqTqH5yabxZrGCyLsYp2"
+      }
+    },
+    {
+      "docId": "h1g6aNnn77T0mtDdTnXKCMFGqvs1_2026-12-25",
+      "studentId": "h1g6aNnn77T0mtDdTnXKCMFGqvs1",
+      "rollNumber": "107",
+      "name": "Mohammed Irfan",
+      "studentUniqueId": "8",
+      "date": "2026-12-25",
+      "status": "PRESENT",
+      "inTime": "2026-12-25T09:00:00+00:00",
+      "outTime": "2026-12-25T17:00:00+00:00",
+      "fields": {
+        "outTime": "2026-12-25T17:00:00+00:00",
+        "inTime": "2026-12-25T09:00:00+00:00",
+        "status": "PRESENT",
+        "date": "2026-12-25",
+        "studentId": "h1g6aNnn77T0mtDdTnXKCMFGqvs1"
+      }
+    },
+    {
+      "docId": "WHfalvD135VYVjvuMuHrP94N5Ic2_2026-12-25",
+      "studentId": "WHfalvD135VYVjvuMuHrP94N5Ic2",
+      "rollNumber": "108",
+      "name": "Sahil Shaikh",
+      "studentUniqueId": "9",
+      "date": "2026-12-25",
+      "status": "PRESENT",
+      "inTime": "2026-12-25T09:25:00+00:00",
+      "outTime": "2026-12-25T17:25:00+00:00",
+      "fields": {
+        "outTime": "2026-12-25T17:25:00+00:00",
+        "inTime": "2026-12-25T09:25:00+00:00",
+        "status": "PRESENT",
+        "date": "2026-12-25",
+        "studentId": "WHfalvD135VYVjvuMuHrP94N5Ic2"
+      }
+    },
+    {
+      "docId": "Nl1C24X3UzTFamAyeLxXAweCws82_2026-12-25",
+      "studentId": "Nl1C24X3UzTFamAyeLxXAweCws82",
+      "rollNumber": "109",
+      "name": "Nikhil Verma",
+      "studentUniqueId": "10",
+      "date": "2026-12-25",
+      "status": "PRESENT",
+      "inTime": "2026-12-25T09:10:00+00:00",
+      "outTime": "2026-12-25T17:10:00+00:00",
+      "fields": {
+        "outTime": "2026-12-25T17:10:00+00:00",
+        "inTime": "2026-12-25T09:10:00+00:00",
+        "status": "PRESENT",
+        "date": "2026-12-25",
+        "studentId": "Nl1C24X3UzTFamAyeLxXAweCws82"
+      }
+    },
+    {
+      "docId": "WFVydYZch5Y0BbXNTpAiS96I9292_2026-12-25",
+      "studentId": "WFVydYZch5Y0BbXNTpAiS96I9292",
+      "rollNumber": "110",
+      "name": "Prakash Jadhav",
+      "studentUniqueId": "11",
+      "date": "2026-12-25",
+      "status": "PRESENT",
+      "inTime": "2026-12-25T09:30:00+00:00",
+      "outTime": "2026-12-25T17:30:00+00:00",
+      "fields": {
+        "outTime": "2026-12-25T17:30:00+00:00",
+        "inTime": "2026-12-25T09:30:00+00:00",
+        "status": "PRESENT",
+        "date": "2026-12-25",
+        "studentId": "WFVydYZch5Y0BbXNTpAiS96I9292"
+      }
+    },
+    {
+      "docId": "lFHV5SEB1PS0fHDGpNac9VjH4bG2_2026-12-25",
+      "studentId": "lFHV5SEB1PS0fHDGpNac9VjH4bG2",
+      "rollNumber": "111",
+      "name": "Ankit Gupta",
+      "studentUniqueId": "12",
+      "date": "2026-12-25",
+      "status": "PRESENT",
+      "inTime": "2026-12-25T09:00:00+00:00",
+      "outTime": "2026-12-25T17:00:00+00:00",
+      "fields": {
+        "outTime": "2026-12-25T17:00:00+00:00",
+        "inTime": "2026-12-25T09:00:00+00:00",
+        "status": "PRESENT",
+        "date": "2026-12-25",
+        "studentId": "lFHV5SEB1PS0fHDGpNac9VjH4bG2"
+      }
+    },
+    {
+      "docId": "cocTNyR7JbTeDdT450LAdlgCpal1_2026-12-25",
+      "studentId": "cocTNyR7JbTeDdT450LAdlgCpal1",
+      "rollNumber": "112",
+      "name": "Imran Ansari",
+      "studentUniqueId": "13",
+      "date": "2026-12-25",
+      "status": "PRESENT",
+      "inTime": "2026-12-25T09:15:00+00:00",
+      "outTime": "2026-12-25T17:15:00+00:00",
+      "fields": {
+        "outTime": "2026-12-25T17:15:00+00:00",
+        "inTime": "2026-12-25T09:15:00+00:00",
+        "status": "PRESENT",
+        "date": "2026-12-25",
+        "studentId": "cocTNyR7JbTeDdT450LAdlgCpal1"
+      }
+    },
+    {
+      "docId": "K6ghRU53wxVVRPNHzJ9lqMpavf62_2026-12-25",
+      "studentId": "K6ghRU53wxVVRPNHzJ9lqMpavf62",
+      "rollNumber": "113",
+      "name": "Sandeep More",
+      "studentUniqueId": "14",
+      "date": "2026-12-25",
+      "status": "PRESENT",
+      "inTime": "2026-12-25T09:20:00+00:00",
+      "outTime": "2026-12-25T17:20:00+00:00",
+      "fields": {
+        "outTime": "2026-12-25T17:20:00+00:00",
+        "inTime": "2026-12-25T09:20:00+00:00",
+        "status": "PRESENT",
+        "date": "2026-12-25",
+        "studentId": "K6ghRU53wxVVRPNHzJ9lqMpavf62"
+      }
+    },
+    {
+      "docId": "P5XUwel9ZIPdDlMIn77P0tOGt4I3_2026-12-25",
+      "studentId": "P5XUwel9ZIPdDlMIn77P0tOGt4I3",
+      "rollNumber": "114",
+      "name": "Deepak Mishra",
+      "studentUniqueId": "15",
+      "date": "2026-12-25",
+      "status": "PRESENT",
+      "inTime": "2026-12-25T09:25:00+00:00",
+      "outTime": "2026-12-25T17:25:00+00:00",
+      "fields": {
+        "outTime": "2026-12-25T17:25:00+00:00",
+        "inTime": "2026-12-25T09:25:00+00:00",
+        "status": "PRESENT",
+        "date": "2026-12-25",
+        "studentId": "P5XUwel9ZIPdDlMIn77P0tOGt4I3"
+      }
+    },
+    {
+      "docId": "ZjKP4C7cxYNo1OwiS2veYO8Gdkd2_2026-12-25",
+      "studentId": "ZjKP4C7cxYNo1OwiS2veYO8Gdkd2",
+      "rollNumber": "115",
+      "name": "Aditya Pawar",
+      "studentUniqueId": "16",
+      "date": "2026-12-25",
+      "status": "PRESENT",
+      "inTime": "2026-12-25T09:35:00+00:00",
+      "outTime": "2026-12-25T17:35:00+00:00",
+      "fields": {
+        "outTime": "2026-12-25T17:35:00+00:00",
+        "inTime": "2026-12-25T09:35:00+00:00",
+        "status": "PRESENT",
+        "date": "2026-12-25",
+        "studentId": "ZjKP4C7cxYNo1OwiS2veYO8Gdkd2"
+      }
+    },
+    {
+      "docId": "KYKWMVOaTSOussrn5YbihPLTecx1_2026-12-25",
+      "studentId": "KYKWMVOaTSOussrn5YbihPLTecx1",
+      "rollNumber": "116",
+      "name": "Faizan Sheikh",
+      "studentUniqueId": "17",
+      "date": "2026-12-25",
+      "status": "PRESENT",
+      "inTime": "2026-12-25T09:00:00+00:00",
+      "outTime": "2026-12-25T17:00:00+00:00",
+      "fields": {
+        "outTime": "2026-12-25T17:00:00+00:00",
+        "inTime": "2026-12-25T09:00:00+00:00",
+        "status": "PRESENT",
+        "date": "2026-12-25",
+        "studentId": "KYKWMVOaTSOussrn5YbihPLTecx1"
+      }
+    },
+    {
+      "docId": "1lf6cL3VIOh9S1zor2q9Bfcu73T2_2026-12-25",
+      "studentId": "1lf6cL3VIOh9S1zor2q9Bfcu73T2",
+      "rollNumber": "117",
+      "name": "Manish Tiwari",
+      "studentUniqueId": "18",
+      "date": "2026-12-25",
+      "status": "PRESENT",
+      "inTime": "2026-12-25T09:10:00+00:00",
+      "outTime": "2026-12-25T17:10:00+00:00",
+      "fields": {
+        "outTime": "2026-12-25T17:10:00+00:00",
+        "inTime": "2026-12-25T09:10:00+00:00",
+        "status": "PRESENT",
+        "date": "2026-12-25",
+        "studentId": "1lf6cL3VIOh9S1zor2q9Bfcu73T2"
+      }
+    },
+    {
+      "docId": "iLwZRLGZqgPq457OYtwZAcBK4nx2_2026-12-25",
+      "studentId": "iLwZRLGZqgPq457OYtwZAcBK4nx2",
+      "rollNumber": "118",
+      "name": "Rakesh Chauhan",
+      "studentUniqueId": "19",
+      "date": "2026-12-25",
+      "status": "PRESENT",
+      "inTime": "2026-12-25T09:15:00+00:00",
+      "outTime": "2026-12-25T17:15:00+00:00",
+      "fields": {
+        "outTime": "2026-12-25T17:15:00+00:00",
+        "inTime": "2026-12-25T09:15:00+00:00",
+        "status": "PRESENT",
+        "date": "2026-12-25",
+        "studentId": "iLwZRLGZqgPq457OYtwZAcBK4nx2"
+      }
+    },
+    {
+      "docId": "D19yVLjGLHXutMr5qKnfUVuBjFj2_2026-12-25",
+      "studentId": "D19yVLjGLHXutMr5qKnfUVuBjFj2",
+      "rollNumber": "119",
+      "name": "Karan Mehta",
+      "studentUniqueId": "20",
+      "date": "2026-12-25",
+      "status": "PRESENT",
+      "inTime": "2026-12-25T09:20:00+00:00",
+      "outTime": "2026-12-25T17:20:00+00:00",
+      "fields": {
+        "outTime": "2026-12-25T17:20:00+00:00",
+        "inTime": "2026-12-25T09:20:00+00:00",
+        "status": "PRESENT",
+        "date": "2026-12-25",
+        "studentId": "D19yVLjGLHXutMr5qKnfUVuBjFj2"
+      }
+    },
+    {
+      "docId": "BLjYoNx5qyRvS66LvgwrDCLfSkB2_2026-12-25",
+      "studentId": "BLjYoNx5qyRvS66LvgwrDCLfSkB2",
+      "rollNumber": "120",
+      "name": "Sunil Yadav",
+      "studentUniqueId": "21",
+      "date": "2026-12-25",
+      "status": "PRESENT",
+      "inTime": "2026-12-25T09:30:00+00:00",
+      "outTime": "2026-12-25T17:30:00+00:00",
+      "fields": {
+        "outTime": "2026-12-25T17:30:00+00:00",
+        "inTime": "2026-12-25T09:30:00+00:00",
+        "status": "PRESENT",
+        "date": "2026-12-25",
+        "studentId": "BLjYoNx5qyRvS66LvgwrDCLfSkB2"
+      }
+    }
+  ]
+}
