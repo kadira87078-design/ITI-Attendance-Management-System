@@ -252,7 +252,19 @@ def update_student_archives(
             # (e.g. history not yet available) we skip that student so the overall
             # sync workflow is never broken by a single student's missing history.
             history: dict = {}
-            if call:
+            if sync_client is not None:
+                # Sync-device mode: fetch history through the sync-authenticated
+                # backend endpoint (no Principal credentials needed).
+                try:
+                    history = sync_client.getStudentAttendanceHistoryUsingSync(uid)
+                except Exception:
+                    history = {}
+                    logger.warning(
+                        "Student attendance archive: sync history fetch failed for uid=%s; "
+                        "falling back to newly synced dates merged into the existing workbook.",
+                        uid,
+                    )
+            elif call:
                 try:
                     history = call("getStudentAttendanceHistory", {"studentUid": uid})
                 except Exception:
@@ -262,7 +274,7 @@ def update_student_archives(
                         "skipping archive update for this student.",
                         uid,
                     )
-            if not history.get("records"):
+            if not history.get("records") and sync_client is None:
                 # No history available; skip this student so the sync is not
                 # broken by a missing history entry. The sync’s successful dates
                 # will be captured on the next run.
@@ -272,6 +284,10 @@ def update_student_archives(
                     uid,
                 )
                 continue
+            # In sync-client mode with no history records, rows below start
+            # empty and only the newly synced dates are merged in;
+            # write_student_workbook preserves the workbook's existing
+            # historical rows, so nothing is blanked or lost.
             records = [
                 record
                 for record in (history.get("records") or [])

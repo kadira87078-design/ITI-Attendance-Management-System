@@ -154,6 +154,75 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual([row[0].date() for row in rows1[1:]], [date(2026, 12, 1), date(2026, 12, 3)])
         self.assertEqual([row[0].date() for row in rows2[1:]], [date(2026, 12, 2)])
 
+    def test_sync_client_mode_fetches_history_and_merges(self):
+        class FakeSyncClient:
+            def __init__(self, fail_history=False):
+                self.fail_history = fail_history
+
+            def listStudentsUsingSync(self):
+                return {
+                    "students": [
+                        {"uid": "u1", "name": "Rahul", "studentUniqueId": "00001", "rollNumber": "1001"}
+                    ]
+                }
+
+            def getStudentAttendanceHistoryUsingSync(self, uid):
+                if self.fail_history:
+                    raise RuntimeError("simulated sync history failure")
+                return {
+                    "studentUid": uid,
+                    "records": [
+                        {"date": "2026-12-01", "inTime": "2026-12-01T09:00:00.000Z", "outTime": "2026-12-01T17:00:00.000Z", "status": "PRESENT", "studentUid": "u1"},
+                        {"date": "2026-12-02", "inTime": None, "outTime": None, "status": "ABSENT", "studentUid": "u1"},
+                    ],
+                }
+
+        target = self.dir / ARCHIVE_DIR_NAME / "Rahul00001.xlsx"
+        write_student_workbook(target, {"2026-11-30": (time(8, 0, 0), time(16, 0, 0))})
+
+        count = update_student_archives(
+            backend_url="https://example.invalid",
+            successful_entries=[
+                {"status": "synced", "studentUid": "u1", "date": "2026-12-03", "checkInTime": "09:30:00", "checkOutTime": "17:30:00"},
+                {"status": "duplicate", "studentUid": "u1", "date": "2026-12-01", "checkInTime": "09:00:00", "checkOutTime": "17:00:00"},
+            ],
+            logger=self.logger,
+            sync_client=FakeSyncClient(),
+            archive_dir=self.dir / ARCHIVE_DIR_NAME,
+        )
+        self.assertEqual(count, 1)
+        rows = read_rows(target)
+        self.assertEqual(rows[0], ARCHIVE_HEADERS)
+        self.assertEqual(len(rows[0]), 3)
+        self.assertEqual(
+            [row[0].date() for row in rows[1:]],
+            [date(2026, 11, 30), date(2026, 12, 1), date(2026, 12, 2), date(2026, 12, 3)],
+        )
+        # Existing workbook row preserved; duplicate date not duplicated.
+        self.assertEqual(rows[1][1], time(8, 0, 0))
+        self.assertEqual(rows[2][1], time(9, 0, 0))
+        self.assertEqual(rows[2][2], time(17, 0, 0))
+        self.assertEqual(rows[4][1], time(9, 30, 0))
+        self.assertEqual(rows[4][2], time(17, 30, 0))
+
+        # History fetch failure in sync mode: successful dates still merge
+        # into the existing workbook without losing historical rows.
+        count = update_student_archives(
+            backend_url="https://example.invalid",
+            successful_entries=[
+                {"status": "synced", "studentUid": "u1", "date": "2026-12-04", "checkInTime": "10:00:00", "checkOutTime": "18:00:00"}
+            ],
+            logger=self.logger,
+            sync_client=FakeSyncClient(fail_history=True),
+            archive_dir=self.dir / ARCHIVE_DIR_NAME,
+        )
+        self.assertEqual(count, 1)
+        rows = read_rows(target)
+        self.assertEqual(
+            [row[0].date() for row in rows[1:]],
+            [date(2026, 11, 30), date(2026, 12, 1), date(2026, 12, 2), date(2026, 12, 3), date(2026, 12, 4)],
+        )
+
     def test_archive_failure_never_breaks_sync(self):
         backend = FakeBackend(
             students=[{"uid": "u1", "name": "Rahul", "studentUniqueId": "00001"}],

@@ -137,6 +137,13 @@ class StubServer:
         return self.httpd.requests
 
     @property
+    def sync_requests(self):
+        # Requests to the syncAttendance endpoint only. The post-sync Excel
+        # archive hook also reads from the backend (student listing/history);
+        # those reads are expected and must not inflate sync counts.
+        return [r for r in self.httpd.requests if r["path"].endswith("/call/syncAttendance")]
+
+    @property
     def mode(self):
         return self.httpd.mode
 
@@ -372,11 +379,11 @@ class EndToEndTests(SyncTestCase):
         with StubServer() as stub:
             code = sync.run_sync(self.make_args(stub.url), self.logger)
             self.assertEqual(code, 0)
-            self.assertEqual(len(stub.requests), 1)
-            sent = stub.requests[0]["payload"]["data"]["records"]
+            self.assertEqual(len(stub.sync_requests), 1)
+            sent = stub.sync_requests[0]["payload"]["data"]["records"]
             self.assertEqual(len(sent), 2)
-            self.assertEqual(stub.requests[0]["headers"]["X-Sync-Device-Id"], "sync-pc-test")
-            self.assertEqual(stub.requests[0]["headers"]["X-Sync-Key"], "test-key")
+            self.assertEqual(stub.sync_requests[0]["headers"]["X-Sync-Device-Id"], "sync-pc-test")
+            self.assertEqual(stub.sync_requests[0]["headers"]["X-Sync-Key"], "test-key")
 
             state = sync.SyncState(self.state)
             self.assertTrue(state.is_processed(sent[0]["rowId"]))
@@ -385,7 +392,7 @@ class EndToEndTests(SyncTestCase):
             # Same workbook again: no new request.
             code = sync.run_sync(self.make_args(stub.url), self.logger)
             self.assertEqual(code, 0)
-            self.assertEqual(len(stub.requests), 1)
+            self.assertEqual(len(stub.sync_requests), 1)
 
     def test_missing_state_replays_and_server_dedupes(self):
         write_workbook(
@@ -395,8 +402,8 @@ class EndToEndTests(SyncTestCase):
             self.assertEqual(sync.run_sync(self.make_args(stub.url), self.logger), 0)
             self.state.unlink()
             self.assertEqual(sync.run_sync(self.make_args(stub.url), self.logger), 0)
-            self.assertEqual(len(stub.requests), 2)
-            second = stub.requests[1]["payload"]["data"]["records"]
+            self.assertEqual(len(stub.sync_requests), 2)
+            second = stub.sync_requests[1]["payload"]["data"]["records"]
             self.assertEqual(len(second), 1)
 
     def test_invalid_and_unknown_rows_do_not_stop_valid_rows(self):
@@ -412,7 +419,7 @@ class EndToEndTests(SyncTestCase):
         with StubServer() as stub:
             code = sync.run_sync(self.make_args(stub.url), self.logger)
             self.assertEqual(code, 0)
-            sent = stub.requests[0]["payload"]["data"]["records"]
+            sent = stub.sync_requests[0]["payload"]["data"]["records"]
             self.assertEqual(len(sent), 2)  # unknown + valid; two invalid rows
             self.assertEqual(
                 [record["machineUserId"] for record in sent], ["UNKNOWN-1", "ESSL-1002"]

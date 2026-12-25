@@ -25,6 +25,8 @@ const {
   previewStudentMapping,
   processSyncBatch,
   authenticateSyncDevice,
+  listStudentsUsingSync,
+  getStudentAttendanceHistoryUsingSync,
   resolveStudent,
   validateSyncRecord,
   sha256Hex,
@@ -396,6 +398,96 @@ describe("authenticateSyncDevice", () => {
         { HttpError },
       ),
       (err) => err.code === "permission-denied",
+    );
+  });
+});
+
+describe("sync-authenticated student listing + history (archive reads)", () => {
+  let db;
+  beforeEach(() => {
+    db = new FakeDb();
+    seedBase(db);
+  });
+
+  function historyCtx(studentUid, key = DEVICE_KEY) {
+    return {
+      req: {
+        headers: { "x-sync-device-id": DEVICE_ID, "x-sync-key": key },
+      },
+      data: { studentUid },
+      hasBearerToken: false,
+    };
+  }
+
+  it("listStudentsUsingSync returns seeded students for the registered device", async () => {
+    const result = await listStudentsUsingSync(
+      makeCtx({ deviceId: DEVICE_ID, key: DEVICE_KEY, records: [] }),
+      db,
+      { HttpError },
+    );
+    const rolls = result.students.map((s) => s.rollNumber).sort();
+    assert.deepEqual(rolls, ["ITI2024001", "ITI2024002", "ITI2099"]);
+    assert.ok(result.students.every((s) => typeof s.uid === "string" && s.uid.length > 0));
+  });
+
+  it("listStudentsUsingSync rejects wrong-key and unknown devices", async () => {
+    await assert.rejects(
+      listStudentsUsingSync(
+        makeCtx({ deviceId: DEVICE_ID, key: "wrong", records: [] }),
+        db,
+        { HttpError },
+      ),
+      (err) => err.code === "unauthenticated",
+    );
+    await assert.rejects(
+      listStudentsUsingSync(
+        makeCtx({ deviceId: "nope", key: DEVICE_KEY, records: [] }),
+        db,
+        { HttpError },
+      ),
+      (err) => err.code === "unauthenticated",
+    );
+  });
+
+  it("getStudentAttendanceHistoryUsingSync returns deduped history for the device", async () => {
+    db.seed("attendance_records", `${STUDENT_A}_2026-12-01`, {
+      studentId: STUDENT_A,
+      date: "2026-12-01",
+      inTime: "2026-12-01T09:02:00.000Z",
+      outTime: "2026-12-01T16:45:00.000Z",
+      status: "PRESENT",
+    });
+    db.seed("attendance_records", `${STUDENT_A}_2026-12-02`, {
+      studentUid: STUDENT_A,
+      date: "2026-12-02",
+      inTime: null,
+      outTime: null,
+      status: "ABSENT",
+    });
+    const result = await getStudentAttendanceHistoryUsingSync(
+      historyCtx(STUDENT_A),
+      db,
+      { HttpError },
+    );
+    assert.equal(result.studentUid, STUDENT_A);
+    assert.deepEqual(
+      result.records.map((r) => r.date),
+      ["2026-12-01", "2026-12-02"],
+    );
+    assert.equal(result.records[0].inTime, "2026-12-01T09:02:00.000Z");
+    assert.equal(result.records[1].status, "ABSENT");
+  });
+
+  it("getStudentAttendanceHistoryUsingSync rejects bad devices and missing uid", async () => {
+    await assert.rejects(
+      getStudentAttendanceHistoryUsingSync(historyCtx(STUDENT_A, "wrong"), db, {
+        HttpError,
+      }),
+      (err) => err.code === "unauthenticated",
+    );
+    await assert.rejects(
+      getStudentAttendanceHistoryUsingSync(historyCtx(""), db, { HttpError }),
+      (err) => err.code === "invalid-argument",
     );
   });
 });

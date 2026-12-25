@@ -486,6 +486,71 @@ async function listStudentsUsingSync(ctx, db, { HttpError }) {
   };
 }
 
+function syncHistoryValue(value) {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "string") return value;
+  if (value instanceof Date) return value.toISOString();
+  if (value && typeof value.toDate === "function") {
+    try {
+      return value.toDate().toISOString();
+    } catch {
+      return null;
+    }
+  }
+  return String(value);
+}
+
+/**
+ * Read-only attendance history for one student using sync device credentials.
+ * Authorizes via X-Sync-Device-Id / X-Sync-Key (EXCEL_SYNC purpose), the same
+ * device authentication as syncAttendance/listStudentsUsingSync. Used by the
+ * local Excel archive updater in sync-device mode (no Principal token).
+ * Returns only the fields the archive needs: date, in/out times, status.
+ */
+async function getStudentAttendanceHistoryUsingSync(ctx, db, { HttpError }) {
+  await authenticateSyncDevice(ctx, db, { HttpError });
+  const studentUid = ctx && ctx.data ? ctx.data.studentUid : undefined;
+  if (!studentUid || typeof studentUid !== "string" || studentUid.trim().length === 0) {
+    throw new HttpError("invalid-argument", "Student UID is required.");
+  }
+  const uid = studentUid.trim();
+  const seen = new Set();
+  const records = [];
+  for (const field of ["studentId", "studentUid"]) {
+    const snapshot = await db
+      .collection("attendance_records")
+      .where(field, "==", uid)
+      .get();
+    for (const doc of snapshot.docs || []) {
+      if (seen.has(doc.id)) continue;
+      seen.add(doc.id);
+      const d = doc.data() || {};
+      const inTime = syncHistoryValue(
+        d.inTime !== undefined && d.inTime !== null ? d.inTime : d.checkInTime,
+      );
+      const outTime = syncHistoryValue(
+        d.outTime !== undefined && d.outTime !== null ? d.outTime : d.checkOutTime,
+      );
+      records.push({
+        id: doc.id,
+        studentUid: d.studentUid || d.studentId || uid,
+        date: typeof d.date === "string" ? d.date : syncHistoryValue(d.date),
+        inTime,
+        outTime,
+        checkInTime: inTime,
+        checkOutTime: outTime,
+        status: d.status || "",
+      });
+    }
+  }
+  records.sort(
+    (a, b) =>
+      String(a.date || "").localeCompare(String(b.date || "")) ||
+      String(a.id).localeCompare(String(b.id)),
+  );
+  return { studentUid: uid, records };
+}
+
 // ---------------------------------------------------------------------------
 // Student mapping
 // ---------------------------------------------------------------------------
@@ -1777,6 +1842,8 @@ module.exports = {
   processSyncBatch,
   createSyncAttendanceHandler,
   createPreviewSyncMappingHandler,
+  listStudentsUsingSync,
+  getStudentAttendanceHistoryUsingSync,
   validateStudentMasterRow,
   isValidSyncPhone,
   resolveStudentMasterRow,

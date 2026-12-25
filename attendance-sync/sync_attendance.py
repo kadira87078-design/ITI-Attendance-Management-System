@@ -1419,6 +1419,23 @@ class SyncClient:
             "list students",
         )
 
+    def getStudentAttendanceHistoryUsingSync(
+        self, student_uid: str
+    ) -> dict[str, Any]:
+        """Read one student's attendance history using sync device credentials.
+
+        Companion to listStudentsUsingSync for the Excel archive updater;
+        the Principal-only getStudentAttendanceHistory callable is not used
+        in sync-device mode.
+        """
+        return self._with_retries(
+            lambda: self._request(
+                "/call/getStudentAttendanceHistoryUsingSync",
+                {"studentUid": student_uid},
+            ),
+            "student attendance history",
+        )
+
 
 # ---------------------------------------------------------------------------
 # Sync execution
@@ -1598,6 +1615,7 @@ def update_archive_after_sync(
     result: dict[str, Any],
     args: argparse.Namespace,
     logger: logging.Logger,
+    client: Any | None = None,
 ) -> None:
     """Secondary local Excel archive update after a successful Firestore sync.
 
@@ -1634,11 +1652,15 @@ def update_archive_after_sync(
             )
         if not successful_entries:
             return
-        update_student_archives(
+        updated = update_student_archives(
             backend_url=args.backend_url,
             successful_entries=successful_entries,
             logger=archive_logger,
             sync_client=client,
+        )
+        archive_logger.info(
+            "Student attendance archive update completed: %s workbook(s) updated.",
+            updated,
         )
     except Exception as exc:
         archive_logger.error("Student attendance archive update error: %s", exc)
@@ -1777,7 +1799,7 @@ def run_sync(args: argparse.Namespace, logger: logging.Logger) -> int:
             total[key] += value
         state.save()
         # Secondary local archive only; Firestore sync is already complete.
-        update_archive_after_sync(chunk, result, args, logger)
+        update_archive_after_sync(chunk, result, args, logger, client)
 
     logger.info(
         "Batch complete: %s synced, %s updated, %s duplicate, %s manual conflict, "

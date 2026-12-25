@@ -31,6 +31,8 @@ const { logAudit, AuditAction } = require("./audit");
 const {
   createSyncAttendanceHandler,
   createPreviewSyncMappingHandler,
+  listStudentsUsingSync: listStudentsUsingSyncImpl,
+  getStudentAttendanceHistoryUsingSync: getStudentAttendanceHistoryUsingSyncImpl,
   createStudentMasterSyncHandler,
   createPreviewStudentMasterSyncHandler,
   mirrorDailyAttendance,
@@ -7250,6 +7252,14 @@ const previewSyncMapping = createPreviewSyncMappingHandler({
   HttpError,
 });
 
+// Sync-device-authenticated reads for the local Excel archive updater.
+// Authorization is the shared device key (EXCEL_SYNC purpose) inside
+// authenticateSyncDevice; no Firebase Auth caller is required or accepted here.
+const listStudentsUsingSync = (ctx) =>
+  listStudentsUsingSyncImpl(ctx, adminDb, { HttpError });
+const getStudentAttendanceHistoryUsingSync = (ctx) =>
+  getStudentAttendanceHistoryUsingSyncImpl(ctx, adminDb, { HttpError });
+
 // Student Master Excel sync (dedicated STUDENT_MASTER_SYNC device purpose
 // or PRINCIPAL Bearer). See src/attendanceSync.js; creation reuses
 // provisionStudent above.
@@ -7426,6 +7436,7 @@ module.exports = {
   getAttendanceReportData,
   listStudents,
   listStudentsUsingSync,
+  getStudentAttendanceHistoryUsingSync,
   listTeachers,
   processAttendance,
   attendancePermissionRequest,
@@ -7515,6 +7526,7 @@ module.exports.handlers = {
   getAttendanceReportData,
   listStudents,
   listStudentsUsingSync,
+  getStudentAttendanceHistoryUsingSync,
   listTeachers,
   processAttendance,
   attendancePermissionRequest,
