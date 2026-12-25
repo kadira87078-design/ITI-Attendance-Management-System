@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Outlet, useLocation } from 'react-router-dom';
 import { Sidebar } from './Sidebar';
 import { Navbar } from './Navbar';
+import { MobileBottomNav } from './MobileBottomNav';
 import { ErrorBoundary } from '../../app/ErrorBoundary';
 
 export const AppShell = () => {
@@ -41,6 +42,7 @@ export const AppShell = () => {
             Lalji Mehrotra Technical Institute — Attendance System — ISO Certified 21001:2018
           </p>
         </main>
+        <MobileBottomNav onOpenNav={() => setNavOpen(true)} />
       </div>
     </div>
   );
