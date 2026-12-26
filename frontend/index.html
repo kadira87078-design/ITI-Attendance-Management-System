@@ -14,8 +14,125 @@
       href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap"
       rel="stylesheet"
     />
+    <style>
+      /* Initial loading (splash) screen: inline critical CSS so it paints
+         immediately on first load/refresh, before the app bundle arrives.
+         React dismisses #initial-splash as soon as auth initialization
+         completes (see App.jsx). No logo is used, per requirements. */
+      #initial-splash {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        overflow: hidden;
+        background: linear-gradient(180deg, #0a2242 0%, #0d2f57 48%, #14457c 100%);
+        font-family: Inter, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+        transition: opacity 0.3s ease;
+      }
+      #initial-splash.splash-done {
+        opacity: 0;
+        pointer-events: none;
+      }
+      .splash-circle {
+        position: absolute;
+        border-radius: 50%;
+        border: 1.5px solid rgba(255, 255, 255, 0.09);
+        pointer-events: none;
+      }
+      .splash-circle-a {
+        width: 46vw;
+        height: 46vw;
+        max-width: 340px;
+        max-height: 340px;
+        top: -18%;
+        left: -22%;
+      }
+      .splash-circle-b {
+        width: 38vw;
+        height: 38vw;
+        max-width: 280px;
+        max-height: 280px;
+        top: -12%;
+        right: -18%;
+      }
+      .splash-inner {
+        position: relative;
+        z-index: 1;
+        text-align: center;
+        padding: 24px;
+        padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+      }
+      .splash-title {
+        color: #ffffff;
+        font-size: clamp(26px, 8vw, 40px);
+        font-weight: 800;
+        line-height: 1.15;
+        letter-spacing: 0.01em;
+      }
+      .splash-subtitle {
+        color: #c9d9ee;
+        font-size: clamp(15px, 4.5vw, 20px);
+        font-weight: 500;
+        line-height: 1.35;
+        margin-top: 10px;
+      }
+      .splash-spinner {
+        width: 56px;
+        height: 56px;
+        margin: 44px auto 0;
+        border-radius: 50%;
+        border: 5px solid rgba(255, 255, 255, 0.18);
+        border-top-color: #4da3ff;
+        animation: splash-spin 0.9s linear infinite;
+      }
+      @keyframes splash-spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      .splash-loading {
+        color: #dbeafe;
+        font-size: 15px;
+        font-weight: 500;
+        margin-top: 18px;
+      }
+      .splash-waves {
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        width: 100%;
+        height: 22%;
+        min-height: 110px;
+        pointer-events: none;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .splash-spinner {
+          animation-duration: 2.4s;
+        }
+        #initial-splash {
+          transition-duration: 0.05s;
+        }
+      }
+    </style>
   </head>
   <body>
+    <div id="initial-splash" aria-hidden="true">
+      <div class="splash-circle splash-circle-a"></div>
+      <div class="splash-circle splash-circle-b"></div>
+      <div class="splash-inner">
+        <div class="splash-title">Laiji Mehrotra<br />Technical Institute</div>
+        <div class="splash-subtitle">Attendance Management<br />System</div>
+        <div class="splash-spinner"></div>
+        <div class="splash-loading">Loading...</div>
+      </div>
+      <svg class="splash-waves" viewBox="0 0 1440 220" preserveAspectRatio="none" aria-hidden="true">
+        <path fill="rgba(47,127,224,0.45)" d="M0,120 C240,55 480,175 720,105 C960,35 1200,145 1440,80 L1440,220 L0,220 Z"></path>
+        <path fill="rgba(86,165,255,0.55)" d="M0,165 C260,100 520,205 780,140 C1040,75 1240,180 1440,130 L1440,220 L0,220 Z"></path>
+      </svg>
+    </div>
     <div id="root"></div>
     <script type="module" src="/src/main.jsx"></script>
   </body>
