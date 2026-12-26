@@ -22,10 +22,12 @@ describe('Initial loading (splash) screen', () => {
     assert.ok(html.includes('#initial-splash.splash-done'), 'dismissal fade class must be defined inline');
   });
 
-  it('splash uses no logo image (typography only, per scope restrictions)', () => {
+  it('splash shows the existing institute logo asset above the title', () => {
     const html = read('index.html');
     const splash = html.slice(html.indexOf('id="initial-splash"'), html.indexOf('id="root"'));
-    assert.ok(!splash.includes('<img'), 'splash must not integrate any logo image');
+    assert.ok(splash.includes('class="splash-logo"'), 'splash must render the logo element');
+    assert.ok(splash.includes('src="/assets/logo.png"'), 'splash logo must reuse the existing logo asset');
+    assert.ok(html.includes('.splash-logo'), 'splash logo must have dedicated styling');
   });
 
   it('App dismisses the splash exactly when auth initialization completes (no artificial delay, no re-trigger)', () => {
