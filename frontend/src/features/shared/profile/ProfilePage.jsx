@@ -9,6 +9,7 @@ import { Input } from '../../../components/common/Input';
 import { Modal } from '../../../components/common/Modal';
 import { ROLE_LABEL } from '../../../constants/roles';
 import { joiningDateDisplay } from '../../../utils/dateUtils';
+import { isValidPhoneInput, PHONE_INVALID_MESSAGE } from '../../../utils/phone';
 
 export const ProfilePage = () => {
   const { user, can, refreshUser } = useAuth();
@@ -97,7 +98,13 @@ export const ProfilePage = () => {
     // must never block an address-only save, and an untouched phone must
     // never be cleared because the address was edited.
     const payload = {};
-    if (phone.trim() !== String(user.phone || '').trim()) payload.phone = phone.trim();
+    if (phone.trim() !== String(user.phone || '').trim()) {
+      if (!isValidPhoneInput(phone)) {
+        setContactError(PHONE_INVALID_MESSAGE);
+        return;
+      }
+      payload.phone = phone.trim();
+    }
     if (address.trim() !== String(user.address || '').trim()) payload.address = address.trim();
     if (!Object.keys(payload).length) {
       setContactMessage('No changes to save.');
@@ -222,9 +229,6 @@ export const ProfilePage = () => {
               )}
             </div>
           </div>
-          {!(isAdmin || isPrincipal) && (
-            <div className="kv"><div className="k">Username</div><div className="v">{user.username || '—'}</div></div>
-          )}
           <div className="kv"><div className="k">Role</div><div className="v" style={{ textTransform: 'capitalize' }}>{user.role}</div></div>
           <div className="kv"><div className="k">Account status</div><div className="v">{user.status || 'Active'}</div></div>
           {isStudent && (

@@ -48,7 +48,6 @@ HEADERS = [
     "Roll Number",
     "Student Name",
     "Trade",
-    "Batch",
     "Status",
     "Device User ID",
     "Phone",
@@ -232,7 +231,6 @@ def build_workbook(students: list[dict], trades: list[dict], batches: list[dict]
                 student.get("rollNumber") or "",
                 student.get("name") or "",
                 student.get("tradeId") or "",
-                student.get("batchId") or "",
                 student.get("status") or "",
                 student.get("deviceUserId") or "",
                 student.get("phone") or "",
@@ -241,9 +239,9 @@ def build_workbook(students: list[dict], trades: list[dict], batches: list[dict]
         )
     # Text format for identifier columns preserves leading zeros.
     for row in sheet.iter_rows(min_row=2, max_col=len(HEADERS)):
-        for column in (1, 6, 7, 8):  # Roll Number, Device User ID, Phone, Student UID
+        for column in (1, 5, 6, 7):  # Roll Number, Device User ID, Phone, Student UID
             row[column - 1].number_format = "@"
-    for index, width in enumerate([16, 26, 14, 14, 12, 18, 16, 26], start=1):
+    for index, width in enumerate([16, 26, 14, 12, 18, 16, 26], start=1):
         sheet.column_dimensions[get_column_letter(index)].width = width
     sheet.freeze_panes = "A2"
     sheet.auto_filter.ref = sheet.dimensions

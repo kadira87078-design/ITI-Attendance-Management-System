@@ -17,7 +17,6 @@ export const mapTeacher = (teacher) => ({
       : ''),
   name: teacher.name || '',
   email: teacher.email || '',
-  username: teacher.username || teacher.email || '',
   phone: teacher.phone || '',
   address: teacher.address || '',
   joiningDate: teacher.joiningDate || '',
@@ -55,16 +54,6 @@ export const teacherService = {
     const data = await callFunction('listTeachers', {});
     const found = (data.teachers || []).find((t) => t.uid === id);
     return found ? mapTeacher(found) : null;
-  },
-
-  async getTeacherByUsername(username) {
-    const target = clean(username).toLowerCase();
-    const teachers = await this.getTeachers();
-    return (
-      teachers.find((t) => (t.username || '').toLowerCase() === target) ||
-      teachers.find((t) => t.email.toLowerCase() === target) ||
-      null
-    );
   },
 
   async createTeacher(data) {

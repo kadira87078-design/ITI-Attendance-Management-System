@@ -43,7 +43,6 @@ const {
   matchesTeacherScope,
   listStudentsInScope,
   tradeAssignmentId,
-  batchAssignmentId,
 } = require("./scopes");
 const { findProfile, ALL_PROFILE_COLLECTIONS } = require("./collections");
 const {
@@ -222,32 +221,34 @@ async function rollbackAuthEmail(authUid, oldEmail) {
 }
 
 // Canonical phone-number policy (enforced for every user type):
-// trim, allow only digits plus common separators (spaces, hyphens, dots,
-// parentheses) and an optional leading "+", then store/compare the digits
-// only. A non-empty phone must contain 7-15 digits. This makes
-// "+91 98765-43210" and "919876543210" the same number for uniqueness while
-// leaving existing records untouched until they are explicitly edited.
+// Strict Indian mobile policy: exactly 10 digits, nothing else. No
+// trimming of internal characters, no country-code/separator conversion —
+// any other shape is rejected with the canonical validation message.
+// Empty input returns "" here; callers that require a number use
+// requirePhoneNumber. Legacy stored values (11/12 digits from the previous
+// 7-15-digit policy) are NOT rewritten by this change; release/lookup paths
+// that must handle them use legacyPhoneDigits below.
+const PHONE_VALIDATION_MESSAGE =
+  "Incorrect mobile number. Enter a valid 10-digit mobile number.";
+
 function normalizePhoneNumber(value) {
   if (value === undefined || value === null) return "";
   if (typeof value !== "string") {
-    throw new HttpError("invalid-argument", "Phone number must be a string.");
+    throw new HttpError("invalid-argument", PHONE_VALIDATION_MESSAGE);
   }
   const raw = value.trim();
   if (!raw) return "";
-  if (!/^\+?[0-9\s().-]+$/.test(raw)) {
-    throw new HttpError(
-      "invalid-argument",
-      "Phone number may contain only digits, spaces, hyphens, dots, parentheses and an optional leading +.",
-    );
+  if (!/^\d{10}$/.test(raw)) {
+    throw new HttpError("invalid-argument", PHONE_VALIDATION_MESSAGE);
   }
-  const digits = raw.replace(/\D/g, "");
-  if (digits.length < 7 || digits.length > 15) {
-    throw new HttpError(
-      "invalid-argument",
-      "Phone number must contain between 7 and 15 digits.",
-    );
-  }
-  return digits;
+  return raw;
+}
+
+// Lenient digit extraction for RELEASE/lookup of pre-policy stored numbers
+// only (never for accepting new input): lets phone_index reservations made
+// under the old 7-15-digit policy be released/compared correctly.
+function legacyPhoneDigits(value) {
+  return String(value ?? "").replace(/\D/g, "");
 }
 
 // New registrations must carry a valid phone number (Phase 2 decision).
@@ -256,10 +257,7 @@ function normalizePhoneNumber(value) {
 function requirePhoneNumber(value) {
   const normalized = normalizePhoneNumber(value);
   if (!normalized) {
-    throw new HttpError(
-      "invalid-argument",
-      "Phone number is required for new user registration. Enter a valid phone number (7-15 digits).",
-    );
+    throw new HttpError("invalid-argument", PHONE_VALIDATION_MESSAGE);
   }
   return normalized;
 }
@@ -307,11 +305,8 @@ async function findPhoneConflict(normalizedPhone, excludeUid) {
         const data = doc.data() || {};
         if (doc.id === excludeUid || data.uid === excludeUid) return false;
         if (typeof data.phone !== "string" || !data.phone.trim()) return false;
-        try {
-          return normalizePhoneNumber(data.phone) === normalizedPhone;
-        } catch {
-          return false;
-        }
+        const digits = legacyPhoneDigits(data.phone);
+        return digits === normalizedPhone || (digits.length > 10 && digits.slice(-10) === normalizedPhone);
       });
       if (legacyConflict) {
         return {
@@ -335,12 +330,9 @@ function phoneConflictError() {
 }
 
 async function releasePhoneNumber(phone, ownerUid) {
-  let normalized;
-  try {
-    normalized = normalizePhoneNumber(phone);
-  } catch {
-    return;
-  }
+  // Lenient on purpose: releasing reservations made under the previous
+  // 7-15-digit policy (11/12-digit stored values) must still work.
+  const normalized = legacyPhoneDigits(phone);
   if (!normalized || !ownerUid) return;
   const ref = adminDb.collection("phone_index").doc(phoneIndexId(normalized));
   try {
@@ -361,12 +353,9 @@ async function releasePhoneNumber(phone, ownerUid) {
 async function reservePhoneNumber(phone, ownerUid, previousPhone = "") {
   if (!ownerUid) throw new HttpError("invalid-argument", "A user id is required.");
   const normalized = normalizePhoneNumber(phone);
-  let previousNormalized = "";
-  try {
-    previousNormalized = normalizePhoneNumber(previousPhone);
-  } catch {
-    previousNormalized = "";
-  }
+  // Previous stored values may predate the strict 10-digit policy; extract
+  // their digits leniently so the old phone_index reservation is released.
+  const previousNormalized = legacyPhoneDigits(previousPhone);
   if (!normalized) {
     if (previousNormalized) await releasePhoneNumber(previousNormalized, ownerUid);
     return "";
@@ -950,11 +939,9 @@ async function provisionStudent(caller, row, options = {}) {
   const {
     name,
     tradeId,
-    batchId,
     rollNumber,
     deviceUserId,
     status,
-    username,
     email,
     password,
     confirmPassword,
@@ -971,10 +958,7 @@ async function provisionStudent(caller, row, options = {}) {
   }
   const normalizedName = name.trim();
 
-  // Trade and Batch are independent optional scopes: a student may have
-  // only a trade, only a batch (legacy), or neither (unassigned).
   const hasTrade = typeof tradeId === "string" && tradeId.trim().length > 0;
-  const hasBatch = typeof batchId === "string" && batchId.trim().length > 0;
 
   if (!rollNumber || typeof rollNumber !== "string" || rollNumber.trim().length === 0) {
     throw new HttpError("invalid-argument", "Roll number is required.");
@@ -1007,15 +991,6 @@ async function provisionStudent(caller, row, options = {}) {
     throw invalidStatusError();
   }
 
-  // Username: supplied value normalized, otherwise derived from the
-  // sanitized roll (unique because rolls are unique). Availability is
-  // checked BEFORE any Auth user is created.
-  const normalizedUsername =
-    username !== undefined && username !== null && String(username).trim() !== ""
-      ? normalizeUsername(username)
-      : deriveStudentUsername(normalizedRollNumber);
-  validateUsernameFormat(normalizedUsername);
-  await assertUsernameAvailable(normalizedUsername, null);
   const studentOptionalFields = optionalProfileFields(row, {
     dateOfBirth: "Date of birth",
     admissionDate: "Admission date",
@@ -1039,23 +1014,15 @@ async function provisionStudent(caller, row, options = {}) {
   // Always store the actual trade document ID, never caller-case input, so
   // student trade visibility/count queries match exactly.
   let canonicalTradeId = hasTrade ? tradeId.trim().toUpperCase() : "";
-  if (checkTradeBatchExists && (hasTrade || hasBatch)) {
-    if (hasTrade) {
-      const tradeDoc = await adminDb
-        .collection("Trades")
-        .doc(tradeId.trim().toUpperCase())
-        .get();
-      if (!tradeDoc.exists) {
-        throw new HttpError("not-found", "Specified trade does not exist.");
-      }
-      canonicalTradeId = tradeDoc.id;
+  if (checkTradeBatchExists && hasTrade) {
+    const tradeDoc = await adminDb
+      .collection("Trades")
+      .doc(tradeId.trim().toUpperCase())
+      .get();
+    if (!tradeDoc.exists) {
+      throw new HttpError("not-found", "Specified trade does not exist.");
     }
-    if (hasBatch) {
-      const batchDoc = await adminDb.collection("batches").doc(batchId.trim()).get();
-      if (!batchDoc.exists) {
-        throw new HttpError("not-found", "Specified batch does not exist.");
-      }
-    }
+    canonicalTradeId = tradeDoc.id;
   }
 
   const rollNumberSnapshot = await adminDb
@@ -1084,10 +1051,11 @@ async function provisionStudent(caller, row, options = {}) {
 
   // Email is optional in the student record, but Firebase Auth requires
   // an email per account: when none was supplied, use a unique internal
-  // placeholder derived from the (unique) username for Auth only. The
-  // stored/displayed email remains "" and a real address can replace the
-  // placeholder later via updateStudent's Auth email change.
-  const authEmail = normalizedEmail || `student-${normalizedUsername}@lmit.internal`;
+  // placeholder derived from the (unique) roll number for Auth only (not
+  // stored on the profile). The stored/displayed email remains "" and a
+  // real address can replace the placeholder later via updateStudent's
+  // Auth email change.
+  const authEmail = normalizedEmail || `student-${deriveStudentUsername(normalizedRollNumber)}@lmit.internal`;
 
   // Phase 7: fail fast on generated/provided email collisions before any
   // Auth user is created (Auth still authoritative via createUser below).
@@ -1148,7 +1116,6 @@ async function provisionStudent(caller, row, options = {}) {
       rollNumber: normalizedRollNumber,
       status: userStatus,
       isActive: userStatus === "ACTIVE",
-      username: normalizedUsername,
       createdAt: now,
       updatedAt: now,
     });
@@ -1189,7 +1156,6 @@ async function provisionStudent(caller, row, options = {}) {
         authEmail,
         rollNumber: normalizedRollNumber,
         tradeId: canonicalTradeId,
-        batchId: hasBatch ? batchId.trim() : "",
         createdBy: caller.uid,
       },
     });
@@ -1202,7 +1168,6 @@ async function provisionStudent(caller, row, options = {}) {
     studentDocId,
     studentKey: studentDocId,
     email: normalizedEmail,
-    username: normalizedUsername,
     studentUniqueId,
     loginId: hasTrade
       ? `${normalizedRollNumber}${canonicalTradeId}@LMIT`
@@ -1214,7 +1179,6 @@ async function provisionStudent(caller, row, options = {}) {
     name: normalizedName,
     rollNumber: normalizedRollNumber,
     tradeId: canonicalTradeId,
-    batchId: hasBatch ? batchId.trim() : "",
     status: userStatus,
     notice: credentialNotice || "Account created.",
   };
@@ -1278,7 +1242,7 @@ async function nextSequentialLoginId(prefix) {
 
 async function provisionTeacher(caller, row, options = {}) {
   const {
-    name, tradeId, batchId, status, username, phone, address, joiningDate, designation,
+    name, tradeId, status, phone, address, joiningDate, designation,
     email, password, confirmPassword, teacherId: teacherIdInput,
   } = row || {};
 
@@ -1359,14 +1323,6 @@ async function provisionTeacher(caller, row, options = {}) {
     passwordForAuth = "teacher";
   }
 
-  // Username defaults to the derived email local part; availability is
-  // checked before any Auth user is created.
-  const normalizedUsername =
-    username !== undefined && username !== null && String(username).trim() !== ""
-      ? normalizeUsername(username)
-      : normalizedEmail.split("@")[0];
-  validateUsernameFormat(normalizedUsername);
-  await assertUsernameAvailable(normalizedUsername, null);
   // Phase 7: generated-email collision pre-check before Auth creation.
   await assertEmailAvailable(normalizedEmail, null);
   const teacherOptionalFields = optionalProfileFields(row, { joiningDate: "Joining date" });
@@ -1418,7 +1374,6 @@ async function provisionTeacher(caller, row, options = {}) {
       name: normalizedName,
       loginId: teacherLoginId,
       email: normalizedEmail,
-      username: normalizedUsername,
       phone: teacherOptionalFields.phone || "",
       tradeId: canonicalTradeId || (tradeId ? trimString(tradeId) : ""),
       status: userStatus,
@@ -1473,7 +1428,6 @@ async function provisionTeacher(caller, row, options = {}) {
         email: normalizedEmail,
         name: normalizedName,
         tradeId: tradeId || "",
-        batchId: batchId || "",
         status: userStatus,
         createdBy: caller.uid,
       },
@@ -1485,7 +1439,6 @@ async function provisionTeacher(caller, row, options = {}) {
   return {
     uid: teacherId,
     email: normalizedEmail,
-    username: normalizedUsername,
     loginId: teacherLoginId,
     // Returned only to the authenticated ADMIN caller that just created
     // the account, for the one-time credential handoff dialog. Never
@@ -1592,7 +1545,6 @@ async function listTeacherAssignments(ctx) {
       id: doc.id,
       teacherUid: typeof data.teacherUid === "string" ? data.teacherUid : "",
       tradeId: typeof data.tradeId === "string" ? data.tradeId : "",
-      batchId: typeof data.batchId === "string" ? data.batchId : "",
       createdAt,
     };
   });
@@ -2297,81 +2249,6 @@ async function permanentDeleteBatch(ctx) {
 // Teacher assignments (atomic: assignment + teacher profile in one batch)
 // ---------------------------------------------------------------------------
 
-async function assignTeacherToBatch(ctx) {
-  const caller = await ctx.requireAdmin();
-  const { teacherUid, batchId } = ctx.data || {};
-
-  if (!teacherUid || typeof teacherUid !== "string" || teacherUid.trim().length === 0) {
-    throw new HttpError("invalid-argument", "Teacher UID is required.");
-  }
-  if (!batchId || typeof batchId !== "string" || batchId.trim().length === 0) {
-    throw new HttpError("invalid-argument", "Batch ID is required.");
-  }
-
-  const normalizedTeacherUid = teacherUid.trim();
-  const normalizedBatchId = batchId.trim();
-
-  const batchDoc = await adminDb.collection("batches").doc(normalizedBatchId).get();
-  if (!batchDoc.exists) {
-    throw new HttpError("not-found", "Batch not found.");
-  }
-
-  const teacherRef = adminDb.collection("Teachers").doc(normalizedTeacherUid);
-  const teacherDoc = await teacherRef.get();
-  if (!teacherDoc.exists) {
-    throw new HttpError("not-found", "Teacher not found.");
-  }
-
-  const assignmentRef = adminDb
-    .collection("teacher_assignments")
-    .doc(batchAssignmentId(normalizedTeacherUid, normalizedBatchId));
-
-  const existingDoc = await assignmentRef.get();
-  if (existingDoc.exists) {
-    throw new HttpError(
-      "already-exists",
-      "This teacher is already assigned to this batch.",
-    );
-  }
-
-  const now = new Date();
-  try {
-    const batch = adminDb.batch();
-    batch.create(assignmentRef, {
-      teacherUid: normalizedTeacherUid,
-      batchId: normalizedBatchId,
-      createdAt: now,
-    });
-    batch.update(teacherRef, { batchId: normalizedBatchId });
-    await batch.commit();
-  } catch (err) {
-    if (isAlreadyExistsError(err)) {
-      throw new HttpError(
-        "already-exists",
-        "This teacher is already assigned to this batch.",
-      );
-    }
-    throw new HttpError("internal", "Failed to assign the teacher to the batch.");
-  }
-
-  await logAudit({
-    actorUid: caller.uid,
-    targetUid: `${normalizedTeacherUid}-${normalizedBatchId}`,
-    action: AuditAction.ROLE_ASSIGNED,
-    details: {
-      teacherUid: normalizedTeacherUid,
-      batchId: normalizedBatchId,
-      assignedBy: caller.uid,
-    },
-  });
-
-  return {
-    batchId: normalizedBatchId,
-    teacherUid: normalizedTeacherUid,
-    notice: "Teacher assigned to batch successfully.",
-  };
-}
-
 async function assignTeacherToTrade(ctx) {
   const caller = await ctx.requireAdmin();
   const { teacherUid, tradeId } = ctx.data || {};
@@ -2485,7 +2362,7 @@ async function assignTeacherToTrade(ctx) {
 
 async function removeTeacherAssignment(ctx) {
   const caller = await ctx.requireAdmin();
-  const { teacherUid, tradeId, batchId } = ctx.data || {};
+  const { teacherUid, tradeId } = ctx.data || {};
 
   if (!teacherUid || typeof teacherUid !== "string" || teacherUid.trim().length === 0) {
     throw new HttpError("invalid-argument", "Teacher UID is required.");
@@ -2521,36 +2398,8 @@ async function removeTeacherAssignment(ctx) {
     }
   }
 
-  if (isNonEmptyString(batchId)) {
-    const normalizedBatchId = batchId.trim();
-    const existingSnapshot = await assignmentRef
-      .where("teacherUid", "==", normalizedTeacherUid)
-      .where("batchId", "==", normalizedBatchId)
-      .get();
-
-    if (!existingSnapshot.empty) {
-      refsToDelete.push(existingSnapshot.docs[0].ref);
-      profileUpdate.batchId = "";
-      auditEntries.push({
-        targetUid: `${normalizedTeacherUid}-${normalizedBatchId}`,
-        details: {
-          teacherUid: normalizedTeacherUid,
-          batchId: normalizedBatchId,
-          removedBy: caller.uid,
-          action: "ASSIGNMENT_REMOVED",
-        },
-      });
-    }
-  }
-
-  const tradeSpecified = isNonEmptyString(tradeId);
-  const batchSpecified = isNonEmptyString(batchId);
-
-  if (!tradeSpecified && !batchSpecified) {
-    throw new HttpError(
-      "invalid-argument",
-      "Either tradeId or batchId must be provided.",
-    );
+  if (!isNonEmptyString(tradeId)) {
+    throw new HttpError("invalid-argument", "Trade ID must be provided.");
   }
 
   if (refsToDelete.length > 0) {
@@ -3267,7 +3116,6 @@ function databaseStudentRow(id, data) {
     rollNumber: d.rollNumber || "",
     loginId: d.loginId || null,
     tradeId: d.tradeId || "",
-    batchId: d.batchId || "",
     status: d.status || "",
     email: d.email || "",
     phone: d.phone || "",
@@ -3287,7 +3135,6 @@ function databaseTeacherRow(id, data) {
     email: d.email || "",
     phone: d.phone || "",
     tradeId: d.tradeId || "",
-    batchId: d.batchId || "",
     status: d.status || "",
   };
 }
@@ -3324,7 +3171,6 @@ function databaseAttendanceRow(id, data) {
     studentName: d.studentName || "",
     rollNumber: d.rollNumber || "",
     tradeId: d.tradeId || "",
-    batchId: d.batchId || "",
     date: d.date || "",
     status: d.status || "",
     checkInTime: d.checkInTime ?? null,
@@ -3433,7 +3279,6 @@ async function listDatabaseRecords(ctx) {
     ? Math.min(requestedSize, 100)
     : 20;
   const tradeId = typeof data.tradeId === "string" ? data.tradeId.trim() : "";
-  const batchId = typeof data.batchId === "string" ? data.batchId.trim() : "";
   const status = typeof data.status === "string" ? data.status.trim().toUpperCase() : "";
   const date = typeof data.date === "string" ? data.date.trim() : "";
   const rollNumber = typeof data.rollNumber === "string" ? data.rollNumber.trim().toUpperCase() : "";
@@ -3466,7 +3311,6 @@ async function listDatabaseRecords(ctx) {
       let q = adminDb.collection("attendance_records").where("studentId", "in", uids.slice(i, i + 10));
       if (date) q = q.where("date", "==", date);
       if (tradeId) q = q.where("tradeId", "==", tradeId);
-      if (batchId) q = q.where("batchId", "==", batchId);
       if (status) q = q.where("status", "==", status);
       const snap = await q.get();
       merged.push(...snap.docs);
@@ -3482,7 +3326,6 @@ async function listDatabaseRecords(ctx) {
         .where("rollNumber", "<=", `${rollNumber}\uf8ff`);
       if (date) q = q.where("date", "==", date);
       if (tradeId) q = q.where("tradeId", "==", tradeId);
-      if (batchId) q = q.where("batchId", "==", batchId);
       if (status) q = q.where("status", "==", status);
       const snap = await q.limit(DATABASE_SCAN_CAP).get();
       docs = snap.docs;
@@ -3494,14 +3337,12 @@ async function listDatabaseRecords(ctx) {
     let q = adminDb.collection(collectionName);
     if (collectionName === "students" || collectionName === "teachers" || collectionName === "batches") {
       if (tradeId) q = q.where("tradeId", "==", tradeId);
-      if (batchId && collectionName !== "batches") q = q.where("batchId", "==", batchId);
       if (status) q = q.where("status", "==", status);
     } else if (collectionName === "trades") {
       if (status) q = q.where("status", "==", status);
     } else if (collectionName === "attendance_records") {
       if (date) q = q.where("date", "==", date);
       if (tradeId) q = q.where("tradeId", "==", tradeId);
-      if (batchId) q = q.where("batchId", "==", batchId);
       if (status) q = q.where("status", "==", status);
       q = q.orderBy("date", "desc");
     } else if (collectionName === "audit_logs") {
@@ -3610,7 +3451,6 @@ async function exportTradeCredentials(ctx) {
           teacherName: d.name || "",
           teacherId: d.teacherId || doc.id,
           trade: tradeId,
-          batch: d.batchId || "",
           loginId: d.loginId || derivedLoginId,
           passwordPolicy: "teacher",
         };
@@ -3634,7 +3474,6 @@ async function exportTradeCredentials(ctx) {
         studentName: d.name || "",
         rollNumber: roll,
         trade: tradeId,
-        batch: d.batchId || "",
         loginId: d.loginId || `${roll}${tradeId}@LMIT`,
         passwordPolicy: "student",
       };
@@ -3695,7 +3534,6 @@ async function updateExistingStudent(caller, existingDoc, row, normalizedRollNum
     updates.name = String(row.name).trim();
   }
   assignString("tradeId", row.tradeId);
-  assignString("batchId", row.batchId);
   if (row.deviceUserId !== undefined && row.deviceUserId !== null) {
     if (typeof row.deviceUserId !== "string") {
       throw new HttpError("invalid-argument", "Device user ID must be a string.");
@@ -3707,13 +3545,6 @@ async function updateExistingStudent(caller, existingDoc, row, normalizedRollNum
     updates.status = row.status;
     updates.isActive = row.status === "ACTIVE";
   }
-  if (row.username !== undefined && row.username !== null && String(row.username).trim() !== "") {
-    const normalizedUsername = normalizeUsername(row.username);
-    validateUsernameFormat(normalizedUsername);
-    await assertUsernameAvailable(normalizedUsername, uid);
-    updates.username = normalizedUsername;
-  }
-
   const profileFields = optionalProfileFields(row, {
     dateOfBirth: "Date of birth",
     admissionDate: "Admission date",
@@ -3730,13 +3561,6 @@ async function updateExistingStudent(caller, existingDoc, row, normalizedRollNum
     updates.tradeId = tradeDoc.id;
     updates.loginId = `${normalizedRollNumber}${tradeDoc.id}@LMIT`;
   }
-  if (updates.batchId) {
-    const batchDoc = await adminDb.collection("batches").doc(updates.batchId).get();
-    if (!batchDoc.exists) {
-      throw new HttpError("not-found", "Specified batch does not exist.");
-    }
-  }
-
   // Reserve the normalized phone only after all synchronous validations
   // above so a later validation error cannot leak a reservation.
   let reservedUpsertPhone = null;
@@ -3793,11 +3617,9 @@ async function updateExistingStudent(caller, existingDoc, row, normalizedRollNum
   return {
     uid,
     email: existing.email || null,
-    username: updates.username || existing.username || null,
     name: updates.name || existing.name || null,
     rollNumber: normalizedRollNumber,
     tradeId: updates.tradeId || existing.tradeId || null,
-    batchId: updates.batchId || existing.batchId || null,
     status: updates.status || existing.status || null,
     updated: true,
   };
@@ -3821,7 +3643,7 @@ const bulkImportStudents = async (ctx) => {
   const results = [];
   const summary = { total: students.length, created: 0, updated: 0, duplicate: 0, invalid: 0, failed: 0 };
   const seenRolls = new Set();
-  const seenUsernames = new Set();
+
 
   const push = (entry) => {
     results.push(entry);
@@ -3844,7 +3666,6 @@ const bulkImportStudents = async (ctx) => {
 
     let invalidReason = null;
     const rowHasTrade = isNonEmptyString(row.tradeId);
-    const rowHasBatch = isNonEmptyString(row.batchId);
     if (!isNonEmptyString(row.name)) {
       invalidReason = "Name is required.";
     } else if (!isNonEmptyString(row.rollNumber)) {
@@ -3872,8 +3693,6 @@ const bulkImportStudents = async (ctx) => {
     const normalizedRoll = row.rollNumber.trim().toUpperCase();
 
     let tradeExists = !rowHasTrade;
-    let batchExists = !rowHasBatch;
-    let batchTradeId = "";
     try {
       if (rowHasTrade) {
         const tradeDoc = await adminDb
@@ -3882,19 +3701,12 @@ const bulkImportStudents = async (ctx) => {
           .get();
         tradeExists = tradeDoc.exists;
       }
-      if (rowHasBatch) {
-        const batchDoc = await adminDb.collection("batches").doc(row.batchId.trim()).get();
-        batchExists = batchDoc.exists;
-        if (batchExists && rowHasTrade) {
-          batchTradeId = String(batchDoc.data()?.tradeId || "").trim();
-        }
-      }
     } catch (err) {
       push({
         index,
         rollNumber: echoRoll,
         status: "failed",
-        reason: err && err.message ? err.message : "Failed to verify trade or batch.",
+        reason: err && err.message ? err.message : "Failed to verify trade.",
       });
       continue;
     }
@@ -3903,29 +3715,12 @@ const bulkImportStudents = async (ctx) => {
       push({ index, rollNumber: echoRoll, status: "invalid", reason: "Specified trade does not exist." });
       continue;
     }
-    if (!batchExists) {
-      push({ index, rollNumber: echoRoll, status: "invalid", reason: "Specified batch does not exist." });
-      continue;
-    }
-    if (batchTradeId && batchTradeId.toUpperCase() !== row.tradeId.trim().toUpperCase()) {
-      push({ index, rollNumber: echoRoll, status: "invalid", reason: "Batch does not belong to the selected trade." });
-      continue;
-    }
 
     if (seenRolls.has(normalizedRoll)) {
       push({ index, rollNumber: echoRoll, status: "duplicate", reason: "Duplicate roll number within file." });
       continue;
     }
     seenRolls.add(normalizedRoll);
-
-    const rowUsername = normalizeUsername(row.username);
-    if (rowUsername) {
-      if (seenUsernames.has(rowUsername)) {
-        push({ index, rollNumber: echoRoll, status: "duplicate", reason: "Duplicate username within file." });
-        continue;
-      }
-      seenUsernames.add(rowUsername);
-    }
 
     try {
       if (mode === "upsert") {
@@ -3942,7 +3737,6 @@ const bulkImportStudents = async (ctx) => {
             status: "updated",
             uid: updated.uid,
             email: updated.email,
-            username: updated.username,
           });
           continue;
         }
@@ -4264,7 +4058,6 @@ async function permanentDeleteStudent(ctx) {
         studentUid: trimmedUid,
         rollNumber: plan.rollNumber,
         tradeId: snapshot.tradeId || "",
-        batchId: snapshot.batchId || "",
         partialFailure: "AUTH_DELETE_FAILED",
         deletedBy: caller.uid,
       },
@@ -4291,7 +4084,6 @@ async function permanentDeleteStudent(ctx) {
       rollNumber: plan.rollNumber,
       name: snapshot.name || null,
       tradeId: snapshot.tradeId || "",
-      batchId: snapshot.batchId || "",
       authAlreadyGone,
       deletedBy: caller.uid,
     },
@@ -4485,7 +4277,6 @@ async function permanentDeleteTeacher(ctx) {
         teacherUid: trimmedUid,
         loginId: plan.loginId,
         tradeId: snapshot.tradeId || "",
-        batchId: snapshot.batchId || "",
         partialFailure: "AUTH_DELETE_FAILED",
         deletedBy: caller.uid,
       },
@@ -4511,7 +4302,6 @@ async function permanentDeleteTeacher(ctx) {
       loginId: plan.loginId,
       name: snapshot.name || null,
       tradeId: snapshot.tradeId || "",
-      batchId: snapshot.batchId || "",
       authAlreadyGone,
       authOnlyReconcile: Boolean(plan.authOnly),
       referenceCounts,
@@ -4566,7 +4356,7 @@ async function getStudent(ctx) {
 
     const hasScope = snapshot.docs.some((docSnap) => {
       const assignment = docSnap.data() || {};
-      return assignment.tradeId === data.tradeId || assignment.batchId === data.batchId;
+      return assignment.tradeId === data.tradeId;
     });
 
     if (!hasScope) {
@@ -4626,7 +4416,7 @@ async function getStudentAttendanceHistory(ctx) {
 
     const hasScope = snapshot.docs.some((docSnap) => {
       const assignment = docSnap.data() || {};
-      return assignment.tradeId === data.tradeId || assignment.batchId === data.batchId;
+      return assignment.tradeId === data.tradeId;
     });
 
     if (!hasScope) {
@@ -4763,7 +4553,6 @@ function studentToRecord(id, data) {
     studentUniqueId: isValidStudentUniqueId(d.studentUniqueId) ? d.studentUniqueId : null,
     rollNumber: d.rollNumber || "",
     tradeId: d.tradeId || "",
-    batchId: d.batchId || "",
     status: profileStatusOf(d),
     deviceUserId: d.deviceUserId || null,
   };
@@ -4778,7 +4567,6 @@ async function listStudents(ctx) {
   const data = ctx.data || {};
 
   const tradeId = normalizeFilter(data.tradeId);
-  const batchId = normalizeFilter(data.batchId);
   const status = validateStatusFilter(data.status);
 
   const requestedPage = Number(data.page);
@@ -4799,9 +4587,6 @@ async function listStudents(ctx) {
     } else if (tradeId) {
       query = query.where("tradeId", "==", tradeId);
     }
-    if (batchId) {
-      query = query.where("batchId", "==", batchId);
-    }
     const snapshot = await query.get();
     records = snapshot.docs.map((doc) => studentToRecord(doc.id, doc.data()));
   } else if (caller.role === "TEACHER") {
@@ -4814,10 +4599,6 @@ async function listStudents(ctx) {
     if (tradeId && !scope.tradeIds.includes(tradeId)) {
       return { students: [], total: 0, page, pageSize, hasMore: false };
     }
-    if (batchId && !scope.batchIds.includes(batchId)) {
-      return { students: [], total: 0, page, pageSize, hasMore: false };
-    }
-
     const scoped = await listStudentsInScope(scope);
     records = scoped
       .filter((student) => matchesTeacherScope(student.data, scope))
@@ -4827,9 +4608,6 @@ async function listStudents(ctx) {
 
     if (tradeId) {
       records = records.filter((student) => student.tradeId === tradeId);
-    }
-    if (batchId) {
-      records = records.filter((student) => student.batchId === batchId);
     }
   } else {
     const doc = await resolveStudentDoc(caller.uid);
@@ -4878,12 +4656,10 @@ function teacherToRecord(id, data) {
     loginId: d.loginId || derivedLoginId,
     name: d.name || "",
     email: d.email || "",
-    username: d.username || "",
     phone: d.phone || "",
     address: d.address || "",
     designation: d.designation || "",
     tradeId: d.tradeId || "",
-    batchId: d.batchId || "",
     status: profileStatusOf(d),
   };
 }
@@ -5168,7 +4944,6 @@ async function attendancePermissionRequest(ctx) {
   const caller = await ctx.requireAdminOrTeacher();
   const {
     tradeId,
-    batchId,
     studentUids,
     date,
     subjectId,
@@ -5180,11 +4955,8 @@ async function attendancePermissionRequest(ctx) {
   // FIX: teacherUid is always the caller; any body value is ignored.
   const teacherUid = caller.uid;
 
-  if (!tradeId && !batchId) {
-    throw new HttpError(
-      "invalid-argument",
-      "Either tradeId or batchId must be specified.",
-    );
+  if (!tradeId) {
+    throw new HttpError("invalid-argument", "Trade ID must be specified.");
   }
 
   if (!studentUids || !Array.isArray(studentUids) || studentUids.length === 0) {
@@ -5221,21 +4993,17 @@ async function attendancePermissionRequest(ctx) {
   }
 
   // FIX: scope is checked against teacher_assignments (the original read the
-  // mutable teachers/{uid}.tradeId/batchId profile fields, with a branch that
-  // let a batch-only request pass on the trade check alone).
+  // mutable teachers/{uid}.tradeId profile field).
   const scope = await getTeacherScope(teacherUid);
   const requestedTrade = tradeId ? trimString(tradeId).toUpperCase() : "";
-  const requestedBatch = batchId ? trimString(batchId) : "";
   const hasTradeScope =
     requestedTrade.length > 0 &&
     scope.tradeIds.some((t) => trimString(t).toUpperCase() === requestedTrade);
-  const hasBatchScope =
-    requestedBatch.length > 0 && scope.batchIds.includes(requestedBatch);
 
-  if (!hasTradeScope && !hasBatchScope) {
+  if (!hasTradeScope) {
     throw new HttpError(
       "permission-denied",
-      "Teacher is not assigned to the specified trade or batch.",
+      "Teacher is not assigned to the specified trade.",
     );
   }
 
@@ -5274,7 +5042,6 @@ async function attendancePermissionRequest(ctx) {
       requestId,
       teacherUid,
       tradeId: tradeId ? trimString(tradeId).toUpperCase() : "",
-      batchId: batchId ? trimString(batchId) : "",
       studentUids: studentUids.map((uid) => trimString(uid)),
       date: trimmedDate,
       subjectId: subjectId ? trimString(subjectId) : "",
@@ -5295,7 +5062,6 @@ async function attendancePermissionRequest(ctx) {
         teacherUid,
         date: trimmedDate,
         tradeId: tradeId || "",
-        batchId: batchId || "",
         studentCount: studentUids.length,
         requestedBy: caller.uid,
       },
@@ -5326,12 +5092,10 @@ async function studentAdditionRequest(ctx) {
     studentName,
     studentRollNumber,
     tradeId,
-    batchId,
     email,
     deviceUserId,
     validFrom,
     validUntil,
-    username,
     phone,
     address,
     dateOfBirth,
@@ -5374,17 +5138,14 @@ async function studentAdditionRequest(ctx) {
   if (caller.role === "TEACHER") {
     const scope = await getTeacherScope(caller.uid);
     const requestedTrade = tradeId ? trimString(tradeId).toUpperCase() : "";
-    const requestedBatch = batchId ? trimString(batchId) : "";
     const hasTradeScope =
       requestedTrade.length > 0 &&
       scope.tradeIds.some((t) => trimString(t).toUpperCase() === requestedTrade);
-    const hasBatchScope =
-      requestedBatch.length > 0 && scope.batchIds.includes(requestedBatch);
 
-    if (!hasTradeScope && !hasBatchScope) {
+    if (!hasTradeScope) {
       throw new HttpError(
         "permission-denied",
-        "Teacher is not assigned to the specified trade or batch.",
+        "Teacher is not assigned to the specified trade.",
       );
     }
   }
@@ -5403,8 +5164,6 @@ async function studentAdditionRequest(ctx) {
     );
   }
 
-  const normalizedUsername = username ? normalizeUsername(username) : "";
-  if (normalizedUsername) validateUsernameFormat(normalizedUsername);
   const additionOptionals = optionalProfileFields(ctx.data || {}, {
     dateOfBirth: "Date of birth",
     admissionDate: "Admission date",
@@ -5434,9 +5193,7 @@ async function studentAdditionRequest(ctx) {
       studentName: studentName.trim(),
       studentRollNumber: normalizedRollNumber,
       tradeId: tradeId ? trimString(tradeId) : "",
-      batchId: batchId ? trimString(batchId) : "",
       email: normalizedEmail,
-      username: normalizedUsername || "",
       deviceUserId: deviceUserId || null,
       ...additionOptionals,
       validFrom: typeof validFrom === "string" ? validFrom.trim() : "",
@@ -5456,7 +5213,6 @@ async function studentAdditionRequest(ctx) {
         studentName: studentName.trim(),
         studentRollNumber: normalizedRollNumber,
         tradeId: tradeId || "",
-        batchId: batchId || "",
         requestedBy: caller.uid,
       },
     });
@@ -5521,18 +5277,15 @@ async function resolveUsername(ctx) {
     }
     // Email-shaped: fall through to the normalized-email return below.
   }
+  // Username-based resolution removed: usernames are no longer an account
+  // identifier anywhere. Non-email, non-Login-ID input is rejected generically.
   const raw = normalizeUsername(rawInput);
   if (!raw) generic();
   if (raw.includes("@")) {
     if (!EMAIL_REGEX.test(raw)) generic();
     return { email: raw };
   }
-  if (!USERNAME_REGEX.test(raw)) generic();
-  const foundByUsername = await findProfilesByField("username", raw);
-  if (!foundByUsername.length) generic();
-  const email = foundByUsername[0].data?.email;
-  if (!email || typeof email !== "string" || email.trim() === "") generic();
-  return { email: email.trim().toLowerCase() };
+  generic();
 }
 
 async function listStudentAdditionRequests(ctx) {
@@ -5557,9 +5310,7 @@ async function listStudentAdditionRequests(ctx) {
       studentName: x.studentName || "",
       studentRollNumber: x.studentRollNumber || "",
       tradeId: x.tradeId || "",
-      batchId: x.batchId || "",
       email: x.email || "",
-      username: x.username || "",
       deviceUserId: x.deviceUserId || null,
       status: x.status || "PENDING",
       provisionedUid: x.provisionedUid || null,
@@ -5589,9 +5340,7 @@ async function approveStudentAdditionRequest(ctx) {
       name: req.studentName,
       rollNumber: req.studentRollNumber,
       tradeId: req.tradeId,
-      batchId: req.batchId,
       deviceUserId: req.deviceUserId || undefined,
-      username: req.username || undefined,
       email: req.email || undefined,
       phone: req.phone || undefined,
       address: req.address || undefined,
@@ -5621,7 +5370,6 @@ async function approveStudentAdditionRequest(ctx) {
     status: "APPROVED",
     uid: created.uid,
     email: created.email,
-    username: created.username || null,
   };
 }
 
@@ -6643,11 +6391,9 @@ async function updateStudent(ctx) {
     studentUid,
     name,
     tradeId,
-    batchId,
     rollNumber,
     status,
     deviceUserId,
-    username,
     email,
     phone,
     address,
@@ -6685,33 +6431,6 @@ async function updateStudent(ctx) {
       if (!tradeCheck.exists) throw new HttpError("not-found", "Trade not found.");
       // Phase 2.2 (B2): store the canonical trade document ID, not caller case.
       updateData.tradeId = tradeCheck.id;
-      // Batch is no longer part of the student UI: changing the trade
-      // drops any legacy batch association.
-      if (batchId === undefined) updateData.batchId = "";
-    }
-  }
-  if (batchId !== undefined && isNonEmptyString(batchId)) {
-    const batchCheck = await adminDb.collection("batches").doc(String(batchId).trim()).get();
-    if (!batchCheck.exists) throw new HttpError("not-found", "Batch not found.");
-    updateData.batchId = String(batchId).trim();
-  }
-  // Trade/Batch integrity: when both are present, the batch must belong
-  // to the trade. They are independently optional (trade-only or
-  // batch-only legacy data is preserved).
-  if (updateData.tradeId !== undefined || updateData.batchId !== undefined) {
-    const existingForPair = studentDoc.data() || {};
-    const finalTrade = updateData.tradeId || existingForPair.tradeId || "";
-    const finalBatch =
-      updateData.batchId !== undefined
-        ? updateData.batchId
-        : existingForPair.batchId || "";
-    if (finalTrade && finalBatch) {
-      const finalBatchDoc = await adminDb.collection("batches").doc(String(finalBatch).trim()).get();
-      if (!finalBatchDoc.exists) throw new HttpError("not-found", "Batch not found.");
-      const finalBatchTrade = String((finalBatchDoc.data() || {}).tradeId || "").trim();
-      if (finalBatchTrade && finalBatchTrade.toUpperCase() !== String(finalTrade).trim().toUpperCase()) {
-        throw new HttpError("failed-precondition", "Batch does not belong to the selected trade.");
-      }
     }
   }
   if (rollNumber !== undefined && isNonEmptyString(rollNumber)) {
@@ -6745,13 +6464,6 @@ async function updateStudent(ctx) {
     }
     updateData.name = String(name).trim();
     usersSync.name = updateData.name;
-  }
-  if (username !== undefined && username !== null && String(username).trim() !== "") {
-    const normalizedUsername = normalizeUsername(username);
-    validateUsernameFormat(normalizedUsername);
-    await assertUsernameAvailable(normalizedUsername, authUid);
-    updateData.username = normalizedUsername;
-    usersSync.username = normalizedUsername;
   }
   // Phase 7: ADMIN-only email change (this handler is requireAdmin).
   // Validated + uniqueness-checked BEFORE any phone reservation/write;
@@ -6801,23 +6513,6 @@ async function updateStudent(ctx) {
     updateData.loginId = syncedLoginId;
     usersSync.loginId = syncedLoginId;
   }
-  // Keep a derived username in sync when the roll changes (custom
-  // usernames are never touched). If the derived name is taken, keep the
-  // existing username rather than failing the edit.
-  if (updateData.rollNumber && existingStudent.username) {
-    const wasDerived = existingStudent.username === deriveStudentUsername(existingStudent.rollNumber);
-    if (wasDerived) {
-      const derived = deriveStudentUsername(updateData.rollNumber);
-      if (derived !== existingStudent.username) {
-        const clashSnap = await adminDb.collection("Students").where("username", "==", derived).limit(1).get();
-        if (clashSnap.empty || clashSnap.docs[0].id === authUid || clashSnap.docs[0].id === studentRef.id) {
-          updateData.username = derived;
-          usersSync.username = derived;
-        }
-      }
-    }
-  }
-
   try {
     // usersSync fields are merged into the Students doc update (no separate users doc).
     await studentRef.update({ ...updateData, ...usersSync });
@@ -6864,7 +6559,6 @@ async function updateStudent(ctx) {
       studentUid: uid,
       updatedFields: Object.keys(ctx.data),
       tradeId: tradeId ?? studentDoc.data()?.tradeId,
-      batchId: batchId ?? studentDoc.data()?.batchId,
       status,
       deviceUserId: deviceUserId ?? studentDoc.data()?.deviceUserId,
       updatedBy: caller.uid,
@@ -6877,7 +6571,6 @@ async function updateStudent(ctx) {
     studentKey: studentDoc.id,
     rollNumber: updated.rollNumber,
     tradeId: updated.tradeId ?? studentDoc.data()?.tradeId ?? "",
-    batchId: updated.batchId ?? studentDoc.data()?.batchId ?? "",
     email: updated.email || "",
     loginId: updated.loginId || "",
     status: profileStatusOf(updated),
@@ -6887,7 +6580,7 @@ async function updateStudent(ctx) {
 
 // ---------------------------------------------------------------------------
 // Student trade assignment (ADMIN only): manual + bulk-by-roll-range.
-// Assignment state lives on the student document (tradeId/batchId, "" when
+// Assignment state lives on the student document (tradeId, "" when
 // unassigned) plus the mirrored Login ID on both profile documents.
 // ---------------------------------------------------------------------------
 
@@ -6898,18 +6591,7 @@ async function resolveAssignmentTarget(data) {
   }
   const tradeDoc = await adminDb.collection("Trades").doc(String(tradeIdRaw).trim().toUpperCase()).get();
   if (!tradeDoc.exists) throw new HttpError("not-found", "Trade not found.");
-  // Batch is optional: when supplied it must exist and belong to the trade.
-  let batchId = "";
-  if (isNonEmptyString(data && data.batchId)) {
-    const batchDoc = await adminDb.collection("batches").doc(String(data.batchId).trim()).get();
-    if (!batchDoc.exists) throw new HttpError("not-found", "Batch not found.");
-    const batchTrade = String((batchDoc.data() || {}).tradeId || "").trim();
-    if (batchTrade && batchTrade.toUpperCase() !== tradeDoc.id.toUpperCase()) {
-      throw new HttpError("failed-precondition", "Batch does not belong to the selected trade.");
-    }
-    batchId = batchDoc.id;
-  }
-  return { tradeId: tradeDoc.id, batchId };
+  return { tradeId: tradeDoc.id };
 }
 
 function loginIdForAssignment(rollNumber, tradeId) {
@@ -6950,7 +6632,7 @@ async function assignStudentToTrade(ctx) {
     if (d.tradeId) {
       throw new HttpError(
         "failed-precondition",
-        `Student is already assigned to trade ${d.tradeId}${d.batchId ? ` (batch ${d.batchId})` : ""}. Reassignment is not allowed; remove the student from that trade first.`,
+        `Student is already assigned to trade ${d.tradeId}. Reassignment is not allowed; remove the student from that trade first.`,
       );
     }
     assignedRoll = d.rollNumber || "";
@@ -6958,7 +6640,6 @@ async function assignStudentToTrade(ctx) {
     const now = new Date();
     tx.update(studentRef, {
       tradeId: target.tradeId,
-      batchId: target.batchId,
       loginId,
       updatedAt: now,
     });
@@ -6972,7 +6653,6 @@ async function assignStudentToTrade(ctx) {
       studentUid: uid,
       rollNumber: assignedRoll,
       tradeId: target.tradeId,
-      batchId: target.batchId,
       loginId,
       assignedBy: caller.uid,
     },
@@ -6980,11 +6660,8 @@ async function assignStudentToTrade(ctx) {
   return {
     uid,
     tradeId: target.tradeId,
-    batchId: target.batchId,
     loginId,
-    notice: target.batchId
-      ? `Student assigned to ${target.tradeId} (batch ${target.batchId}).`
-      : `Student assigned to trade ${target.tradeId}.`,
+    notice: `Student assigned to trade ${target.tradeId}.`,
   };
 }
 
@@ -7001,20 +6678,18 @@ async function unassignStudent(ctx) {
     : adminDb.collection("Students").doc(uid);
   const studentAuthUid = resolvedStudentDoc ? studentAuthUidFromDoc(resolvedStudentDoc, uid) : uid;
   let previousTrade = "";
-  let previousBatch = "";
   let roll = "";
   await adminDb.runTransaction(async (tx) => {
     const snap = await tx.get(studentRef);
     if (!snap.exists) throw new HttpError("not-found", "Student not found.");
     const d = snap.data() || {};
-    if (!d.tradeId && !d.batchId) {
+    if (!d.tradeId) {
       throw new HttpError("failed-precondition", "Student is already unassigned.");
     }
     previousTrade = d.tradeId || "";
-    previousBatch = d.batchId || "";
     roll = d.rollNumber || "";
     const now = new Date();
-    tx.update(studentRef, { tradeId: "", batchId: "", loginId: null, updatedAt: now });
+    tx.update(studentRef, { tradeId: "", loginId: null, updatedAt: now });
     if (d.loginId) tx.delete(registryRef(d.loginId));
   });
   await logAudit({
@@ -7025,14 +6700,12 @@ async function unassignStudent(ctx) {
       studentUid: uid,
       rollNumber: roll,
       previousTradeId: previousTrade,
-      previousBatchId: previousBatch,
       assignedBy: caller.uid,
     },
   });
   return {
     uid,
     tradeId: "",
-    batchId: "",
     loginId: null,
     notice: "Student removed from trade and returned to the unassigned section.",
   };
@@ -7098,7 +6771,7 @@ async function computeBulkAssignCandidates({ start, end }) {
       skipped.push({
         uid: d.id,
         rollNumber: roll,
-        reason: `Already assigned to ${data.tradeId || "(trade)"}${data.batchId ? `/${data.batchId}` : ""}.`,
+        reason: `Already assigned to ${data.tradeId || "(trade)"}.`,
       });
     }
   }
@@ -7114,7 +6787,6 @@ async function previewBulkAssignByRollRange(ctx) {
   const { matched, skipped, truncated } = await computeBulkAssignCandidates(range);
   return {
     tradeId: target.tradeId,
-    batchId: target.batchId,
     startRoll: range.startRoll,
     endRoll: range.endRoll,
     matchedCount: matched.length,
@@ -7156,7 +6828,7 @@ async function assignStudentsByRollRange(ctx) {
         }
         const loginId = loginIdForAssignment(d.rollNumber, target.tradeId);
         const now = new Date();
-        tx.update(studentRef, { tradeId: target.tradeId, batchId: target.batchId, loginId, updatedAt: now });
+        tx.update(studentRef, { tradeId: target.tradeId, loginId, updatedAt: now });
         if (loginId) tx.set(registryRef(loginId), { role: "STUDENT", accountUid: candAuthUid, createdAt: now }, { merge: true });
       });
       assigned.push(candidate.uid);
@@ -7175,7 +6847,6 @@ async function assignStudentsByRollRange(ctx) {
     details: {
       bulk: true,
       tradeId: target.tradeId,
-      batchId: target.batchId,
       startRoll: range.startRoll,
       endRoll: range.endRoll,
       assignedCount: assigned.length,
@@ -7185,7 +6856,6 @@ async function assignStudentsByRollRange(ctx) {
   });
   return {
     tradeId: target.tradeId,
-    batchId: target.batchId,
     startRoll: range.startRoll,
     endRoll: range.endRoll,
     assignedCount: assigned.length,
@@ -7240,7 +6910,7 @@ async function planTeacherLoginIdChange(uid, currentTeacher, effectiveTradeId, e
 async function updateTeacher(ctx) {
   const caller = await ctx.requireAdmin();
   const {
-    teacherUid, tradeId, batchId, status, username, email, phone, address, joiningDate, designation,
+    teacherUid, tradeId, status, email, phone, address, joiningDate, designation,
     joiningYear: joiningYearInput, teacherId: teacherIdInput,
   } = ctx.data;
   if (!isNonEmptyString(teacherUid)) {
@@ -7263,11 +6933,6 @@ async function updateTeacher(ctx) {
       // Phase 2.2 (B2): store the canonical trade document ID, not caller case.
       updateData.tradeId = tradeCheck.id;
     }
-  }
-  if (batchId !== undefined && isNonEmptyString(batchId)) {
-    const batchCheck = await adminDb.collection("batches").doc(String(batchId).trim()).get();
-    if (!batchCheck.exists) throw new HttpError("not-found", "Batch not found.");
-    updateData.batchId = String(batchId).trim();
   }
   if (status !== undefined) {
     if (!isValidStatus(status)) throw invalidStatusError();
@@ -7308,13 +6973,6 @@ async function updateTeacher(ctx) {
     }
   }
 
-  if (username !== undefined && username !== null && String(username).trim() !== "") {
-    const normalizedUsername = normalizeUsername(username);
-    validateUsernameFormat(normalizedUsername);
-    await assertUsernameAvailable(normalizedUsername, uid);
-    updateData.username = normalizedUsername;
-    usersSync.username = normalizedUsername;
-  }
   // Phase 7: ADMIN-only email change (requireAdmin above), synchronized
   // Auth <-> Firestore with rollback on Auth failure (see updateStudent).
   let pendingTeacherEmailChange = null;
@@ -7414,7 +7072,6 @@ async function updateTeacher(ctx) {
       teacherUid: uid,
       updatedFields: Object.keys(ctx.data),
       tradeId: tradeId ?? teacherDoc.data()?.tradeId,
-      batchId: batchId ?? teacherDoc.data()?.batchId,
       status,
       updatedBy: caller.uid,
     },
@@ -7428,12 +7085,10 @@ async function updateTeacher(ctx) {
     loginId: updated.loginId || null,
     name: updated.name || "",
     email: updated.email || "",
-    username: updated.username || "",
     phone: updated.phone || "",
     address: updated.address || "",
     designation: updated.designation || "",
     tradeId: updated.tradeId,
-    batchId: updated.batchId,
     status: profileStatusOf(updated),
     notice: "Teacher updated successfully.",
   };
@@ -7614,7 +7269,6 @@ module.exports = {
   listHolidayRequests,
   decideHolidayRequest,
   validateHolidayRequestInput,
-  assignTeacherToBatch,
   assignTeacherToTrade,
   removeTeacherAssignment,
   createStudent,
@@ -7706,7 +7360,6 @@ module.exports.handlers = {
   listHolidayRequests,
   decideHolidayRequest,
   validateHolidayRequestInput,
-  assignTeacherToBatch,
   assignTeacherToTrade,
   removeTeacherAssignment,
   createStudent,

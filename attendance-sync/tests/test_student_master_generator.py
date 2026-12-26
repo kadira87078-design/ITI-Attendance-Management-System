@@ -129,7 +129,7 @@ class WorkbookTests(unittest.TestCase):
         self.assertEqual(ws["A2"].value, "R0000")
         self.assertEqual(ws["A2"].number_format, "@")
         self.assertEqual(ws["F2"].number_format, "@")
-        self.assertEqual(ws["H2"].number_format, "@")
+        self.assertEqual(ws["G2"].number_format, "@")
         self.assertIn("README", wb.sheetnames)
         self.assertIn("Reference_Trades_Batches", wb.sheetnames)
         ref = wb["Reference_Trades_Batches"]
@@ -139,9 +139,10 @@ class WorkbookTests(unittest.TestCase):
     def test_missing_optional_fields_are_blank(self):
         wb = self.build([{"uid": "u1", "rollNumber": "R1", "name": "Solo"}])
         ws = wb["StudentMaster"]
-        self.assertFalse(ws["F2"].value)
-        self.assertFalse(ws["G2"].value)
-        self.assertFalse(ws["E2"].value)
+        self.assertFalse(ws["E2"].value)  # Device User ID blank
+        self.assertFalse(ws["F2"].value)  # Phone blank
+        self.assertFalse(ws["D2"].value)  # Status blank
+        self.assertEqual(ws["G2"].value, "u1")  # Student UID present
         wb.close()
 
     def test_empty_roster_still_writes_headers(self):

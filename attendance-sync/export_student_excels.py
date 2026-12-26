@@ -53,7 +53,6 @@ PROFILE_FIELDS = [
     ("Roll Number", "rollNumber"),
     ("Student Name", "name"),
     ("Trade", "tradeId"),
-    ("Batch", "batchId"),
     ("Phone", "phone"),
     ("Student Status", "status"),
 ]
@@ -63,7 +62,6 @@ HISTORY_HEADERS = [
     "Roll Number",
     "Student Name",
     "Trade",
-    "Batch",
     "In-Time",
     "Out-Time",
     "Status",
@@ -73,7 +71,6 @@ SUMMARY_HEADERS = [
     "Roll Number",
     "Student Name",
     "Trade",
-    "Batch",
     "Student Status",
     "Attendance Record Count",
     "Export Result",
@@ -246,7 +243,6 @@ def build_student_workbook(
                 record.get("rollNumber") or student.get("rollNumber") or "",
                 record.get("studentName") or student.get("name") or "",
                 record.get("tradeId") or student.get("tradeId") or "",
-                record.get("batchId") or student.get("batchId") or "",
                 _parse_time_value(record.get("checkInTime")),
                 _parse_time_value(record.get("checkOutTime")),
                 str(record.get("status") or "").upper(),
@@ -255,9 +251,9 @@ def build_student_workbook(
         )
         history.cell(row=row_number, column=1).number_format = "yyyy-mm-dd"
         history.cell(row=row_number, column=3).number_format = "@"
+        history.cell(row=row_number, column=6).number_format = "hh:mm:ss"
         history.cell(row=row_number, column=7).number_format = "hh:mm:ss"
-        history.cell(row=row_number, column=8).number_format = "hh:mm:ss"
-    for index, width in enumerate([13, 12, 15, 24, 12, 14, 11, 11, 13, 18], start=1):
+    for index, width in enumerate([13, 12, 15, 24, 12, 11, 11, 13, 18], start=1):
         history.column_dimensions[get_column_letter(index)].width = width
     history.freeze_panes = "A2"
     history.auto_filter.ref = history.dimensions
@@ -298,7 +294,6 @@ def write_export_summary(rows: list[dict], output: Path) -> Path:
                 row.get("rollNumber", ""),
                 row.get("name", ""),
                 row.get("tradeId", ""),
-                row.get("batchId", ""),
                 row.get("status", ""),
                 row.get("recordCount", 0),
                 row.get("result", ""),
@@ -307,7 +302,7 @@ def write_export_summary(rows: list[dict], output: Path) -> Path:
             ]
         )
         sheet.cell(row=sheet.max_row, column=1).number_format = "@"
-    for index, width in enumerate([16, 26, 12, 14, 15, 22, 15, 42, 50], start=1):
+    for index, width in enumerate([16, 26, 12, 15, 22, 15, 42, 50], start=1):
         sheet.column_dimensions[get_column_letter(index)].width = width
     sheet.freeze_panes = "A2"
     sheet.auto_filter.ref = sheet.dimensions
@@ -367,7 +362,6 @@ def execute_export(
             "rollNumber": student.get("rollNumber") or "",
             "name": student.get("name") or "",
             "tradeId": student.get("tradeId") or "",
-            "batchId": student.get("batchId") or "",
             "status": student.get("status") or "",
         }
         try:

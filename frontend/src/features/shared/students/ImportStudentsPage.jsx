@@ -24,9 +24,7 @@ const PREVIEW_COLUMNS = [
   { key: 'email', label: 'Email' },
   { key: 'phone', label: 'Phone' },
   { key: 'tradeId', label: 'Trade', render: (r) => r.tradeId || '—' },
-  { key: 'batchId', label: 'Batch', render: (r) => r.batchId || '—' },
-  { key: 'status', label: 'Status' },
-  { key: 'username', label: 'Username', render: (r) => r.username || '—' }
+  { key: 'status', label: 'Status' }
 ];
 
 const INVALID_COLUMNS = [

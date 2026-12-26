@@ -115,8 +115,8 @@ class WorkbookTests(unittest.TestCase):
         dates = [str(history.cell(row=r, column=1).value)[:10] for r in range(2, 5)]
         self.assertEqual(dates, ["2026-12-01", "2026-12-02", "2026-12-03"])  # ascending
         self.assertEqual(history.cell(row=2, column=2).value, "Tuesday")
-        self.assertIsNone(history.cell(row=2, column=8).value)  # missing out stays blank
-        self.assertEqual(history.cell(row=3, column=10).value, "MACHINE")
+        self.assertIsNone(history.cell(row=2, column=7).value)  # missing out stays blank
+        self.assertEqual(history.cell(row=3, column=9).value, "MACHINE")
 
         summary = {r[0].value: r[1].value for r in wb["Summary"].iter_rows(min_row=2, max_col=2)}
         self.assertEqual(summary["Total Attendance Days"], 3)

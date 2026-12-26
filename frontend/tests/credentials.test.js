@@ -8,13 +8,13 @@ describe('buildCredentialText', () => {
       buildCredentialText({
         name: 'Alice Student',
         email: 'alice@iti.edu',
-        username: 'alice',
+        loginId: '101AI@LMIT',
         password: 'Sup3rSecret!'
       }),
       [
         'Name: Alice Student',
         'Email: alice@iti.edu',
-        'Username: alice',
+        'Login ID: 101AI@LMIT',
         'Password: Sup3rSecret!'
       ].join('\n')
     );
@@ -23,7 +23,7 @@ describe('buildCredentialText', () => {
   it('tolerates missing optional fields without throwing', () => {
     assert.equal(
       buildCredentialText(),
-      ['Name: ', 'Email: ', 'Username: ', 'Password: '].join('\n')
+      ['Name: ', 'Email: ', 'Login ID: ', 'Password: '].join('\n')
     );
   });
 });

@@ -1483,7 +1483,7 @@ describe("Student Master sync", () => {
     };
     if (overrides.rollNumber && !("phone" in overrides)) {
       const digits = String(overrides.rollNumber).replace(/\D/g, "") || "1001";
-      row.phone = `91${digits.padStart(10, "0").slice(-10)}`;
+      row.phone = digits.padStart(10, "0").slice(-10);
     }
     // Phase 7 Correction: new sync-created students require a manually
     // supplied email in the row (never generated).
@@ -1608,12 +1608,14 @@ describe("Student Master sync", () => {
       ]),
     );
     assert.equal(result.updated, 1);
-    assert.deepEqual(result.results[0].changedFields.sort(), ["batchId", "name", "status", "tradeId"]);
+    assert.deepEqual(result.results[0].changedFields.sort(), ["name", "status", "tradeId"]);
 
     const student = db.read("Students", STUDENT_A);
     assert.equal(student.name, "Aarav S. Sharma");
     assert.equal(student.tradeId, "FITS");
-    assert.equal(student.batchId, "BATCH-2");
+    // Legacy batchId is neither read nor written by master sync anymore;
+    // a pre-existing stored value is left untouched until data cleanup.
+    assert.equal(student.batchId, "BATCH-1");
     assert.equal(student.status, "INACTIVE");
 
     assert.equal(student.isActive, false);
@@ -1621,7 +1623,7 @@ describe("Student Master sync", () => {
 
     const syncAudit = audits.find((e) => e.action === "STUDENT_MASTER_SYNCED");
     assert.ok(syncAudit);
-    assert.deepEqual(syncAudit.details.changedFields.sort(), ["batchId", "name", "status", "tradeId"]);
+    assert.deepEqual(syncAudit.details.changedFields.sort(), ["name", "status", "tradeId"]);
   });
 
   it("classifies duplicate, invalid and ambiguous rows independently", async () => {
@@ -1684,7 +1686,7 @@ describe("Student Master sync", () => {
       deviceCtx([masterRow({ rollNumber: "3011", phone: "12345" })]),
     );
     assert.equal(malformed.results[0].status, "invalid");
-    assert.match(malformed.results[0].reason, /Invalid phone number/);
+    assert.match(malformed.results[0].reason, /Incorrect mobile number\. Enter a valid 10-digit mobile number\./);
     assert.equal(provisionCalls.length, 0);
   });
 
@@ -1697,14 +1699,21 @@ describe("Student Master sync", () => {
     assert.equal(provisionCalls.length, 0);
   });
 
-  it("normalizes phone updates through sync instead of storing the raw value (Phase 2)", async () => {
-    const result = await syncMaster(
+  it("strict 10-digit phone rule: formatted numbers rejected, plain 10-digit updates stored as-is", async () => {
+    const rejected = await syncMaster(
       deviceCtx([masterRow({ name: "Aarav Sharma", phone: "+91 98111-22222" })]),
+    );
+    assert.equal(rejected.results[0].status, "invalid");
+    assert.match(rejected.results[0].reason, /Incorrect mobile number/);
+    assert.notEqual(db.read("Students", STUDENT_A).phone, "+91 98111-22222");
+
+    const result = await syncMaster(
+      deviceCtx([masterRow({ name: "Aarav Sharma", phone: "9811122222" })]),
     );
     assert.equal(result.results[0].status, "updated");
     const student = db.read("Students", STUDENT_A);
-    assert.equal(student.phone, "919811122222");
-    assert.equal(student.phoneNormalized, "919811122222");
+    assert.equal(student.phone, "9811122222");
+    assert.equal(student.phoneNormalized, "9811122222");
   });
 });
 

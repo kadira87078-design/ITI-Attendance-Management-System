@@ -50,7 +50,6 @@ export const RequestsPage = () => {
     studentName: '',
     studentRollNumber: '',
     tradeId: '',
-    username: '',
     phone: '',
     email: '',
     teacherUid: ''
@@ -101,7 +100,7 @@ export const RequestsPage = () => {
     try {
       const result = await studentService.submitStudentAdditionRequest(sarForm);
       setSarSuccess(`Student addition request submitted (${result.requestId}). Awaiting Principal approval.`);
-      setSarForm({ studentName: '', studentRollNumber: '', tradeId: '', username: '', phone: '', email: '', teacherUid: '' });
+      setSarForm({ studentName: '', studentRollNumber: '', tradeId: '', phone: '', email: '', teacherUid: '' });
       await loadStudentRequests();
     } catch (err) {
       setSarError(err.message || 'Could not submit the student addition request.');
@@ -367,13 +366,6 @@ export const RequestsPage = () => {
                     placeholder="e.g. S9601"
                   />
                   <Input
-                    label="Username (optional)"
-                    name="sarUsername"
-                    value={sarForm.username}
-                    onChange={(e) => setSarForm({ ...sarForm, username: e.target.value.toLowerCase() })}
-                    placeholder="Derived from roll if blank"
-                  />
-                  <Input
                     label="Phone *"
                     name="sarPhone"
                     value={sarForm.phone}
@@ -426,7 +418,6 @@ export const RequestsPage = () => {
                       <tr key={r.requestId}>
                         <td data-label="Student">
                           {r.studentName}
-                          {r.username ? ` (@${r.username})` : ''}
                         </td>
                         <td data-label="Roll">{r.studentRollNumber}</td>
                         <td data-label="Trade">

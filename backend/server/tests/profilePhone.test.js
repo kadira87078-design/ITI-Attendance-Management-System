@@ -339,11 +339,10 @@ beforeEach(() => {
   });
 });
 
-describe("normalizePhoneNumber", () => {
-  it("accepts common formatting and returns canonical digits", () => {
-    assert.equal(normalizePhoneNumber(" +91 98765-43210 "), "919876543210");
-    assert.equal(normalizePhoneNumber("(022) 1234.5678"), "02212345678");
+describe("normalizePhoneNumber (strict 10-digit policy)", () => {
+  it("accepts exactly 10 digits and returns them as-is", () => {
     assert.equal(normalizePhoneNumber("9876543210"), "9876543210");
+    assert.equal(normalizePhoneNumber(" 9876543210 "), "9876543210");
   });
 
   it("treats blank values as no phone", () => {
@@ -353,18 +352,20 @@ describe("normalizePhoneNumber", () => {
     assert.equal(normalizePhoneNumber(undefined), "");
   });
 
-  it("rejects malformed characters, too few digits and too many digits", () => {
-    assert.throws(() => normalizePhoneNumber("12345"), /between 7 and 15 digits/);
-    assert.throws(() => normalizePhoneNumber("1234567890123456"), /between 7 and 15 digits/);
-    assert.throws(() => normalizePhoneNumber("98765abc10"), /may contain only digits/);
-    assert.throws(() => normalizePhoneNumber("+91+9876543210"), /may contain only digits/);
-    assert.throws(() => normalizePhoneNumber(9876543210), /must be a string/);
+  it("rejects formatted numbers, wrong lengths, non-digits and non-strings", () => {
+    const MSG = /Incorrect mobile number\. Enter a valid 10-digit mobile number\./;
+    assert.throws(() => normalizePhoneNumber("12345"), MSG);
+    assert.throws(() => normalizePhoneNumber("12345678901"), MSG);
+    assert.throws(() => normalizePhoneNumber("+91 98765-43210"), MSG);
+    assert.throws(() => normalizePhoneNumber("98765 43210"), MSG);
+    assert.throws(() => normalizePhoneNumber("98765abc10"), MSG);
+    assert.throws(() => normalizePhoneNumber("98765@3210"), MSG);
+    assert.throws(() => normalizePhoneNumber(9876543210), MSG);
   });
 });
 
 describe("requirePhoneNumber (new registrations)", () => {
-  it("returns the normalized phone for valid input", () => {
-    assert.equal(requirePhoneNumber("+91 98765-43210"), "919876543210");
+  it("returns the phone for valid 10-digit input", () => {
     assert.equal(requirePhoneNumber("9876543210"), "9876543210");
   });
 
@@ -372,14 +373,16 @@ describe("requirePhoneNumber (new registrations)", () => {
     for (const value of ["", "   ", null, undefined]) {
       assert.throws(
         () => requirePhoneNumber(value),
-        (err) => err.code === "invalid-argument" && /Phone number is required/.test(err.message),
+        (err) => err.code === "invalid-argument" && /Incorrect mobile number/.test(err.message),
       );
     }
   });
 
   it("rejects malformed numbers via the canonical policy", () => {
-    assert.throws(() => requirePhoneNumber("12345"), /between 7 and 15 digits/);
-    assert.throws(() => requirePhoneNumber("98765abc10"), /may contain only digits/);
+    const MSG = /Incorrect mobile number\. Enter a valid 10-digit mobile number\./;
+    assert.throws(() => requirePhoneNumber("12345"), MSG);
+    assert.throws(() => requirePhoneNumber("98765abc10"), MSG);
+    assert.throws(() => requirePhoneNumber("+919876543210"), MSG);
   });
 });
 
@@ -426,20 +429,20 @@ describe("updateOwnProfile", () => {
   it("ADMIN can persist display name, normalized phone and home address (Fix A/C/E)", async () => {
     const admin = { uid: "admin-1", role: "ADMIN", status: "ACTIVE" };
     const result = await updateOwnProfile(
-      makeCtx(admin, { name: "  Admin Renamed ", phone: "+91 98765-43210", address: " 12 MG Road " }),
+      makeCtx(admin, { name: "  Admin Renamed ", phone: "9876543210", address: " 12 MG Road " }),
     );
 
     assert.equal(result.name, "Admin Renamed");
-    assert.equal(result.phone, "919876543210");
+    assert.equal(result.phone, "9876543210");
     assert.equal(result.address, "12 MG Road");
 
     const saved = store.read("admins", "admin-1");
     assert.equal(saved.name, "Admin Renamed");
-    assert.equal(saved.phone, "919876543210");
-    assert.equal(saved.phoneNormalized, "919876543210");
+    assert.equal(saved.phone, "9876543210");
+    assert.equal(saved.phoneNormalized, "9876543210");
     assert.equal(saved.address, "12 MG Road");
     assert.equal(original.authDisplayNames.get("admin-1").displayName, "Admin Renamed");
-    assert.equal(store.read("phone_index", "919876543210").uid, "admin-1");
+    assert.equal(store.read("phone_index", "9876543210").uid, "admin-1");
 
     const audits = auditEntries();
     assert.equal(audits.length, 1);
@@ -513,7 +516,7 @@ describe("updateOwnProfile", () => {
     await assert.rejects(updateOwnProfile(makeCtx(admin, { name: "   " })), /non-empty string/);
     await assert.rejects(
       updateOwnProfile(makeCtx(admin, { phone: "12345" })),
-      /between 7 and 15 digits/,
+      /Incorrect mobile number\. Enter a valid 10-digit mobile number\./,
     );
     await assert.rejects(
       updateOwnProfile(makeCtx(admin, { address: 12345 })),
@@ -537,11 +540,11 @@ describe("updateOwnProfile", () => {
     });
     const admin = { uid: "admin-1", role: "ADMIN", status: "ACTIVE" };
     await assert.rejects(
-      updateOwnProfile(makeCtx(admin, { phone: "919876543210" })),
+      updateOwnProfile(makeCtx(admin, { phone: "9876543210" })),
       (err) => err.code === "already-exists" && /already registered/.test(err.message),
     );
     assert.equal(store.read("admins", "admin-1").phone, "");
-    assert.equal(store.read("phone_index", "919876543210"), undefined);
+    assert.equal(store.read("phone_index", "9876543210"), undefined);
   });
 
   it("rejects a phone already reserved in phone_index by another uid (transaction guard)", async () => {
@@ -560,7 +563,7 @@ describe("updateOwnProfile", () => {
   it("allows the same owner to re-save their own number and releases it when cleared", async () => {
     const admin = { uid: "admin-1", role: "ADMIN", status: "ACTIVE" };
     await updateOwnProfile(makeCtx(admin, { phone: "9876543210" }));
-    await updateOwnProfile(makeCtx(admin, { phone: "98765 43210" }));
+    await updateOwnProfile(makeCtx(admin, { phone: "9876543210" }));
     assert.equal(store.read("phone_index", "9876543210").uid, "admin-1");
 
     await updateOwnProfile(makeCtx(admin, { phone: "" }));
@@ -576,8 +579,8 @@ describe("updateOwnProfile", () => {
     const admin = { uid: "admin-1", role: "ADMIN", status: "ACTIVE" };
     const principal = { uid: "principal-1", role: "PRINCIPAL", status: "ACTIVE" };
     const results = await Promise.allSettled([
-      updateOwnProfile(makeCtx(admin, { phone: "+91 99999-88888" })),
-      updateOwnProfile(makeCtx(principal, { phone: "919999988888" })),
+      updateOwnProfile(makeCtx(admin, { phone: "9999988888" })),
+      updateOwnProfile(makeCtx(principal, { phone: "9999988888" })),
     ]);
     const fulfilled = results.filter((r) => r.status === "fulfilled");
     const rejected = results.filter((r) => r.status === "rejected");
@@ -585,11 +588,11 @@ describe("updateOwnProfile", () => {
     assert.equal(rejected.length, 1);
     assert.equal(rejected[0].reason.code, "already-exists");
 
-    const owner = store.read("phone_index", "919999988888").uid;
+    const owner = store.read("phone_index", "9999988888").uid;
     const winnerUid = results[0].status === "fulfilled" ? "admin-1" : "principal-1";
     const loserUid = winnerUid === "admin-1" ? "principal-1" : "admin-1";
     assert.equal(owner, winnerUid);
-    assert.equal(readProfile(winnerUid).phone, "919999988888");
+    assert.equal(readProfile(winnerUid).phone, "9999988888");
     assert.equal(readProfile(loserUid).phone, "");
   });
 });
@@ -624,7 +627,7 @@ describe("provisionStudent trade canonicalization (Phase 2.2 B2)", () => {
         { name: "No Phone Student", rollNumber: "7002", tradeId: "RACS" },
         { checkTradeBatchExists: true, requirePhone: true, useProvidedCredentials: false },
       ),
-      (err) => err.code === "invalid-argument" && /Phone number is required/.test(err.message),
+      (err) => err.code === "invalid-argument" && /Incorrect mobile number/.test(err.message),
     );
   });
 });

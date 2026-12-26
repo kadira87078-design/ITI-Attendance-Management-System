@@ -15,7 +15,6 @@ export const assignmentService = {
         id: assignment.id || '',
         teacherUid: assignment.teacherUid || '',
         tradeId: assignment.tradeId || '',
-        batchId: assignment.batchId || '',
         createdAt:
           typeof assignment.createdAt === 'string'
             ? assignment.createdAt

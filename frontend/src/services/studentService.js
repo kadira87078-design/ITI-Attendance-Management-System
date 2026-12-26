@@ -13,7 +13,6 @@ export const mapStudent = (student) => ({
   name: student.name || '',
   email: student.email || '',
   loginId: student.loginId || '',
-  username: student.username || '',
   roll: student.rollNumber || '',
   rollNumber: student.rollNumber || '',
   tradeId: student.tradeId || '',
@@ -73,7 +72,6 @@ export const studentService = {
       tradeId: clean(data.tradeId),
       rollNumber: rollUpper,
       email: clean(data.email),
-      username: clean(data.username).toLowerCase(),
       password: initialPassword,
       confirmPassword: clean(data.confirmPassword) || initialPassword,
       status: toBackendStatus(data.status || 'Active')
@@ -179,7 +177,6 @@ export const studentService = {
       studentRollNumber: clean(data.studentRollNumber).toUpperCase(),
       tradeId: clean(data.tradeId),
       ...(data.teacherUid ? { teacherUid: clean(data.teacherUid) } : {}),
-      ...(data.username ? { username: clean(data.username).toLowerCase() } : {}),
       ...(data.phone ? { phone: clean(data.phone) } : {}),
       ...(data.address ? { address: clean(data.address) } : {}),
       ...(data.dateOfBirth ? { dateOfBirth: clean(data.dateOfBirth) } : {}),

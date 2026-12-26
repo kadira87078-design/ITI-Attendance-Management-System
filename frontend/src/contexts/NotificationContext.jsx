@@ -83,7 +83,7 @@ export const NotificationProvider = ({ children }) => {
   const visible = useMemo(() => {
     if (!user) return [];
     return items.filter((n) => {
-      if (n.audienceUserId) return n.audienceUserId === user.id || n.audienceUserId === user.username;
+      if (n.audienceUserId) return n.audienceUserId === user.id;
       if (n.audienceRole) return n.audienceRole === user.role;
       return true;
     });
@@ -114,7 +114,7 @@ export const NotificationProvider = ({ children }) => {
     callFunction('markAllNotificationsRead', {}).catch(() => {});
     const next = load().map((n) => {
       const mine =
-        (n.audienceUserId && (n.audienceUserId === user.id || n.audienceUserId === user.username)) ||
+        (n.audienceUserId && n.audienceUserId === user.id) ||
         (n.audienceRole && n.audienceRole === user.role) ||
         (!n.audienceUserId && !n.audienceRole);
       return mine ? { ...n, read: true } : n;

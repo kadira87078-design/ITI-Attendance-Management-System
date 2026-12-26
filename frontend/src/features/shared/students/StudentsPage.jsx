@@ -182,7 +182,7 @@ export const StudentsPage = () => {
       if (tradeFilter === '__unassigned__' && row.tradeId) return false;
       if (tradeFilter && tradeFilter !== '__unassigned__' && row.tradeId !== tradeFilter) return false;
       if (q) {
-        const haystack = `${row.name} ${row.rollNumber} ${row.email} ${row.username || ''} ${row.tradeId}`;
+        const haystack = `${row.name} ${row.rollNumber} ${row.email} ${row.tradeId}`;
         if (!haystack.toLowerCase().includes(q)) return false;
       }
       return true;
@@ -290,7 +290,7 @@ export const StudentsPage = () => {
     const text = buildCredentialText({
       name: createdCredentials.name,
       email: createdCredentials.email,
-      username: createdCredentials.loginId,
+      loginId: createdCredentials.loginId,
       password: createdCredentials.password
     });
     try {

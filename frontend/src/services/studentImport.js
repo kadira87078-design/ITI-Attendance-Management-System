@@ -1,11 +1,8 @@
 import { callFunction } from './api';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-// Mirrors backend normalizePhoneNumber(): optional leading +, digits and common
-// separators only; stored/compared as digits (7-15).
-const PHONE_INPUT_REGEX = /^\+?[0-9\s().-]+$/;
-// Mirrors backend USERNAME_REGEX after normalizeUsername() lowercases.
-const USERNAME_REGEX = /^[a-z0-9._-]{3,32}$/;
+// Mirrors backend normalizePhoneNumber(): strictly exactly 10 digits.
+const PHONE_INPUT_REGEX = /^\d{10}$/;
 const ROLL_REGEX = /^[0-9]+$/;
 const STATUSES = ['ACTIVE', 'INACTIVE', 'SUSPENDED'];
 
@@ -27,9 +24,7 @@ const HEADER_ALIASES = {
     'contactnumber'
   ],
   tradeId: ['trade', 'trade id', 'tradeid', 'trade code', 'tradecode'],
-  batchId: ['batch', 'batch id', 'batchid', 'batch code', 'batchcode'],
-  status: ['status', 'account status', 'accountstatus'],
-  username: ['username', 'user name', 'userid', 'user id']
+  status: ['status', 'account status', 'accountstatus']
 };
 
 const normalizeHeader = (value) =>
@@ -50,11 +45,11 @@ const ALIAS_TO_FIELD = Object.entries(HEADER_ALIASES).reduce((acc, [field, alias
 /**
  * Parse an Excel (.xlsx/.xls) or CSV file into canonical student row objects.
  * Required columns: Name, Roll Number, Email, Phone.
- * Optional columns: Trade, Batch, Status, Username.
+ * Optional columns: Trade, Status.
  *
  * Returns an array of { rowNumber, name, rollNumber, email, phone, tradeId,
- * batchId, status, username } objects. `rowNumber` is the 1-based spreadsheet
- * row number for error reporting.
+ * status } objects. `rowNumber` is the 1-based spreadsheet row number for
+ * error reporting.
  */
 export const parseStudentImportFile = async (file) => {
   if (!file) throw new Error('No file selected.');
@@ -138,7 +133,7 @@ export const parseStudentImportFile = async (file) => {
 /**
  * Validate a single canonical student row and return { errors, normalized }.
  * Required: name, rollNumber.
- * Optional: email, phone, tradeId, batchId, status, username.
+ * Optional: email, phone, tradeId, status.
  * (The backend requires a unique valid phone for every new account it provisions
  * if phone is provided; email is optional and validated when supplied).
  */
@@ -164,24 +159,14 @@ export const validateStudentRow = (row = {}) => {
   const rawPhone = String(row.phone ?? '').trim();
   if (rawPhone) {
     if (!PHONE_INPUT_REGEX.test(rawPhone)) {
-      errors.push(
-        'Phone number may contain only digits, spaces, hyphens, dots, parentheses and an optional leading +.'
-      );
+      errors.push('Incorrect mobile number. Enter a valid 10-digit mobile number.');
     } else {
-      const digits = rawPhone.replace(/\D/g, '');
-      if (digits.length < 7 || digits.length > 15) {
-        errors.push('Phone number must contain between 7 and 15 digits.');
-      } else {
-        normalized.phone = digits;
-      }
+      normalized.phone = rawPhone;
     }
   }
 
   const tradeId = String(row.tradeId ?? '').trim();
   if (tradeId) normalized.tradeId = tradeId.toUpperCase();
-
-  const batchId = String(row.batchId ?? '').trim();
-  if (batchId) normalized.batchId = batchId;
 
   const statusRaw = String(row.status ?? '').trim().toUpperCase();
   if (!statusRaw) {
@@ -194,23 +179,12 @@ export const validateStudentRow = (row = {}) => {
     normalized.status = statusRaw;
   }
 
-  const usernameRaw = String(row.username ?? '').trim().toLowerCase();
-  if (usernameRaw) {
-    if (!USERNAME_REGEX.test(usernameRaw)) {
-      errors.push(
-        'Username must be 3-32 characters using lowercase letters, numbers, dot, underscore or hyphen.'
-      );
-    } else {
-      normalized.username = usernameRaw;
-    }
-  }
-
   return { errors, normalized };
 };
 
 /**
  * Validate every parsed row and flag duplicates within the file (roll number,
- * email, phone, username). Returns { validRows, invalidRows, summary }.
+ * email, phone). Returns { validRows, invalidRows, summary }.
  */
 export const buildImportPreview = (rows = []) => {
   const validRows = [];
@@ -218,7 +192,6 @@ export const buildImportPreview = (rows = []) => {
   const seenRolls = new Map();
   const seenEmails = new Map();
   const seenPhones = new Map();
-  const seenUsernames = new Map();
 
   rows.forEach((row, index) => {
     const rowNumber = row && row.rowNumber ? row.rowNumber : index + 2;
@@ -247,10 +220,6 @@ export const buildImportPreview = (rows = []) => {
     if (normalized.phone && seenPhones.has(normalized.phone)) {
       duplicateErrors.push(describe('Phone number', seenPhones.get(normalized.phone)));
     }
-    if (normalized.username && seenUsernames.has(normalized.username)) {
-      duplicateErrors.push(describe('Username', seenUsernames.get(normalized.username)));
-    }
-
     if (duplicateErrors.length > 0) {
       invalidRows.push({
         rowNumber,
@@ -264,7 +233,6 @@ export const buildImportPreview = (rows = []) => {
     seenRolls.set(normalized.rollNumber, rowNumber);
     if (normalized.email) seenEmails.set(normalized.email, rowNumber);
     if (normalized.phone) seenPhones.set(normalized.phone, rowNumber);
-    if (normalized.username) seenUsernames.set(normalized.username, rowNumber);
     validRows.push({ ...normalized, rowNumber });
   });
 
@@ -297,9 +265,7 @@ export const importStudents = async (students, mode = 'create') => {
       phone: student.phone
     };
     if (student.tradeId) row.tradeId = student.tradeId;
-    if (student.batchId) row.batchId = student.batchId;
     if (student.status) row.status = student.status;
-    if (student.username) row.username = student.username;
     return row;
   });
   const modeValue = mode === 'upsert' ? 'upsert' : 'create';

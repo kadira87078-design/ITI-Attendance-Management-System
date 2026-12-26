@@ -55,8 +55,8 @@ class FakeMasterBackend:
         for i, row in enumerate(rows):
             roll = row.get("rollNumber", "")
             entry = {"index": i, "rollNumber": roll}
-            if row.get("tradeId") not in TRADES or BATCHES.get(row.get("batchId")) != row.get("tradeId"):
-                results.append({**entry, "status": "invalid", "reason": "Specified trade does not exist." if row.get("tradeId") not in TRADES else "Batch does not belong to the selected trade."})
+            if row.get("tradeId") not in TRADES:
+                results.append({**entry, "status": "invalid", "reason": "Specified trade does not exist."})
                 continue
             if roll in self.fail_rolls and not is_preview:
                 results.append({**entry, "status": "failed", "reason": "simulated backend failure"})
@@ -70,7 +70,7 @@ class FakeMasterBackend:
                 results.append({**entry, "status": "created", "uid": f"uid-{roll}"})
                 continue
             changed = [
-                f for f in ("name", "tradeId", "batchId", "status", "deviceUserId", "phone")
+                f for f in ("name", "tradeId", "status", "deviceUserId", "phone")
                 if row.get(f) is not None and row.get(f) != current.get(f)
             ]
             if row.get("studentUid") and row["studentUid"] != current.get("uid"):
@@ -156,12 +156,12 @@ class WorkbookReadingTests(MasterSyncTestCase):
     def test_missing_required_column_is_structural_error(self):
         write_workbook(
             self.excel,
-            [["ITI3001", "New Student", "RACS"]],
-            headers=["Roll Number", "Student Name", "Trade"],
+            [["ITI3001", "New Student"]],
+            headers=["Roll Number", "Student Name"],
         )
         with self.assertRaises(master.WorkbookStructureError) as caught:
             master.read_master_workbook(self.excel)
-        self.assertIn("Batch", str(caught.exception))
+        self.assertIn("Trade", str(caught.exception))
 
     def test_missing_studentmaster_sheet_is_structural_error(self):
         write_workbook(self.excel, [], sheets=("Data",))

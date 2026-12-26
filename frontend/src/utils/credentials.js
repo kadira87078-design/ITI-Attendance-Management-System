@@ -5,10 +5,10 @@
  * This is a pure formatter: the password is passed in from transient
  * component state and is never persisted by this module.
  */
-export const buildCredentialText = ({ name, email, username, password } = {}) =>
+export const buildCredentialText = ({ name, email, loginId, password } = {}) =>
   [
     `Name: ${name || ''}`,
     `Email: ${email || ''}`,
-    `Username: ${username || ''}`,
+    `Login ID: ${loginId || ''}`,
     `Password: ${password || ''}`
   ].join('\n');

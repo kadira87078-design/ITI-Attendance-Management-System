@@ -139,12 +139,6 @@ function studentSnapshotFields(student = {}) {
     studentName: typeof student.name === "string" ? student.name : null,
     rollNumber: typeof student.rollNumber === "string" ? student.rollNumber : "",
     tradeId: typeof student.tradeId === "string" ? student.tradeId : "",
-    batchId:
-      student.batchId !== undefined && student.batchId !== null
-        ? student.batchId
-        : student.classGroupId !== undefined && student.classGroupId !== null
-          ? student.classGroupId
-          : null,
   };
 }
 
@@ -472,7 +466,6 @@ async function listStudentsUsingSync(ctx, db, { HttpError }) {
       name: data.name || "",
       rollNumber: data.rollNumber || "",
       tradeId: data.tradeId || "",
-      batchId: data.batchId || "",
       status: data.status || "",
       deviceUserId: data.deviceUserId || "",
     };
@@ -1227,13 +1220,10 @@ const MASTER_OPTIONAL_DATE_FIELDS = ["dateOfBirth", "admissionDate"];
 
 // Format validation only (the canonical normalize/reserve policy lives in
 // handlers.js and is injected into the apply path). Mirrors the handlers
-// rule: optional leading +, digits/spaces/hyphens/dots/parentheses, 7-15 digits.
+// strict rule: exactly 10 digits, nothing else.
 function isValidSyncPhone(value) {
   const raw = String(value || "").trim();
-  if (!raw) return false;
-  if (!/^\+?[0-9\s().-]+$/.test(raw)) return false;
-  const digits = raw.replace(/\D/g, "");
-  return digits.length >= 7 && digits.length <= 15;
+  return /^\d{10}$/.test(raw);
 }
 
 function validateStudentMasterRow(row) {
@@ -1255,8 +1245,7 @@ function validateStudentMasterRow(row) {
   const tradeId = typeof row.tradeId === "string" ? row.tradeId.trim() : "";
   if (!tradeId) errors.push("Trade ID is required.");
 
-  const batchId = typeof row.batchId === "string" ? row.batchId.trim() : "";
-  if (!batchId) errors.push("Batch ID is required.");
+
 
   let status;
   if (row.status !== undefined && row.status !== null && String(row.status).trim() !== "") {
@@ -1275,14 +1264,6 @@ function validateStudentMasterRow(row) {
       errors.push("Device user ID must be a string.");
     } else {
       deviceUserId = row.deviceUserId.trim();
-    }
-  }
-
-  let username;
-  if (row.username !== undefined && row.username !== null && String(row.username).trim() !== "") {
-    username = String(row.username).trim().toLowerCase();
-    if (!/^[a-z0-9._-]{3,32}$/.test(username)) {
-      errors.push("Invalid username. Use 3-32 lowercase letters, numbers, dot, underscore or hyphen.");
     }
   }
 
@@ -1305,9 +1286,7 @@ function validateStudentMasterRow(row) {
     }
   }
   if (optional.phone !== undefined && !isValidSyncPhone(optional.phone)) {
-    errors.push(
-      "Invalid phone number. Use 7-15 digits (spaces, hyphens, dots, parentheses and an optional leading + are allowed).",
-    );
+    errors.push("Incorrect mobile number. Enter a valid 10-digit mobile number.");
   }
   for (const field of MASTER_OPTIONAL_DATE_FIELDS) {
     if (row[field] !== undefined && row[field] !== null && String(row[field]).trim() !== "") {
@@ -1332,10 +1311,8 @@ function validateStudentMasterRow(row) {
       name,
       rollNumber,
       tradeId,
-      batchId,
       ...(status !== undefined ? { status } : {}),
       ...(deviceUserId !== undefined ? { deviceUserId } : {}),
-      ...(username !== undefined ? { username } : {}),
       ...(email !== undefined ? { email } : {}),
       ...optional,
       ...(studentUidGuard !== undefined ? { studentUid: studentUidGuard } : {}),
@@ -1384,28 +1361,6 @@ async function resolveStudentMasterRow(db, auth, value) {
     return { action: "invalid", reason: "Specified trade does not exist." };
   }
   const canonicalTradeId = tradeSnap.id;
-  const batchSnap = await db.collection("batches").doc(value.batchId).get();
-  if (!batchSnap.exists) {
-    return { action: "invalid", reason: "Specified batch does not exist." };
-  }
-  const batchData = batchSnap.data() || {};
-  if (batchData.tradeId && String(batchData.tradeId).toUpperCase() !== String(canonicalTradeId).toUpperCase()) {
-    return { action: "invalid", reason: "Batch does not belong to the selected trade." };
-  }
-
-  if (value.username) {
-    const userSnap = await db
-      .collection("Students")
-      .where("username", "==", value.username)
-      .limit(2)
-      .get();
-    const clash = ((userSnap && userSnap.docs) || []).some(
-      (doc) => !existingDoc || doc.id !== existingDoc.id,
-    );
-    if (clash) {
-      return { action: "duplicate", reason: "Username is already taken by another user." };
-    }
-  }
 
   if (!existingDoc) {
     // Phase 7 Correction: emails are entered manually and NEVER generated.
@@ -1458,10 +1413,8 @@ async function resolveStudentMasterRow(db, auth, value) {
   };
   consider("name", value.name);
   consider("tradeId", canonicalTradeId);
-  consider("batchId", value.batchId);
   if (value.status !== undefined) consider("status", value.status);
   if (value.deviceUserId !== undefined) consider("deviceUserId", value.deviceUserId);
-  if (value.username !== undefined) consider("username", value.username);
   for (const field of [...MASTER_OPTIONAL_STRING_FIELDS, ...MASTER_OPTIONAL_DATE_FIELDS]) {
     if (value[field] !== undefined) consider(field, value[field]);
   }
@@ -1511,7 +1464,6 @@ async function processStudentMasterRows({
   };
   const results = [];
   const seenRolls = new Set();
-  const seenUsernames = new Set();
   const seenDevices = new Set();
 
   for (let index = 0; index < rows.length; index += 1) {
@@ -1537,14 +1489,6 @@ async function processStudentMasterRows({
       continue;
     }
     seenRolls.add(value.rollNumber);
-    if (value.username) {
-      if (seenUsernames.has(value.username)) {
-        summary.duplicate += 1;
-        results.push({ index, rollNumber: echoRoll, status: "duplicate", reason: "Duplicate username within file." });
-        continue;
-      }
-      seenUsernames.add(value.username);
-    }
     if (value.deviceUserId) {
       if (seenDevices.has(value.deviceUserId)) {
         summary.duplicate += 1;

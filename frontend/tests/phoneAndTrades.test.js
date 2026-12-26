@@ -9,10 +9,11 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const read = (rel) => readFileSync(join(root, rel), 'utf8');
 
 describe('phone input helper (client mirror of the server policy)', () => {
-  it('accepts canonical formats and strips to digits', () => {
-    assert.equal(isValidPhoneInput('+91 98765-43210'), true);
-    assert.equal(isValidPhoneInput('(022) 1234.5678'), true);
+  it('accepts exactly 10 digits only (strict policy, no formatting conversion)', () => {
     assert.equal(isValidPhoneInput('9876543210'), true);
+    assert.equal(isValidPhoneInput('+91 98765-43210'), false);
+    assert.equal(isValidPhoneInput('(022) 1234.5678'), false);
+    assert.equal(isValidPhoneInput('98765 43210'), false);
     assert.equal(phoneDigits('+91 98765-43210'), '919876543210');
   });
 
@@ -135,9 +136,9 @@ describe('Phase 8 account management + teacher access', () => {
     assert.ok(src.includes('await load()'));
   });
 
-  it('ProfilePage hides Username for ADMIN/PRINCIPAL and offers ADMIN self-email edit', () => {
+  it('ProfilePage has no Username row for any role and offers ADMIN self-email edit', () => {
     const src = read('src/features/shared/profile/ProfilePage.jsx');
-    assert.ok(src.includes('!(isAdmin || isPrincipal)'));
+    assert.ok(!src.includes('>Username</div>'), 'Username row must be removed from ProfilePage');
     assert.ok(src.includes('authService.updateOwnEmail(value, user.role)'));
     assert.ok(src.includes('title="Change email"'));
     const auth = read('src/features/auth/services/authService.js');

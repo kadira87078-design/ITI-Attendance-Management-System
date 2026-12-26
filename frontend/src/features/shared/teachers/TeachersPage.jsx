@@ -61,7 +61,7 @@ export const TeachersPage = () => {
     const q = search.trim().toLowerCase();
     if (!q) return teachers;
     return teachers.filter((teacher) =>
-      `${teacher.name} ${teacher.email} ${teacher.username || ''} ${teacher.teacherId || ''} ${teacher.loginId || ''} ${joiningDateDisplay(teacher)} ${teacher.joiningYear || ''} ${teacher.tradeId}`
+      `${teacher.name} ${teacher.email} ${teacher.teacherId || ''} ${teacher.loginId || ''} ${joiningDateDisplay(teacher)} ${teacher.joiningYear || ''} ${teacher.tradeId}`
         .toLowerCase()
         .includes(q)
     );

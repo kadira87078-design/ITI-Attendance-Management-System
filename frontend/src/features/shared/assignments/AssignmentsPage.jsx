@@ -223,7 +223,7 @@ export const AssignmentsPage = () => {
     const text = buildCredentialText({
       name: createdTeacherCredentials.name,
       email: createdTeacherCredentials.email,
-      username: createdTeacherCredentials.loginId,
+      loginId: createdTeacherCredentials.loginId,
       password: createdTeacherCredentials.password
     });
     try {

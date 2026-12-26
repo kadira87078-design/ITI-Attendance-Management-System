@@ -43,13 +43,12 @@ from sync_attendance import (  # noqa: E402
 )
 
 SHEET_NAME = "StudentMaster"
-REQUIRED_COLUMNS = ["Roll Number", "Student Name", "Trade", "Batch"]
+REQUIRED_COLUMNS = ["Roll Number", "Student Name", "Trade"]
 OPTIONAL_COLUMNS = ["Status", "Device User ID", "Phone", "Student UID", "Email"]
 COLUMN_TO_FIELD = {
     "Roll Number": "rollNumber",
     "Student Name": "name",
     "Trade": "tradeId",
-    "Batch": "batchId",
     "Status": "status",
     "Device User ID": "deviceUserId",
     "Phone": "phone",
@@ -82,7 +81,7 @@ class MasterSyncTransportError(Exception):
 def read_master_workbook(path: Path) -> tuple[list[dict], list[str]]:
     """Reads StudentMaster rows. Returns (rows, warnings).
 
-    Each row is {rowNumber, rollNumber, name, tradeId, batchId, status,
+    Each row is {rowNumber, rollNumber, name, tradeId, status,
     deviceUserId, phone, studentUid} with text preserved. Blank rows are
     skipped. Structural problems raise WorkbookStructureError.
     """
@@ -167,8 +166,9 @@ def validate_master_rows(rows: list[dict]) -> tuple[list[dict], list[dict]]:
             reasons.append("Student name is required.")
         if not row.get("tradeId"):
             reasons.append("Trade is required.")
-        if not row.get("batchId"):
-            reasons.append("Batch is required.")
+        phone = (row.get("phone") or "").strip()
+        if phone and not (len(phone) == 10 and phone.isdigit()):
+            reasons.append("Incorrect mobile number. Enter a valid 10-digit mobile number.")
         status = (row.get("status") or "").upper()
         if status and status not in VALID_STATUSES:
             reasons.append(f"Invalid status {status!r} (allowed: ACTIVE, INACTIVE, SUSPENDED).")
@@ -204,7 +204,6 @@ def validate_master_rows(rows: list[dict]) -> tuple[list[dict], list[dict]]:
             "rollNumber": roll,
             "name": row.get("name") or "",
             "tradeId": row.get("tradeId") or "",
-            "batchId": row.get("batchId") or "",
         }
         if status:
             payload["status"] = status

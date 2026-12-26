@@ -43,7 +43,8 @@ describe('Phase 2 profile self-service (frontend wiring)', () => {
     // Contact saves are diff-only (changed fields) so an unchanged legacy
     // phone can never block an address-only save (Issue 1).
     assert.ok(src.includes('authService.updateOwnProfileFields(payload, user.role)'));
-    assert.ok(src.includes("if (phone.trim() !== String(user.phone || '').trim()) payload.phone = phone.trim();"));
+    assert.ok(src.includes('payload.phone = phone.trim();'));
+    assert.ok(src.includes('isValidPhoneInput(phone)'));
     assert.ok(src.includes("if (address.trim() !== String(user.address || '').trim()) payload.address = address.trim();"));
     assert.ok(
       src.includes(

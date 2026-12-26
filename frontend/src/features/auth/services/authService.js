@@ -82,7 +82,6 @@ const readUserProfile = async (firebaseUser) => {
     id: firebaseUser.uid,
     uid: firebaseUser.uid,
     email: data.email || firebaseUser.email || '',
-    username: data.username || '',
     phone: data.phone || '',
     address: data.address || '',
     name: data.name || firebaseUser.displayName || 'User',
@@ -131,7 +130,6 @@ const readUserProfile = async (firebaseUser) => {
     profile.studentKey = profile.studentId;
     profile.name = student.name || profile.name;
     profile.email = student.email || profile.email;
-    profile.username = student.username || profile.username;
     profile.roll = student.rollNumber || '';
     profile.rollNumber = student.rollNumber || '';
     profile.tradeId = student.tradeId || '';
@@ -156,7 +154,6 @@ const readUserProfile = async (firebaseUser) => {
     const teacher = teacherSnap.data() || {};
     profile.name = teacher.name || profile.name;
     profile.email = teacher.email || profile.email;
-    profile.username = teacher.username || profile.username;
     profile.displayTeacherId = teacher.teacherId || null;
     profile.joiningYear =
       teacher.joiningYear ||
