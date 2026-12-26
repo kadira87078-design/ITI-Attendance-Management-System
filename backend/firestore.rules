@@ -43,7 +43,7 @@ service cloud.firestore {
       // (deterministic teacher_assignments doc id trade_{teacherUid}_{tradeId}).
       allow get: if isAdmin() || isPrincipal()
         || (isStudent() && isOwner(uid))
-        || (isTeacher() && exists(/databases/$(database)/documents/teacher_assignments/trade_$(request.auth.uid)_$(resource.data.tradeId)));
+        || (isTeacher() && exists(/databases/$(database)/documents/teacher_assignments/$('trade_' + request.auth.uid + '_' + resource.data.tradeId)));
       allow list: if isAdmin() || isPrincipal();
       allow create, update, delete: if false;
     }
